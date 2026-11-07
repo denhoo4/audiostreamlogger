@@ -223,13 +223,44 @@ the docs moved into `docs/`; `README.md` stays at the root.)
   > 0 result flips it to `closed` + real `actualDuration` (→ INCLUDED); a `null`
   result LEAVES it open (→ still EXCLUDED → its range becomes silence). Both steps
   are bounded and best-effort (never throw, never hang) so the fail-safe contract
-  holds. `buildTimeline` itself is UNCHANGED, and the LIVE PREVIEW
-  (`writeLivePreview`) STILL excludes the open fragment on purpose — mid-hour it
-  must stay elapsed-length and must never block on a growing file. So the rule is:
-  **live preview = exclude open; canonical finalise = close + measure + include;
-  only a genuinely crash-orphaned (unmeasurable) open fragment is dropped to
-  silence.** When touching the finalise path, never reintroduce a blanket
-  open-exclusion on the canonical side.
+  holds. `buildTimeline` itself is UNCHANGED. (SUPERSEDED by the live-preview fix
+  below: the LIVE PREVIEW no longer relies on `buildTimeline`'s open-exclusion —
+  it measures-in-place and INCLUDES the open fragment. See the next note.)
+
+- **The LIVE PREVIEW must MEASURE-IN-PLACE and INCLUDE the open fragment — it must
+  NOT reuse `buildTimeline`'s open-exclusion (fixed 2026-10-23, branch
+  `live-preview-silence-fix`).** The exact same healthy-stream shape that broke the
+  canonical finalise ALSO broke the live preview, but it needs the OPPOSITE fix.
+  Mid-hour a healthy stream's ONLY fragment is `status:"open"` (the one unbroken
+  capture of the hour). `writeLivePreview` routed `state.fragments` straight through
+  the shared `buildTimeline`, whose `!f.open` filter dropped that single open
+  fragment, so the preview's whole elapsed span became silence (proven:
+  `npo_radio_1/.live/2026-11-07-17.mp3` mean/max -91.0 dB while the open fragment
+  `181-0.mp3` was -17.5 dB real audio). **Lesson: the open-exclusion in
+  `buildTimeline` exists ONLY for the canonical crash-orphan case (a PAST hour's
+  open fragment that can never be measured); it is WRONG for the live preview,
+  where the open fragment is the current hour's real, measurable, growing audio.**
+  Fix (in the live-preview path only, `buildTimeline` UNCHANGED): `writeLivePreview`
+  now calls a new pure, exported `includeOpenFragments(fragments, measure, workDir,
+  stateExt)` BEFORE `buildTimeline`. For each still-open fragment it stats the file
+  (skipping missing/zero-byte) and MEASURES it IN PLACE to its CURRENT encoded
+  length via `measureFragmentDuration`, then emits an IN-MEMORY CLONE flipped to
+  `status:"closed"` with a rounded `actualDuration` so `buildTimeline` includes it.
+  It does NOT close the fragment, flip the on-disk sidecar status, or disturb the
+  ongoing ffmpeg capture — ONLY the canonical boundary finalise persists the close.
+  A missing / zero-byte / unreadable / unmeasurable (`measure` → `null`) open
+  fragment is LEFT OPEN → excluded → silence (the safe orphan fallback preserved).
+  The measure is a BOUNDED, non-blocking read: `measureFragmentDuration` forwards a
+  hard `timeout` + `maxBuffer` (`deps.execOptions`, default `{timeout:10000,
+  maxBuffer:1MiB}`) to every `execFileSync`, so an ffprobe of the growing file reads
+  only up to current EOF and can never hang/OOM the preview tick (the earlier >120s
+  hang mode). So the CORRECTED rule is:
+  **live preview = MEASURE-IN-PLACE + INCLUDE the open fragment (bounded read, never
+  close it); canonical finalise = close + measure + include; only a genuinely
+  crash-orphaned (unmeasurable) open fragment is dropped to silence; `buildTimeline`'s
+  open-exclusion is for the canonical crash-orphan case ONLY.** When touching either
+  path, keep the two semantics split in the CALLERS — never make the live preview
+  wait for EOF, and never reintroduce a blanket open-exclusion on the canonical side.
 
 ## Tone & relationship
 

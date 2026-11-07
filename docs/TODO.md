@@ -6,7 +6,7 @@ what was built and why, see [HISTORY.md](HISTORY.md); for how the system fits
 together see [ARCHITECTURE.md](ARCHITECTURE.md); for working style and preferences
 see [HANDOVER.md](HANDOVER.md).
 
-Last updated: 2026-10-23 (branch `finalise-silence-fix`: fixed the SEVERE regression from `9375e53` where every normal hour finalised to PURE SILENCE — the canonical finalise now CLOSES+MEASURES the healthy stream's still-open final fragment before building the timeline so it is INCLUDED, while a genuinely crash-orphaned open fragment stays excluded; `buildTimeline` and the live-preview open-exclusion are unchanged. Earlier, branch `finalise-duration-fix`: recorder now MEASURES each fragment's real encoded length from the file when it closes instead of trusting the ~3x-too-long wall-clock estimate, `buildTimeline` excludes still-open fragments at the shared choke point, and the live-preview failure path + boot sweep no longer leak `.live-tmp.*`/`.finalize.*` temps — see the checked-off items under "Bugs / correctness". Earlier, merged to `main`: FEAT-001 fixes the AAC finalised-hour duration regression — worker measures AAC length by frame count, the player forces a full-hour scrubber for past `.aac`, plus a one-off backfill for existing wrong rows; FEAT-002 fixes the unplayable current/in-progress hour — the recorder writes a non-canonical, elapsed-length live preview to `audio/<folder>/.live/<stamp>.<ext>` every ~2.5 min, the api browse surfaces that hour, the cleaner ages stale previews out, and the player's live branch loads the preview via `liveAudioUrl()`; the canonical one-3600s-primary finalise is untouched. REMAINING MANUAL STEP: run the one-off AAC duration backfill once from inside a worker container with the real ./data + ./audio mounts — `node handlers/aac-duration-backfill.js` — to correct existing `.aac` rows with wrong historical durations).
+Last updated: 2026-10-23 (branch `live-preview-silence-fix`: fixed the third live-preview regression — the LIVE current-hour preview finalised to PURE SILENCE because `writeLivePreview` routed its only (still-open) fragment through `buildTimeline`'s open-exclusion; the preview path now MEASURES the open fragment IN PLACE and INCLUDES it (on an in-memory clone, without closing it or touching the sidecar/capture) via a new `includeOpenFragments`, with a bounded ffprobe `timeout`/`maxBuffer` so the growing-file read can never hang; `buildTimeline` and the canonical finalise are unchanged. Earlier, branch `finalise-silence-fix`: fixed the SEVERE regression from `9375e53` where every normal hour finalised to PURE SILENCE — the canonical finalise now CLOSES+MEASURES the healthy stream's still-open final fragment before building the timeline so it is INCLUDED, while a genuinely crash-orphaned open fragment stays excluded; `buildTimeline` and the live-preview open-exclusion are unchanged. Earlier, branch `finalise-duration-fix`: recorder now MEASURES each fragment's real encoded length from the file when it closes instead of trusting the ~3x-too-long wall-clock estimate, `buildTimeline` excludes still-open fragments at the shared choke point, and the live-preview failure path + boot sweep no longer leak `.live-tmp.*`/`.finalize.*` temps — see the checked-off items under "Bugs / correctness". Earlier, merged to `main`: FEAT-001 fixes the AAC finalised-hour duration regression — worker measures AAC length by frame count, the player forces a full-hour scrubber for past `.aac`, plus a one-off backfill for existing wrong rows; FEAT-002 fixes the unplayable current/in-progress hour — the recorder writes a non-canonical, elapsed-length live preview to `audio/<folder>/.live/<stamp>.<ext>` every ~2.5 min, the api browse surfaces that hour, the cleaner ages stale previews out, and the player's live branch loads the preview via `liveAudioUrl()`; the canonical one-3600s-primary finalise is untouched. REMAINING MANUAL STEP: run the one-off AAC duration backfill once from inside a worker container with the real ./data + ./audio mounts — `node handlers/aac-duration-backfill.js` — to correct existing `.aac` rows with wrong historical durations).
 
 ## Current state
 
@@ -179,6 +179,41 @@ peak-file model revert, the Refresh-button removal) lives in [HISTORY.md](HISTOR
       duration ≈3600 s, silence ONLY over the uncaptured tail (gapSeconds 1438, not
       the whole hour). See
       `.agents/tasks/audiostreamlogger-finalise-silence-fix-2026-10-23/verification.md`.
+- [x] **DONE — LIVE current-hour PREVIEW finalised to PURE SILENCE (third
+      live-preview regression; branch `live-preview-silence-fix`).** Root cause:
+      the same HEALTHY-stream shape that broke the canonical finalise also broke the
+      live preview, but it needs the OPPOSITE fix. A healthy uninterrupted stream
+      captures the whole hour as ONE fragment that stays `status:"open"` for the
+      entire hour. `writeLivePreview` built its timeline through the shared
+      `buildTimeline`, whose `!f.open` filter DROPS every open fragment — correct for
+      the canonical path (a crash-orphaned open fragment on a PAST hour must stay
+      excluded), but wrong for the live preview, so mid-hour the preview's only
+      fragment was dropped and the whole elapsed span became silence. Proven on the
+      local stack: `npo_radio_1/.live/2026-11-07-17.mp3` mean AND max -91.0 dB while
+      the open fragment `181-0.mp3` was -17.5 dB real audio. Fix (in the live-preview
+      path only, `buildTimeline` UNCHANGED): new pure, exported
+      `includeOpenFragments(fragments, measure, workDir, stateExt)` in
+      `src/recorder/live-preview.js` MEASURES each still-open fragment IN PLACE to its
+      CURRENT encoded length (reusing `measureFragmentDuration`) on an IN-MEMORY
+      clone and includes it as `status:"closed"` with a rounded `actualDuration`,
+      WITHOUT closing the fragment, flipping the on-disk sidecar status, or disturbing
+      the ongoing ffmpeg capture; a missing / zero-byte / unreadable / unmeasurable
+      open fragment is LEFT OPEN -> excluded -> silence (the safe orphan fallback).
+      The measure is a BOUNDED, non-blocking read: `measureFragmentDuration` now
+      forwards a hard `timeout` + `maxBuffer` (`deps.execOptions`, default
+      `{timeout:10000, maxBuffer:1MiB}`) to every `execFileSync` so an ffprobe of the
+      growing file can never hang/OOM the preview tick (the earlier >120s hang mode).
+      The canonical hour-boundary finalise, `closeOpenFragments`, and the
+      crash-orphan exclusion are UNTOUCHED. Verified inside docker: recorder
+      `node --test` 189 pass / 0 fail / 8 skip (new live-preview single-open-fragment
+      inclusion test + unmeasurable-falls-back-to-silence + `includeOpenFragments`
+      no-mutation/zero-byte/missing + two bounded-exec forwarding cases), api 296/0,
+      worker 86/0, frontend build + vitest 154/0; plus REAL-DATA volumedetect on
+      `localhost:9703` — BEFORE the current-hour `.live` preview was -91.0 dB silence,
+      AFTER the fixed build it is ~-18/-20 dB REAL audio at elapsed length, and the
+      canonical hour-boundary finalise is unregressed (`npo_radio_1-2026-11-07-17.mp3`
+      -18.0 dB, exactly 01:00:00). See
+      `.agents/tasks/audiostreamlogger-live-preview-silence-fix-2026-10-23/verification.md`.
 - [ ] **Two regressions from the recorder-hour-resilience redesign (design done,
       2026-10-23; `main` @ ed8abd6).** Investigated read-only; one design proposal
       covers both: `.agents/tasks/aac-duration-and-live-hour-design.md`.

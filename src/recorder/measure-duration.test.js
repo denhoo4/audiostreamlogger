@@ -96,3 +96,40 @@ test('returns null on a non-finite AAC derivation (missing sample_rate)', () => 
     const execFileSync = () => 'nb_read_frames=1245\n';
     assert.strictEqual(measureFragmentDuration('/x/a.aac', '.aac', { execFileSync }), null);
 });
+
+// --- bounded-read safeguard: timeout + maxBuffer forwarded to execFileSync ---
+
+test('mp3 container probe forwards a bounded-exec option (default timeout + maxBuffer)', () => {
+    let optsSeen;
+    const execFileSync = (_bin, _args, opts) => {
+        optsSeen = opts;
+        return '48.4\n';
+    };
+    measureFragmentDuration('/x/a.mp3', '.mp3', { execFileSync });
+    assert.ok(optsSeen, 'the third execFileSync arg (exec options) must be present');
+    assert.ok(Number.isFinite(optsSeen.timeout) && optsSeen.timeout > 0);
+    assert.ok(Number.isFinite(optsSeen.maxBuffer) && optsSeen.maxBuffer > 0);
+});
+
+test('aac frame-count probe forwards a bounded-exec option too', () => {
+    let optsSeen;
+    const execFileSync = (_bin, _args, opts) => {
+        optsSeen = opts;
+        return 'sample_rate=44100\nnb_read_frames=1000\n';
+    };
+    measureFragmentDuration('/x/a.aac', '.aac', { execFileSync });
+    assert.ok(optsSeen, 'the third execFileSync arg (exec options) must be present');
+    assert.ok(Number.isFinite(optsSeen.timeout) && optsSeen.timeout > 0);
+    assert.ok(Number.isFinite(optsSeen.maxBuffer) && optsSeen.maxBuffer > 0);
+});
+
+test('a caller may override the bounded-exec options via deps.execOptions', () => {
+    let optsSeen;
+    const execFileSync = (_bin, _args, opts) => {
+        optsSeen = opts;
+        return '12.0\n';
+    };
+    const execOptions = { timeout: 1234, maxBuffer: 4096 };
+    measureFragmentDuration('/x/a.mp3', '.mp3', { execFileSync, execOptions });
+    assert.strictEqual(optsSeen, execOptions);
+});

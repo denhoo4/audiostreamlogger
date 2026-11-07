@@ -4,7 +4,13 @@ const fs = require('fs');
 const os = require('os');
 const path = require('path');
 
-const { writeLivePreview, liveDir, livePreviewName, LIVE_DIR } = require('./live-preview');
+const {
+    writeLivePreview,
+    liveDir,
+    livePreviewName,
+    includeOpenFragments,
+    LIVE_DIR,
+} = require('./live-preview');
 const { inprogressDir, writeState } = require('./inprogress');
 
 function tmpAudioBase() {
@@ -216,22 +222,31 @@ test('Defect 3a: a finalizeHour failure that created the temp leaves NO .live-tm
     }
 });
 
-test('Defect 2: a status:"open" fragment is excluded from the live preview timeline', async () => {
+test('live preview MEASURES-IN-PLACE-AND-INCLUDES a status:"open" fragment (not silence)', async () => {
     const audioBase = tmpAudioBase();
     try {
+        // Lay down the open fragment file so includeOpenFragments' stat passes.
+        const workDir = inprogressDir(audioBase, 'radio1', STAMP);
+        fs.mkdirSync(workDir, { recursive: true });
+        fs.writeFileSync(path.join(workDir, '0-0.mp3'), 'CLOSED-AUDIO');
+        fs.writeFileSync(path.join(workDir, '900-1.mp3'), 'OPEN-AUDIO-STILL-GROWING');
+
         const state = {
             folder: 'radio1',
             stamp: STAMP,
             ext: 'mp3',
             fragments: [
                 { file: '0-0.mp3', startOffset: 0, actualDuration: 900, status: 'closed' },
-                // ffmpeg still appending — must NOT reach finalizeHour's timeline.
-                { file: '900-1.mp3', startOffset: 900, actualDuration: 900, status: 'open' },
+                // ffmpeg still appending — the preview must INCLUDE it, measured
+                // in place to its current length, WITHOUT closing the sidecar.
+                { file: '900-1.mp3', startOffset: 900, plannedDuration: 900, status: 'open' },
             ],
         };
         let segsSeen = null;
+        // measure returns a realistic current encoded length for the open frag.
         const res = await writeLivePreview(audioBase, 'radio1', STAMP, { codec: 'mp3', ext: 'mp3' }, {
             readState: () => state,
+            measure: (abs) => (abs.endsWith('900-1.mp3') ? 900 : null),
             finalizeHour: async (_workDir, outPath, _enc, opts) => {
                 segsSeen = opts.segments;
                 fs.writeFileSync(outPath, 'x');
@@ -240,12 +255,171 @@ test('Defect 2: a status:"open" fragment is excluded from the live preview timel
             log: { error() {} },
         });
         assert.strictEqual(res.written, true);
-        // The open fragment's file must never appear as a fragment segment.
+        // BOTH fragments now appear as fragment segments — the open one included.
         const fragFiles = segsSeen.filter((s) => s.kind === 'fragment').map((s) => s.file);
-        assert.deepStrictEqual(fragFiles, ['0-0.mp3']);
-        // Its range is silence instead; timeline still spans the full elapsed.
+        assert.deepStrictEqual(fragFiles, ['0-0.mp3', '900-1.mp3']);
+        // Timeline still spans exactly the elapsed window.
         const total = segsSeen.reduce((s, seg) => s + seg.durationSeconds, 0);
         assert.strictEqual(total, ELAPSED);
+        // The on-disk/in-memory sidecar was NOT mutated: the open fragment is
+        // still status:"open" afterward (only an in-memory clone was closed).
+        assert.strictEqual(state.fragments[1].status, 'open');
+        assert.strictEqual(state.fragments[1].actualDuration, undefined);
+    } finally {
+        fs.rmSync(audioBase, { recursive: true, force: true });
+    }
+});
+
+test('live preview EXCLUDES an unmeasurable open fragment (orphan fallback -> silence)', async () => {
+    const audioBase = tmpAudioBase();
+    try {
+        const workDir = inprogressDir(audioBase, 'radio1', STAMP);
+        fs.mkdirSync(workDir, { recursive: true });
+        fs.writeFileSync(path.join(workDir, '0-0.mp3'), 'CLOSED-AUDIO');
+        fs.writeFileSync(path.join(workDir, '900-1.mp3'), 'UNREADABLE');
+
+        const state = {
+            folder: 'radio1',
+            stamp: STAMP,
+            ext: 'mp3',
+            fragments: [
+                { file: '0-0.mp3', startOffset: 0, actualDuration: 900, status: 'closed' },
+                { file: '900-1.mp3', startOffset: 900, plannedDuration: 900, status: 'open' },
+            ],
+        };
+        let segsSeen = null;
+        const res = await writeLivePreview(audioBase, 'radio1', STAMP, { codec: 'mp3', ext: 'mp3' }, {
+            readState: () => state,
+            // measure fails for the open fragment (returns null) -> left open.
+            measure: () => null,
+            finalizeHour: async (_workDir, outPath, _enc, opts) => {
+                segsSeen = opts.segments;
+                fs.writeFileSync(outPath, 'x');
+            },
+            now: NOW,
+            log: { error() {} },
+        });
+        assert.strictEqual(res.written, true);
+        const fragFiles = segsSeen.filter((s) => s.kind === 'fragment').map((s) => s.file);
+        assert.deepStrictEqual(fragFiles, ['0-0.mp3']);
+        const total = segsSeen.reduce((s, seg) => s + seg.durationSeconds, 0);
+        assert.strictEqual(total, ELAPSED);
+    } finally {
+        fs.rmSync(audioBase, { recursive: true, force: true });
+    }
+});
+
+test('single-open-fragment healthy stream (real-data regression): open fragment is INCLUDED as real audio', async () => {
+    const audioBase = tmpAudioBase();
+    try {
+        // Mirrors npo_radio_1's real state: ONE fragment, status:"open".
+        const workDir = inprogressDir(audioBase, 'npo_radio_1', STAMP);
+        fs.mkdirSync(workDir, { recursive: true });
+        fs.writeFileSync(path.join(workDir, '181-0.mp3'), 'GROWING-REAL-AUDIO');
+
+        const state = {
+            folder: 'npo_radio_1',
+            stamp: STAMP,
+            ext: 'mp3',
+            fragments: [
+                { file: '181-0.mp3', startOffset: 181, plannedDuration: 3524, status: 'open' },
+            ],
+        };
+        let segsSeen = null;
+        const res = await writeLivePreview(audioBase, 'npo_radio_1', STAMP, { codec: 'mp3', ext: 'mp3' }, {
+            readState: () => state,
+            // realistic current encoded length of the growing fragment.
+            measure: () => 2411,
+            finalizeHour: async (_workDir, outPath, _enc, opts) => {
+                segsSeen = opts.segments;
+                fs.writeFileSync(outPath, 'x');
+            },
+            now: NOW,
+            log: { error() {} },
+        });
+        assert.strictEqual(res.written, true);
+        // The open fragment is INCLUDED (not silence-only).
+        const fragFiles = segsSeen.filter((s) => s.kind === 'fragment').map((s) => s.file);
+        assert.deepStrictEqual(fragFiles, ['181-0.mp3']);
+        // Timeline spans exactly the elapsed window (leading silence 0..181,
+        // the fragment, trailing silence to ELAPSED).
+        const total = segsSeen.reduce((s, seg) => s + seg.durationSeconds, 0);
+        assert.strictEqual(total, ELAPSED);
+        // Input state left unmutated.
+        assert.strictEqual(state.fragments[0].status, 'open');
+        assert.strictEqual(state.fragments[0].actualDuration, undefined);
+    } finally {
+        fs.rmSync(audioBase, { recursive: true, force: true });
+    }
+});
+
+test('single-open-fragment, measure null -> all silence (orphan/unreadable fallback)', async () => {
+    const audioBase = tmpAudioBase();
+    try {
+        const workDir = inprogressDir(audioBase, 'npo_radio_1', STAMP);
+        fs.mkdirSync(workDir, { recursive: true });
+        fs.writeFileSync(path.join(workDir, '181-0.mp3'), 'UNREADABLE');
+
+        const state = {
+            folder: 'npo_radio_1',
+            stamp: STAMP,
+            ext: 'mp3',
+            fragments: [
+                { file: '181-0.mp3', startOffset: 181, plannedDuration: 3524, status: 'open' },
+            ],
+        };
+        let segsSeen = null;
+        const res = await writeLivePreview(audioBase, 'npo_radio_1', STAMP, { codec: 'mp3', ext: 'mp3' }, {
+            readState: () => state,
+            measure: () => null,
+            finalizeHour: async (_workDir, outPath, _enc, opts) => {
+                segsSeen = opts.segments;
+                fs.writeFileSync(outPath, 'x');
+            },
+            now: NOW,
+            log: { error() {} },
+        });
+        assert.strictEqual(res.written, true);
+        // No fragment included — the whole elapsed window is silence.
+        const fragFiles = segsSeen.filter((s) => s.kind === 'fragment').map((s) => s.file);
+        assert.deepStrictEqual(fragFiles, []);
+        assert.ok(segsSeen.every((s) => s.kind === 'silence'));
+        const total = segsSeen.reduce((s, seg) => s + seg.durationSeconds, 0);
+        assert.strictEqual(total, ELAPSED);
+    } finally {
+        fs.rmSync(audioBase, { recursive: true, force: true });
+    }
+});
+
+test('includeOpenFragments does not mutate the input and skips zero-byte/missing open fragments', () => {
+    const audioBase = tmpAudioBase();
+    try {
+        const workDir = inprogressDir(audioBase, 'radio1', STAMP);
+        fs.mkdirSync(workDir, { recursive: true });
+        fs.writeFileSync(path.join(workDir, 'good.mp3'), 'DATA');
+        fs.writeFileSync(path.join(workDir, 'zero.mp3'), ''); // zero-byte
+
+        const input = [
+            { file: 'closed.mp3', startOffset: 0, actualDuration: 100, status: 'closed' },
+            { file: 'good.mp3', startOffset: 100, plannedDuration: 900, status: 'open' },
+            { file: 'zero.mp3', startOffset: 1000, plannedDuration: 900, status: 'open' },
+            { file: 'missing.mp3', startOffset: 2000, plannedDuration: 900, status: 'open' },
+        ];
+        const frozenOpen = input[1];
+        const out = includeOpenFragments(input, () => 555.5555, workDir, 'mp3', { fs });
+
+        // Closed fragment passes through unchanged (same object reference).
+        assert.strictEqual(out[0], input[0]);
+        // Good open fragment -> a NEW closed clone with rounded actualDuration.
+        assert.notStrictEqual(out[1], input[1]);
+        assert.strictEqual(out[1].status, 'closed');
+        assert.strictEqual(out[1].actualDuration, 555.556); // 3-decimal rounding
+        // Zero-byte and missing open fragments pass through unchanged (open).
+        assert.strictEqual(out[2], input[2]);
+        assert.strictEqual(out[3], input[3]);
+        // The input object was not mutated.
+        assert.strictEqual(frozenOpen.status, 'open');
+        assert.strictEqual(frozenOpen.actualDuration, undefined);
     } finally {
         fs.rmSync(audioBase, { recursive: true, force: true });
     }

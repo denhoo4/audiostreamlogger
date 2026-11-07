@@ -37,10 +37,25 @@
  * measurer runs in tests with a stub binary. On ANY probe/parse failure the
  * measurer returns `null` (it NEVER throws) so the caller can fall back to its
  * previous estimate without crashing capture.
+ *
+ * BOUNDED READ — the live-preview hang fix
+ * ----------------------------------------
+ * The live current-hour preview measures a still-GROWING fragment in place. To
+ * guarantee the probe is a bounded, non-blocking read that can never hang the
+ * preview tick (an earlier failure mode fed a growing file to ffmpeg and hung
+ * >120s), every `execFileSync` here is given a hard `timeout` + a `maxBuffer`
+ * cap via `deps.execOptions`. A timeout makes `execFileSync` throw, which the
+ * surrounding `try/catch` already turns into `null` (the safe fallback). The
+ * default is additive and safe; callers may override it.
  */
 
 const nodeChildProcess = require('child_process');
 const path = require('path');
+
+// Default bounded-exec options for the ffprobe calls: a hard 10s timeout so a
+// probe of a pathological/growing file can never block the preview tick, and a
+// 1 MiB stdout cap so a runaway ffprobe cannot OOM the recorder.
+const DEFAULT_EXEC_OPTIONS = { timeout: 10000, maxBuffer: 1024 * 1024 };
 
 /**
  * argv for the ffprobe container-duration probe (mp3/opus/flac). Ported
@@ -103,6 +118,10 @@ function ffprobeAacFrameCountArgs(inPath) {
  */
 function measureFragmentDuration(filePath, ext = path.extname(filePath), deps = {}) {
     const execFileSync = deps.execFileSync || nodeChildProcess.execFileSync;
+    // Bounded-read safeguard: a hard timeout + stdout cap forwarded to every
+    // ffprobe call so a probe of a growing file can never hang/OOM the preview
+    // tick. Additive and default-safe; a caller may override via deps.
+    const execOptions = deps.execOptions || DEFAULT_EXEC_OPTIONS;
     // Normalise the extension so '.aac', 'aac', '.AAC' all route the same way.
     const normExt = String(ext || '')
         .toLowerCase()
@@ -110,7 +129,9 @@ function measureFragmentDuration(filePath, ext = path.extname(filePath), deps = 
 
     try {
         if (normExt === 'aac') {
-            const out = String(execFileSync('ffprobe', ffprobeAacFrameCountArgs(filePath)));
+            const out = String(
+                execFileSync('ffprobe', ffprobeAacFrameCountArgs(filePath), execOptions),
+            );
             // KEYED output ("sample_rate=44100\nnb_read_frames=3576"): parse each
             // field by NAME since ffprobe chooses its own field order.
             const pick = (key) => {
@@ -124,7 +145,7 @@ function measureFragmentDuration(filePath, ext = path.extname(filePath), deps = 
             return Number.isFinite(seconds) ? seconds : null;
         }
 
-        const out = execFileSync('ffprobe', ffprobeDurationArgs(filePath));
+        const out = execFileSync('ffprobe', ffprobeDurationArgs(filePath), execOptions);
         const seconds = parseFloat(String(out).trim());
         return Number.isFinite(seconds) ? seconds : null;
     } catch {

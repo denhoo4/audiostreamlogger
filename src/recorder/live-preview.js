@@ -23,6 +23,25 @@
  * BEST-EFFORT: every error is logged and swallowed — a failing preview must
  * never disturb capture or the canonical finalise.
  *
+ * MEASURE-IN-PLACE-AND-INCLUDE the open fragment (live-preview silence fix)
+ * ------------------------------------------------------------------------
+ * A HEALTHY uninterrupted stream captures the whole hour as ONE fragment that
+ * stays `status:"open"` for the entire hour (closeFragment only runs at the hour
+ * boundary / on a drop). `buildTimeline` deliberately DROPS every open fragment
+ * (its `!f.open` filter) because that is correct for the CANONICAL finalise path
+ * (a crash-orphaned open fragment on a PAST hour must stay excluded-to-silence).
+ * For the live preview that exclusion is wrong: it turns the whole elapsed span
+ * into silence mid-hour. So BEFORE handing fragments to the unchanged
+ * `buildTimeline`, the preview path MEASURES each still-open fragment IN PLACE
+ * to its CURRENT encoded length (`includeOpenFragments` + `measureFragmentDuration`)
+ * and includes it as a closed fragment ON AN IN-MEMORY CLONE. It does NOT close
+ * the fragment, flip the on-disk sidecar status, or disturb the ongoing ffmpeg
+ * capture — only the canonical boundary finalise persists the close. The measure
+ * is a BOUNDED, non-blocking read (ffprobe of the current bytes with a hard
+ * timeout, never waiting for EOF). A fragment that is missing / zero-byte /
+ * unreadable / unmeasurable is LEFT OPEN so `buildTimeline` excludes it and its
+ * span falls back to silence (today's safe behaviour for a broken fragment).
+ *
  * The fs surface is kept thin and the dependencies are injected (deps) so the
  * unit test can drive it with fakes and assert the exact finalizeHour call +
  * the atomic temp-write-then-rename into `.live/<stamp>.<ext>` without spawning
@@ -34,6 +53,7 @@ const logDefault = require('./log');
 const { inprogressDir, readState: readStateDefault } = require('./inprogress');
 const { buildTimeline: buildTimelineDefault } = require('./finalize-timeline');
 const { finalizeHour: finalizeHourDefault } = require('./finalize-hour');
+const { measureFragmentDuration } = require('./measure-duration');
 const { resolveEncoding } = require('./encoding');
 const { elapsedThisHour } = require('./time-helpers');
 
@@ -55,6 +75,75 @@ function liveDir(audioBase, folder) {
  */
 function livePreviewName(stamp, ext) {
     return `${stamp}.${ext}`;
+}
+
+/**
+ * Build a PREVIEW fragment list that INCLUDES each still-open fragment measured
+ * in place to its current encoded length — WITHOUT mutating the input or the
+ * on-disk sidecar.
+ *
+ * For every fragment with `status === 'open'` and a usable string `file`: stat
+ * the file (skip if missing or zero-byte) and `measure` its CURRENT bytes; when
+ * the measure is a finite `> 0` number, emit a CLONE flipped to
+ * `status:"closed"` with a rounded `actualDuration` (same rounding as
+ * inprogress.closeOpenFragments) so the unchanged `buildTimeline` INCLUDES it.
+ * Otherwise (missing / zero-byte / unmeasurable) emit the fragment UNCHANGED so
+ * it stays open and `buildTimeline` excludes it -> its span becomes silence (the
+ * safe orphan/broken-fragment fallback). Non-open fragments pass through
+ * untouched (they already carry a real `actualDuration`).
+ *
+ * PURE w.r.t. its inputs: returns a NEW array, never mutates the caller's state
+ * object or its fragment objects. NEVER throws: a per-fragment measure error
+ * leaves that fragment unchanged.
+ *
+ * @param {Array}    fragments the sidecar's raw fragment list.
+ * @param {function} measure   (absPath, ext) -> number|null duration measurer.
+ * @param {string}   workDir   the current-hour `.inprogress/<stamp>` dir (cwd).
+ * @param {string}   [stateExt] the sidecar's codec extension (passed to measure).
+ * @param {object}   [io]      injectable fs seam for testing (statSync).
+ * @returns {Array} a new fragment list with open fragments measured+included.
+ */
+function includeOpenFragments(fragments, measure, workDir, stateExt, io = {}) {
+    const fs = io.fs || fsDefault;
+    const list = Array.isArray(fragments) ? fragments : [];
+    return list.map((frag) => {
+        const f = frag || {};
+        if (f.status !== 'open' || typeof f.file !== 'string' || f.file.length === 0) {
+            // Not an open fragment (or nothing measurable) — pass through as-is.
+            return frag;
+        }
+        try {
+            const abs = path.join(workDir, f.file);
+            let stat;
+            try {
+                stat = fs.statSync(abs);
+            } catch {
+                // Missing/unreadable on disk — leave open -> excluded -> silence.
+                return frag;
+            }
+            if (!stat || stat.size === 0) {
+                // Zero-byte (nothing captured yet) — leave open -> silence.
+                return frag;
+            }
+            const measured = measure(abs, f.ext || stateExt);
+            if (Number.isFinite(measured) && measured > 0) {
+                // CLONE (never mutate the caller's object) and include it,
+                // mirroring closeOpenFragments' 3-decimal rounding. The on-disk
+                // sidecar status is left OPEN — only this in-memory preview copy
+                // is treated as closed.
+                return {
+                    ...f,
+                    status: 'closed',
+                    actualDuration: Math.round(measured * 1000) / 1000,
+                };
+            }
+            // Unmeasurable -> leave open -> excluded -> silence.
+            return frag;
+        } catch {
+            // Any unexpected error: leave the fragment unchanged (safe fallback).
+            return frag;
+        }
+    });
 }
 
 /**
@@ -80,6 +169,7 @@ async function writeLivePreview(audioBase, folder, stamp, enc, deps = {}) {
     const readState = deps.readState || readStateDefault;
     const buildTimeline = deps.buildTimeline || buildTimelineDefault;
     const finalizeHour = deps.finalizeHour || finalizeHourDefault;
+    const measure = deps.measure || measureFragmentDuration;
     const now = deps.now instanceof Date ? deps.now : new Date();
 
     try {
@@ -108,7 +198,19 @@ async function writeLivePreview(audioBase, folder, stamp, enc, deps = {}) {
             return { written: false, reason: 'no-elapsed' };
         }
 
-        const segments = buildTimeline(state.fragments, elapsed);
+        // MEASURE-IN-PLACE-AND-INCLUDE the still-open fragment(s) on an IN-MEMORY
+        // clone BEFORE buildTimeline (which drops open fragments — correct for
+        // the canonical path, wrong for the live preview). The on-disk sidecar
+        // and the ongoing capture are untouched. `workDir` is the current-hour
+        // .inprogress dir resolved above.
+        const previewFragments = includeOpenFragments(
+            state.fragments,
+            measure,
+            workDir,
+            ext,
+            { fs },
+        );
+        const segments = buildTimeline(previewFragments, elapsed);
 
         const previewDir = liveDir(audioBase, folder);
         fs.mkdirSync(previewDir, { recursive: true });
@@ -161,5 +263,6 @@ module.exports = {
     LIVE_DIR,
     liveDir,
     livePreviewName,
+    includeOpenFragments,
     writeLivePreview,
 };
