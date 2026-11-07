@@ -180,7 +180,13 @@ the docs moved into `docs/`; `README.md` stays at the root.)
   choke point both the canonical finalise AND the live preview go through —
   feeding a still-growing file to ffmpeg previously hung it >120s. The open
   fragment's range simply becomes silence; it finalises correctly once ffmpeg
-  closes it at the hour boundary and its measured duration is stored.
+  closes it at the hour boundary and its measured duration is stored. The guard
+  only fires if the fragment's `status` actually REACHES `buildTimeline`, so
+  `finalize-sidecar.js`'s `rawFragments` projection MUST forward `status: f.status`
+  (it is easy to drop when re-shaping fragments) — without it the canonical
+  finalise silently tiles a crash-orphaned open fragment by its inflated
+  `plannedDuration`, which is the exact regression that reaches a PAST hour the
+  recorder was SIGKILLed on before `closeFragment` ran.
   **Temp hygiene:** `writeLivePreview` now removes its `.live-tmp.*` on any
   failure (mirroring `finalize-sidecar.js`'s `.finalize.*` cleanup), and the boot
   sweep (`sweep-temps.js`) ages out BOTH `.finalize.*` (under the folder) and

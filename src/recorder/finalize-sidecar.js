@@ -56,6 +56,13 @@ async function finalizeSidecar(args, deps = {}) {
         plannedDuration: f.plannedDuration,
         file: f.file,
         ext: f.ext,
+        // Forward status so buildTimeline's `!f.open` guard actually fires on the
+        // canonical finalise path too. A crash-orphaned PAST hour (SIGKILL before
+        // closeFragment ran) still carries a status:"open" fragment with no measured
+        // actualDuration; without this field buildTimeline would tile it by its
+        // inflated plannedDuration. buildTimeline treats a missing status as closed,
+        // so legacy sidecars without the field keep their existing behaviour.
+        status: f.status,
     }));
 
     // Validate each fragment against the disk (hotfix RC2). fragment.file is a

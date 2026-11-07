@@ -89,6 +89,52 @@ test('finalizeSidecar: drops a missing fragment and finalizes with the usable su
     assert.ok(!fs.existsSync(path.join(folderDir, '.finalize.x.mp3')));
 });
 
+test('finalizeSidecar: a crash-orphaned status:"open" fragment is excluded (not tiled by plannedDuration) on the canonical path', async () => {
+    // Regression: a PAST hour the recorder was SIGKILLed on before closeFragment
+    // ran still carries a status:"open" fragment with NO measured actualDuration,
+    // only its inflated plannedDuration. The on-disk file exists and is non-empty
+    // so filterUsableFragments keeps it; buildTimeline must drop it via `!f.open`
+    // (which only works if finalize-sidecar forwards `status`). Without the fix the
+    // open fragment is tiled by plannedDuration, reintroducing the wrong-length hour.
+    const workDir = '/w';
+    const folderDir = '/f';
+    // Both fragment files exist on disk and are non-empty.
+    const fs = makeFakeFs({
+        [path.join(workDir, '0-0.mp3')]: { size: 10 },
+        [path.join(workDir, '1800-0.mp3')]: { size: 10 },
+    });
+
+    let seenSegments = null;
+    const finalizeHour = async (_wd, tmpPath, _enc, opts) => {
+        seenSegments = opts.segments;
+        fs.files.set(tmpPath, { size: 123 });
+        return { mode: 'concat' };
+    };
+
+    const fragments = [
+        // closed, real measured length
+        { file: '0-0.mp3', startOffset: 0, actualDuration: 1800, status: 'closed' },
+        // crash-orphaned OPEN fragment: no actualDuration, inflated plannedDuration
+        { file: '1800-0.mp3', startOffset: 1800, plannedDuration: 1800, status: 'open' },
+    ];
+    const status = await finalizeSidecar(
+        { workDir, folderDir, primaryName: 'f-stamp.mp3', tmpName: '.finalize.x.mp3', fragments, enc },
+        { fs, finalizeHour, log: { warn() {}, info() {} } },
+    );
+
+    assert.strictEqual(status.finalized, true);
+    // The open fragment must NOT appear as a fragment segment.
+    const fragSegs = seenSegments.filter((s) => s.kind === 'fragment');
+    assert.deepStrictEqual(fragSegs.map((s) => s.file), ['0-0.mp3'], 'only the CLOSED fragment is placed');
+    // Its range became silence; timeline still sums to exactly 3600.
+    const total = seenSegments.reduce((a, s) => a + s.durationSeconds, 0);
+    assert.strictEqual(total, 3600);
+    assert.ok(
+        seenSegments.some((s) => s.kind === 'silence' && s.durationSeconds === 1800),
+        'the excluded open fragment range (1800s) is filled with silence',
+    );
+});
+
 test('finalizeSidecar: all fragments missing -> clean skip, finalize never called, no temp (RC2/RC3)', async () => {
     const fs = makeFakeFs({}); // nothing on disk
     let called = false;

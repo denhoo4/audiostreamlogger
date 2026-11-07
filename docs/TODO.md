@@ -129,9 +129,12 @@ peak-file model revert, the Refresh-button removal) lives in [HISTORY.md](HISTOR
       2. **Still-OPEN fragment was fed to finalise/preview.** `buildTimeline` now
          drops any fragment with `status:"open"` at the single pure choke point both
          the canonical finalise and the live preview route through (a missing
-         `status` counts as closed for legacy sidecars). The open fragment's range
-         becomes silence, so feeding a growing file to ffmpeg (the >120s hang) can no
-         longer happen.
+         `status` counts as closed for legacy sidecars). For that to cover the
+         canonical path, `finalize-sidecar.js`'s `rawFragments` projection forwards
+         `status: f.status` — without it a crash-orphaned PAST hour (SIGKILLed before
+         `closeFragment`) would still be tiled by the open fragment's inflated
+         `plannedDuration`. The open fragment's range becomes silence instead, so
+         feeding a growing file to ffmpeg (the >120s hang) can no longer happen.
       3. **Temps leaked on failure + the boot sweep missed `.live-tmp.*`.**
          `writeLivePreview` now removes its `.live-tmp.*` on any throw (mirrors the
          existing `.finalize.*` cleanup in `finalize-sidecar.js`), and the boot sweep
