@@ -17,6 +17,7 @@ const {
     fragmentName,
     readState,
     writeState,
+    closeOpenFragments,
 } = require('./inprogress');
 const { buildTimeline } = require('./finalize-timeline');
 const { finalizeHour } = require('./finalize-hour');
@@ -238,7 +239,11 @@ async function superviseStream(item, attempt) {
     let settled = false;
     // Marks a command we deliberately stop (shutdown kill) so the ensuing
     // error/end is treated as expected and does NOT trigger a restart (D4).
-    const entry = { command: null, item, intentionalStop: false };
+    // `stamp` is attached below once computed so the canonical finalise can find
+    // and stop THIS hour's live capture (finalise-silence-fix); `settled` mirrors
+    // the closure flag so the finalise's stop-and-await can skip an already-done
+    // entry without racing it.
+    const entry = { command: null, item, intentionalStop: false, stamp: null, settled: false };
 
     // Register the entry BEFORE awaiting the source probe. The command is still
     // null here; shutdown()'s loop skips null-command entries, so a SIGTERM that
@@ -247,8 +252,10 @@ async function superviseStream(item, attempt) {
     active.set(id, entry);
 
     // The hour stamp for this supervision, captured once so the sidecar and the
-    // recordings-row writes (FEAT-002) key on the same hour.
+    // recordings-row writes (FEAT-002) key on the same hour. Mirror it onto the
+    // entry so the canonical finalise can locate this hour's live capture.
     const stamp = currentHourStamp();
+    entry.stamp = stamp;
     const enc = resolveEncoding(item);
     const workDir = inprogressDir(AUDIO_BASE, item.folder, stamp);
 
@@ -365,6 +372,7 @@ async function superviseStream(item, attempt) {
             return;
         }
         settled = true;
+        entry.settled = true;
         cleanup();
         // Whatever happened, this fragment is no longer being written — close it
         // in the sidecar so finalise/resume see its true captured length.
@@ -412,6 +420,7 @@ async function superviseStream(item, attempt) {
         // A normal end after the full duration is the expected completion of
         // this hour's recording — deregister without restarting.
         settled = true;
+        entry.settled = true;
         cleanup();
         // Close the fragment either way so the sidecar reflects its true length.
         closeFragment();
@@ -452,6 +461,62 @@ const finalizing = new Map();
 //     .inprogress/<stamp> work dir.
 // Guarded by the per-(folder,stamp) mutex so ffmpeg-end + cron can never
 // double-run. Returns a promise resolving to a small status object.
+// Stop + await this hour's in-flight capture BEFORE the canonical finalise
+// builds its timeline (finalise-silence-fix). A HEALTHY stream records the whole
+// hour as ONE fragment that stays status:"open" until its ffmpeg ends and
+// closeFragment() measures the real length. At the natural hour-boundary
+// finalise the capture may still be live, so we SIGTERM it (marked intentional
+// so scheduleRestart does not restart) and wait — bounded — for its supervision
+// entry to leave `active`. The end/error handler runs closeFragment(), flipping
+// the final fragment to closed with its measured duration, so the timeline
+// INCLUDES it instead of silence-padding the hour. Never hangs: if the wait
+// times out we fall through and the in-place closeOpenFragments measure runs
+// instead. Best-effort — never throws.
+function stopLiveCaptureForHour(folder, stamp, timeoutMs = 5000) {
+    const targets = [];
+    for (const [id, entry] of active) {
+        if (
+            entry &&
+            entry.item &&
+            entry.item.folder === folder &&
+            entry.stamp === stamp &&
+            entry.command &&
+            !entry.settled
+        ) {
+            targets.push(id);
+            entry.intentionalStop = true;
+            try {
+                entry.command.kill('SIGTERM');
+            } catch (err) {
+                log.error(`recorder: could not SIGTERM live capture ${folder} ${stamp}:`, err.message);
+            }
+        }
+    }
+    if (targets.length === 0) {
+        return Promise.resolve(false);
+    }
+    // Poll for the targeted entries to leave `active` (their end/error handler
+    // runs cleanup()+closeFragment()). Bounded so a wedged process never hangs
+    // the finalise.
+    return new Promise((resolve) => {
+        const deadline = Date.now() + Math.max(0, timeoutMs);
+        const tick = () => {
+            const stillActive = targets.some((id) => active.has(id));
+            if (!stillActive) {
+                resolve(true);
+                return;
+            }
+            if (Date.now() >= deadline) {
+                log.warn(`recorder: timed out waiting for live capture ${folder} ${stamp} to stop; falling back to in-place measure.`);
+                resolve(false);
+                return;
+            }
+            setTimeout(tick, 50).unref();
+        };
+        tick();
+    });
+}
+
 function finalizeIfNeeded(audioBase, folder, stamp, enc) {
     const key = `${folder}/${stamp}`;
     const existing = finalizing.get(key);
@@ -466,7 +531,7 @@ function finalizeIfNeeded(audioBase, folder, stamp, enc) {
         }
 
         const workDir = inprogressDir(audioBase, folder, stamp);
-        const state = readState(workDir);
+        let state = readState(workDir);
         if (!state) {
             // No sidecar -> nothing was captured for this hour. Nothing to do;
             // also clean up an empty/stale .inprogress/<stamp> dir if present.
@@ -479,6 +544,26 @@ function finalizeIfNeeded(audioBase, folder, stamp, enc) {
             }
             return { finalized: false, reason: 'no-sidecar' };
         }
+
+        // finalise-silence-fix: a HEALTHY stream's whole-hour fragment stays
+        // status:"open" until its ffmpeg ends. At the natural hour-boundary
+        // finalise that final fragment is STILL open, and buildTimeline drops
+        // every open fragment — which silence-padded the entire hour (regression
+        // from 9375e53). Before building the timeline we (1) stop + await this
+        // hour's live capture so its end handler closeFragment()s the final
+        // fragment with its measured length, then (2) close+measure any fragment
+        // still open in place. A genuinely crash-orphaned open fragment (past
+        // hour, no live process, unmeasurable file) stays open and is the ONLY
+        // case dropped to silence. Both steps are best-effort and bounded.
+        try {
+            await stopLiveCaptureForHour(folder, stamp);
+        } catch (err) {
+            log.error(`recorder: stopLiveCaptureForHour failed for ${folder} ${stamp}:`, err.message);
+        }
+        closeOpenFragments(workDir, { log });
+        // Re-read the (possibly mutated) sidecar so the finalise sees the now
+        // closed+measured fragments.
+        state = readState(workDir) || state;
 
         const resolvedEnc = enc || resolveEncoding({ codec: state.ext });
         const ext = state.ext || resolvedEnc.ext;

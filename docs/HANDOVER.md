@@ -199,6 +199,38 @@ the docs moved into `docs/`; `README.md` stays at the root.)
   that rename on completion, not leaks, and any genuine orphan is cleared on the
   next boot sweep.
 
+- **The CANONICAL finalise must CLOSE+MEASURE the final open fragment, not
+  exclude it — only a crash-orphaned open fragment is dropped (fixed 2026-10-23,
+  branch `finalise-silence-fix`).** The `finalise-duration-fix` above added the
+  `status:"open"` exclusion to `buildTimeline` as the shared choke point. But a
+  HEALTHY stream records the WHOLE hour as ONE fragment that stays `status:"open"`
+  right up until its ffmpeg ends and `closeFragment()` measures the real length —
+  and the canonical hour-boundary / cron-backstop finalise can build its timeline
+  while that final fragment is STILL open. Forwarding `status` into `buildTimeline`
+  on the canonical path (commit `9375e53`) therefore made the exclusion fire on
+  EVERY normal hour: the final fragment was dropped, nothing remained, and the
+  whole hour was silence-padded to 3600 s (proven: `npo_radio_1-2026-11-07-15.mp3`
+  mean/max volume -91.0 dB — pure digital silence — while the live source was fine).
+  **Lesson: `open` does not mean "skip" on the canonical finalise; it means
+  "close + measure it first".** The distinction is MEASURABILITY, not the status
+  flag alone: a normal final fragment has a real, measurable encoded length on
+  disk; a crash-orphaned one (a PAST hour SIGKILLed before `closeFragment` ran)
+  does not. So `finalizeIfNeeded` now, BEFORE building the timeline, (1) stops +
+  awaits this hour's live capture via the bounded `stopLiveCaptureForHour`
+  (SIGTERM marked intentional so its `closeFragment()` runs and measures the real
+  length), then (2) calls `closeOpenFragments(workDir)` (in `inprogress.js`),
+  which measures each still-open fragment via `measureFragmentDuration`: a finite
+  > 0 result flips it to `closed` + real `actualDuration` (→ INCLUDED); a `null`
+  result LEAVES it open (→ still EXCLUDED → its range becomes silence). Both steps
+  are bounded and best-effort (never throw, never hang) so the fail-safe contract
+  holds. `buildTimeline` itself is UNCHANGED, and the LIVE PREVIEW
+  (`writeLivePreview`) STILL excludes the open fragment on purpose — mid-hour it
+  must stay elapsed-length and must never block on a growing file. So the rule is:
+  **live preview = exclude open; canonical finalise = close + measure + include;
+  only a genuinely crash-orphaned (unmeasurable) open fragment is dropped to
+  silence.** When touching the finalise path, never reintroduce a blanket
+  open-exclusion on the canonical side.
+
 ## Tone & relationship
 
 Direct and concise, in Dutch with the user. Offer a few options and a recommendation

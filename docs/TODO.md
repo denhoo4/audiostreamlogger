@@ -6,7 +6,7 @@ what was built and why, see [HISTORY.md](HISTORY.md); for how the system fits
 together see [ARCHITECTURE.md](ARCHITECTURE.md); for working style and preferences
 see [HANDOVER.md](HANDOVER.md).
 
-Last updated: 2026-10-23 (branch `finalise-duration-fix`: recorder now MEASURES each fragment's real encoded length from the file when it closes instead of trusting the ~3x-too-long wall-clock estimate, `buildTimeline` excludes still-open fragments at the shared choke point, and the live-preview failure path + boot sweep no longer leak `.live-tmp.*`/`.finalize.*` temps — see the checked-off item under "Bugs / correctness". Earlier, merged to `main`: FEAT-001 fixes the AAC finalised-hour duration regression — worker measures AAC length by frame count, the player forces a full-hour scrubber for past `.aac`, plus a one-off backfill for existing wrong rows; FEAT-002 fixes the unplayable current/in-progress hour — the recorder writes a non-canonical, elapsed-length live preview to `audio/<folder>/.live/<stamp>.<ext>` every ~2.5 min, the api browse surfaces that hour, the cleaner ages stale previews out, and the player's live branch loads the preview via `liveAudioUrl()`; the canonical one-3600s-primary finalise is untouched. REMAINING MANUAL STEP: run the one-off AAC duration backfill once from inside a worker container with the real ./data + ./audio mounts — `node handlers/aac-duration-backfill.js` — to correct existing `.aac` rows with wrong historical durations).
+Last updated: 2026-10-23 (branch `finalise-silence-fix`: fixed the SEVERE regression from `9375e53` where every normal hour finalised to PURE SILENCE — the canonical finalise now CLOSES+MEASURES the healthy stream's still-open final fragment before building the timeline so it is INCLUDED, while a genuinely crash-orphaned open fragment stays excluded; `buildTimeline` and the live-preview open-exclusion are unchanged. Earlier, branch `finalise-duration-fix`: recorder now MEASURES each fragment's real encoded length from the file when it closes instead of trusting the ~3x-too-long wall-clock estimate, `buildTimeline` excludes still-open fragments at the shared choke point, and the live-preview failure path + boot sweep no longer leak `.live-tmp.*`/`.finalize.*` temps — see the checked-off items under "Bugs / correctness". Earlier, merged to `main`: FEAT-001 fixes the AAC finalised-hour duration regression — worker measures AAC length by frame count, the player forces a full-hour scrubber for past `.aac`, plus a one-off backfill for existing wrong rows; FEAT-002 fixes the unplayable current/in-progress hour — the recorder writes a non-canonical, elapsed-length live preview to `audio/<folder>/.live/<stamp>.<ext>` every ~2.5 min, the api browse surfaces that hour, the cleaner ages stale previews out, and the player's live branch loads the preview via `liveAudioUrl()`; the canonical one-3600s-primary finalise is untouched. REMAINING MANUAL STEP: run the one-off AAC duration backfill once from inside a worker container with the real ./data + ./audio mounts — `node handlers/aac-duration-backfill.js` — to correct existing `.aac` rows with wrong historical durations).
 
 ## Current state
 
@@ -149,6 +149,36 @@ peak-file model revert, the Refresh-button removal) lives in [HISTORY.md](HISTOR
       backlog, the current-hour `.live` preview is produced non-blocking, and past
       hours no longer 404. See
       `.agents/tasks/audiostreamlogger-finalise-duration-fix-2026-10-23/verification.md`.
+- [x] **DONE — every normal hour finalised to PURE SILENCE (SEVERE regression from
+      `9375e53`; branch `finalise-silence-fix`).** Root cause: a HEALTHY stream
+      captures the whole hour as ONE fragment that stays `status:"open"` until its
+      ffmpeg ends and `closeFragment()` measures the real length. Commit `9375e53`
+      made `finalize-sidecar.js` forward `status` into `buildTimeline`, so the
+      `!f.open` guard — intended ONLY for a crash-orphaned open fragment — now fired
+      on the CANONICAL hour-boundary finalise too: it built its timeline while that
+      final fragment was still open, excluded it, found zero usable fragments, and
+      silence-padded the entire hour to 3600 s (proven on the local stack:
+      `npo_radio_1-2026-11-07-15.mp3` mean AND max volume -91.0 dB vs the good 13h
+      at ~-23 dB). Fix (a REFINEMENT of the open-fragment rule, NOT a revert): the
+      canonical finalise now CLOSES+MEASURES any still-open fragment of the hour
+      BEFORE building the timeline, so a normal final fragment is INCLUDED; only a
+      genuinely crash-orphaned open fragment (past hour, unmeasurable file) stays
+      open → excluded → its range becomes silence. New
+      `closeOpenFragments(workDir,{measure})` in `src/recorder/inprogress.js`
+      (reuses `measureFragmentDuration`; a finite >0 measure flips the fragment to
+      `closed`, a null measure leaves it open), called from `finalizeIfNeeded`
+      (`recorder.js`) after a bounded `stopLiveCaptureForHour` SIGTERMs+awaits the
+      hour's live capture so its `closeFragment()` runs. `buildTimeline` and the
+      live-preview path are UNCHANGED — live preview still excludes the open
+      fragment (deliberate elapsed-length, must not block). Verified inside docker:
+      recorder `node --test` 182 pass / 0 fail / 8 skip (7 new cases incl. a
+      normal-open-fragment-is-included regression guard and the orphan-stays-excluded
+      case), api 296/0, worker 86/0, frontend build + vitest 154/0; plus REAL-DATA
+      volumedetect on `localhost:9703` — the fixed canonical finalise over the real
+      16h open fragment produced mean -20.0 dB (real audio, matching the good hours),
+      duration ≈3600 s, silence ONLY over the uncaptured tail (gapSeconds 1438, not
+      the whole hour). See
+      `.agents/tasks/audiostreamlogger-finalise-silence-fix-2026-10-23/verification.md`.
 - [ ] **Two regressions from the recorder-hour-resilience redesign (design done,
       2026-10-23; `main` @ ed8abd6).** Investigated read-only; one design proposal
       covers both: `.agents/tasks/aac-duration-and-live-hour-design.md`.

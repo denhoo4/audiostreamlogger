@@ -32,6 +32,7 @@
  */
 const fs = require('fs');
 const path = require('path');
+const { measureFragmentDuration } = require('./measure-duration');
 
 // The hidden work-dir name lives under each stream folder. A single constant so
 // the dotfile-exclusion walks (isIgnoredEntry) and the path builder agree.
@@ -100,6 +101,104 @@ function writeState(dir, state) {
     fs.renameSync(tmp, target);
 }
 
+/**
+ * Close + MEASURE any still-`open` fragment in the per-hour sidecar BEFORE the
+ * canonical finalise builds its timeline (finalise-silence-fix).
+ *
+ * WHY THIS EXISTS — the "every normal hour finalises to pure silence" regression
+ * -----------------------------------------------------------------------------
+ * A HEALTHY stream captures the whole hour as ONE fragment whose sidecar entry
+ * stays `status:"open"` until `closeFragment()` (in recorder.js's
+ * superviseStream) runs on ffmpeg end/error and measures its real length. The
+ * canonical hour-boundary / cron-backstop finalise can build its timeline while
+ * that final fragment is STILL open, and `buildTimeline` drops every `open`
+ * fragment (the `!f.open` guard) — so the whole hour is silence-padded to 3600s
+ * even though real audio sits on disk.
+ *
+ * The distinction this helper encodes:
+ *   - A NORMAL final fragment still being written at the natural hour boundary
+ *     has a real, measurable encoded length on disk → we CLOSE it in place (flip
+ *     to `status:"closed"` with its measured `actualDuration`) so buildTimeline
+ *     INCLUDES it.
+ *   - A genuinely CRASH-ORPHANED open fragment (a PAST hour the recorder was
+ *     SIGKILLed on before closeFragment ran) has no measurable length — the file
+ *     is missing / zero-byte / unreadable, so `measureFragmentDuration` returns
+ *     null — and we LEAVE it `open` so buildTimeline still EXCLUDES it and its
+ *     range becomes silence (exactly today's safe behaviour).
+ *
+ * BEST-EFFORT: this never throws. It reuses the authoritative file-based
+ * `measureFragmentDuration` (never wall-clock), and the measure seam + fs are
+ * injectable so it unit-tests without a real ffprobe. A fragment that already
+ * carries a usable `actualDuration` is left untouched (idempotent). Returns the
+ * number of fragments it closed.
+ *
+ * @param {string} workDir the `.inprogress/<stamp>` dir holding state.json + fragments.
+ * @param {object} [deps]  injectable seams: { measure, readState, writeState, log }.
+ * @returns {number} how many open fragments were closed+measured in place.
+ */
+function closeOpenFragments(workDir, deps = {}) {
+    const measure = deps.measure || measureFragmentDuration;
+    const read = deps.readState || readState;
+    const write = deps.writeState || writeState;
+    const log = deps.log || console;
+
+    let closed = 0;
+    try {
+        const state = read(workDir);
+        if (!state || !Array.isArray(state.fragments) || state.fragments.length === 0) {
+            return 0;
+        }
+        let mutated = false;
+        for (const frag of state.fragments) {
+            if (!frag || frag.status !== 'open') {
+                continue;
+            }
+            // Already measured (closeFragment ran but status was left open): just
+            // flip the status so buildTimeline includes it.
+            if (Number.isFinite(frag.actualDuration) && frag.actualDuration > 0) {
+                frag.status = 'closed';
+                mutated = true;
+                closed += 1;
+                continue;
+            }
+            if (typeof frag.file !== 'string' || frag.file.length === 0) {
+                continue; // nothing to measure — leave open (orphan).
+            }
+            let measured = null;
+            try {
+                measured = measure(path.join(workDir, frag.file), frag.ext || state.ext);
+            } catch {
+                measured = null; // defensive: measure must never throw here.
+            }
+            if (Number.isFinite(measured) && measured > 0) {
+                // A real, measurable length → this is the normal final fragment.
+                frag.status = 'closed';
+                frag.actualDuration = Math.round(measured * 1000) / 1000;
+                mutated = true;
+                closed += 1;
+            } else {
+                // Unmeasurable → genuinely crash-orphaned. Leave it open so
+                // buildTimeline excludes it and its range becomes silence.
+                (log.warn || log.error || log.log).call(
+                    log,
+                    `recorder: open fragment ${JSON.stringify(frag.file)} in ${workDir} is unmeasurable; leaving orphaned (its range becomes silence).`,
+                );
+            }
+        }
+        if (mutated) {
+            write(workDir, state);
+        }
+    } catch (err) {
+        // Best-effort: a failure here must never block/crash the finalise.
+        (log.error || log.log).call(
+            log,
+            `recorder: closeOpenFragments failed for ${workDir}:`,
+            err && err.message ? err.message : err,
+        );
+    }
+    return closed;
+}
+
 module.exports = {
     INPROGRESS_DIR,
     STATE_FILE,
@@ -107,4 +206,5 @@ module.exports = {
     fragmentName,
     readState,
     writeState,
+    closeOpenFragments,
 };

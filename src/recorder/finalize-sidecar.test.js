@@ -19,7 +19,10 @@
 const test = require('node:test');
 const assert = require('node:assert');
 const path = require('path');
+const nodeFs = require('fs');
+const os = require('os');
 const { finalizeSidecar } = require('./finalize-sidecar');
+const { writeState, readState, closeOpenFragments } = require('./inprogress');
 
 // A tiny in-memory fs double covering only what finalizeSidecar touches:
 // statSync (size), renameSync, existsSync, rmSync. Files are a Map of
@@ -133,6 +136,103 @@ test('finalizeSidecar: a crash-orphaned status:"open" fragment is excluded (not 
         seenSegments.some((s) => s.kind === 'silence' && s.durationSeconds === 1800),
         'the excluded open fragment range (1800s) is filled with silence',
     );
+});
+
+test('canonical finalise (close+measure then finalizeSidecar): a NORMAL single status:"open" fragment is CLOSED+MEASURED and INCLUDED as real audio across the whole hour (finalise-silence-fix regression guard)', async () => {
+    // The healthy-stream regression from 9375e53: the whole hour is ONE fragment
+    // that is STILL status:"open" at the hour-boundary finalise. The canonical
+    // path must close+measure it (so it is INCLUDED), NOT silence-pad the hour.
+    // This mirrors recorder.js finalizeIfNeeded's ordering: closeOpenFragments
+    // over the real sidecar, re-read, then finalizeSidecar on the now-closed
+    // fragments. Uses a REAL temp work dir for the sidecar (readState/writeState)
+    // and an in-memory fs double for finalizeSidecar's disk checks.
+    const realWorkDir = nodeFs.mkdtempSync(path.join(os.tmpdir(), 'finalise-open-'));
+    try {
+        // A single open, UNMEASURED fragment spanning the whole hour.
+        writeState(realWorkDir, {
+            folder: 'npo_radio_1', stamp: '2026-11-07-15', ext: 'mp3', copyEligible: true,
+            fragments: [{ file: '0-0.mp3', startOffset: 0, plannedDuration: 3600, attempt: 0, status: 'open' }],
+        });
+
+        // Its on-disk file measures a real length -> normal final fragment.
+        const measured = closeOpenFragments(realWorkDir, { measure: () => 3599.9, log: { warn() {} } });
+        assert.strictEqual(measured, 1, 'the open fragment was closed+measured');
+
+        // Re-read the now-mutated sidecar, exactly as finalizeIfNeeded does.
+        const state = readState(realWorkDir);
+        assert.strictEqual(state.fragments[0].status, 'closed');
+
+        // Now the canonical finalise over the closed fragment.
+        const fakeWorkDir = '/w';
+        const folderDir = '/f';
+        const fs = makeFakeFs({ [path.join(fakeWorkDir, '0-0.mp3')]: { size: 10 } });
+        let seenSegments = null;
+        const finalizeHour = async (_wd, tmpPath, _enc, opts) => {
+            seenSegments = opts.segments;
+            fs.files.set(tmpPath, { size: 123 });
+            return { mode: 'copy-remux' };
+        };
+        const status = await finalizeSidecar(
+            { workDir: fakeWorkDir, folderDir, primaryName: 'npo_radio_1-2026-11-07-15.mp3', tmpName: '.finalize.x.mp3', fragments: state.fragments, enc },
+            { fs, finalizeHour, log: { warn() {}, info() {} } },
+        );
+
+        assert.strictEqual(status.finalized, true);
+        assert.strictEqual(status.fragments, 1, 'the closed final fragment is INCLUDED (not excluded)');
+        // The fragment segment is the real file across (effectively) the whole hour.
+        const fragSegs = seenSegments.filter((s) => s.kind === 'fragment');
+        assert.deepStrictEqual(fragSegs.map((s) => s.file), ['0-0.mp3'], 'the measured fragment is placed, not silence');
+        // Timeline sums to exactly 3600; the hour is NOT a full-hour silence pad.
+        const total = seenSegments.reduce((a, s) => a + s.durationSeconds, 0);
+        assert.strictEqual(total, 3600);
+        const silence = seenSegments.filter((s) => s.kind === 'silence').reduce((a, s) => a + s.durationSeconds, 0);
+        assert.ok(silence < 1, `almost no silence (got ${silence}s); the whole hour is REAL audio`);
+    } finally {
+        nodeFs.rmSync(realWorkDir, { recursive: true, force: true });
+    }
+});
+
+test('canonical finalise: a genuinely crash-orphaned open fragment stays open (unmeasurable) and its range becomes silence', async () => {
+    // The PAST-hour SIGKILL case: the open fragment cannot be measured, so
+    // closeOpenFragments LEAVES it open and finalizeSidecar/buildTimeline still
+    // exclude it -> its range is silence. Proves the fix does NOT resurrect a
+    // true orphan.
+    const realWorkDir = nodeFs.mkdtempSync(path.join(os.tmpdir(), 'finalise-orphan-'));
+    try {
+        writeState(realWorkDir, {
+            folder: 'r', stamp: 's', ext: 'mp3', copyEligible: false,
+            fragments: [
+                { file: '0-0.mp3', startOffset: 0, plannedDuration: 1800, attempt: 0, status: 'closed', actualDuration: 1800 },
+                { file: '1800-0.mp3', startOffset: 1800, plannedDuration: 1800, attempt: 0, status: 'open' },
+            ],
+        });
+        // The orphan's file is unmeasurable -> stays open.
+        closeOpenFragments(realWorkDir, { measure: (p) => (p.endsWith('1800-0.mp3') ? null : 1800), log: { warn() {} } });
+        const state = readState(realWorkDir);
+        assert.strictEqual(state.fragments[1].status, 'open', 'orphan stays open');
+
+        const fakeWorkDir = '/w';
+        const folderDir = '/f';
+        const fs = makeFakeFs({
+            [path.join(fakeWorkDir, '0-0.mp3')]: { size: 10 },
+            [path.join(fakeWorkDir, '1800-0.mp3')]: { size: 10 },
+        });
+        let seenSegments = null;
+        const finalizeHour = async (_wd, tmpPath, _enc, opts) => {
+            seenSegments = opts.segments;
+            fs.files.set(tmpPath, { size: 123 });
+            return { mode: 'concat' };
+        };
+        await finalizeSidecar(
+            { workDir: fakeWorkDir, folderDir, primaryName: 'f-s.mp3', tmpName: '.finalize.x.mp3', fragments: state.fragments, enc },
+            { fs, finalizeHour, log: { warn() {}, info() {} } },
+        );
+        const fragSegs = seenSegments.filter((s) => s.kind === 'fragment');
+        assert.deepStrictEqual(fragSegs.map((s) => s.file), ['0-0.mp3'], 'only the closed fragment is placed');
+        assert.ok(seenSegments.some((s) => s.kind === 'silence' && s.durationSeconds === 1800), 'the orphan range is silence');
+    } finally {
+        nodeFs.rmSync(realWorkDir, { recursive: true, force: true });
+    }
 });
 
 test('finalizeSidecar: all fragments missing -> clean skip, finalize never called, no temp (RC2/RC3)', async () => {
