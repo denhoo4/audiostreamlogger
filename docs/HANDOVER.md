@@ -158,6 +158,41 @@ the docs moved into `docs/`; `README.md` stays at the root.)
   are gone (the hour cannot be reconstructed). Do NOT delete the current hour's
   `.inprogress/<stamp>/` or any finished `<stream>-<stamp>.<ext>` primary file.
 
+- **Fragment duration MUST be measured from the encoded file, never wall-clock;
+  finalise/preview MUST exclude the open fragment (fixed 2026-10-23, branch
+  `finalise-duration-fix`).** The recorder used to store each fragment's
+  `actualDuration` as `(Date.now()-startedAtMs)/1000` — the WALL-CLOCK time
+  ffmpeg ran. On a STALLING source ffmpeg stays alive far longer than the audio
+  it captured, so that value overshot the real length by a VARIABLE factor
+  (~3x-5.5x measured on the live stack: `joe_nl 40-0.aac` 158s stored vs 28.9s
+  real; a healthy `ehr_fm` hour was 3600 vs 3595, correct — which is how you tell
+  it apart from a bitrate constant). `buildTimeline` tiles each fragment by its
+  stored duration, so an inflated value broke the concat and overran the live
+  preview. **Lesson: the encoded file is the ONLY authority for a fragment's
+  length.** `closeFragment` now calls `measure-duration.js` to probe the file
+  when the fragment closes — ffprobe `format=duration` for mp3/opus/flac, and for
+  raw ADTS `.aac` a frame count (`nb_read_frames*1024/sample_rate`, AAC-LC) since
+  ADTS has no reliable container duration (the same ~16x trap the worker's
+  `probeDurationSeconds` avoids). The probe returns `null` (never throws) on
+  failure so capture falls back to the logged wall-clock estimate rather than
+  crashing. Separately, `buildTimeline` now DROPS any `status:"open"` fragment
+  (a missing `status` counts as closed for legacy sidecars) at the single pure
+  choke point both the canonical finalise AND the live preview go through —
+  feeding a still-growing file to ffmpeg previously hung it >120s. The open
+  fragment's range simply becomes silence; it finalises correctly once ffmpeg
+  closes it at the hour boundary and its measured duration is stored.
+  **Temp hygiene:** `writeLivePreview` now removes its `.live-tmp.*` on any
+  failure (mirroring `finalize-sidecar.js`'s `.finalize.*` cleanup), and the boot
+  sweep (`sweep-temps.js`) ages out BOTH `.finalize.*` (under the folder) and
+  `.live-tmp.*` (under the folder's `.live/`) backlogs — it only touches
+  configured, contained stream folders, so orphan folders from an old naming
+  scheme keep their stale temps (harmless, out of the sweep's scope). Note the
+  live-preview tick does not guard against overlapping runs for the same stream,
+  so a stream whose elapsed-window re-encode takes longer than the ~2.5min tick
+  can show a few concurrent in-flight `.live-tmp.*` — these are active encodes
+  that rename on completion, not leaks, and any genuine orphan is cleared on the
+  next boot sweep.
+
 ## Tone & relationship
 
 Direct and concise, in Dutch with the user. Offer a few options and a recommendation

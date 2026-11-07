@@ -163,6 +163,81 @@ test('buildTimeline: summed duration is exactly 3600 for a custom hourSeconds to
     assert.strictEqual(sumDuration(tl), 120);
 });
 
+// --- open-fragment exclusion (Defect 2) -------------------------------------
+// A still-OPEN fragment (ffmpeg still appending) must NEVER reach the timeline:
+// the live preview and any backstop finalise that can run mid-hour both route
+// through buildTimeline, and reading a growing file hung ffmpeg >120s. The open
+// fragment's range becomes silence so the timeline stays exactly hourSeconds.
+
+test('buildTimeline: a status:"open" fragment is EXCLUDED (its range becomes silence)', () => {
+    const tl = buildTimeline(
+        [
+            { startOffset: 0, actualDuration: 900, file: 'closed.mp3', status: 'closed' },
+            { startOffset: 900, actualDuration: 900, file: 'open.mp3', status: 'open' },
+        ],
+        1800,
+    );
+    assert.deepStrictEqual(tl, [
+        { kind: 'fragment', durationSeconds: 900, file: 'closed.mp3' },
+        { kind: 'silence', durationSeconds: 900 }, // the open fragment's range -> silence
+    ]);
+    assert.strictEqual(sumDuration(tl), 1800);
+});
+
+test('buildTimeline: a status:"closed" fragment is kept', () => {
+    const tl = buildTimeline(
+        [{ startOffset: 0, actualDuration: 1800, file: 'closed.mp3', status: 'closed' }],
+        1800,
+    );
+    assert.deepStrictEqual(tl, [
+        { kind: 'fragment', durationSeconds: 1800, file: 'closed.mp3' },
+    ]);
+    assert.strictEqual(sumDuration(tl), 1800);
+});
+
+test('buildTimeline: a fragment with NO status is treated as closed (legacy sidecars)', () => {
+    const tl = buildTimeline(
+        [{ startOffset: 0, actualDuration: 1800, file: 'legacy.mp3' }],
+        1800,
+    );
+    assert.deepStrictEqual(tl, [
+        { kind: 'fragment', durationSeconds: 1800, file: 'legacy.mp3' },
+    ]);
+    assert.strictEqual(sumDuration(tl), 1800);
+});
+
+test('buildTimeline: an open trailing fragment leaves a correct full-hour timeline', () => {
+    // closed [0,1800), open [1800,...) still capturing — only the closed one
+    // is placed, the rest of the hour is silence; total stays 3600.
+    const tl = buildTimeline([
+        { startOffset: 0, actualDuration: 1800, file: 'closed.mp3', status: 'closed' },
+        { startOffset: 1800, actualDuration: 1800, file: 'open.mp3', status: 'open' },
+    ]);
+    assert.deepStrictEqual(tl, [
+        { kind: 'fragment', durationSeconds: 1800, file: 'closed.mp3' },
+        { kind: 'silence', durationSeconds: 1800 },
+    ]);
+    assert.strictEqual(sumDuration(tl), 3600);
+});
+
+// Regression for the ~3x duration defect at the timeline layer: the timeline
+// uses the fragment's STORED actualDuration verbatim, so once closeFragment
+// stores the MEASURED length (not wall-clock) the timeline no longer overshoots.
+// This asserts the timeline honours the real measured value and does NOT
+// re-inflate it, using a fragment whose (old) wall-clock value would have been
+// ~3x its real length.
+test('buildTimeline: uses the stored (measured) duration verbatim, no ~3x inflation', () => {
+    const realSeconds = 48.432; // measured length (ffprobe), NOT the 148s wall-clock
+    const tl = buildTimeline([
+        { startOffset: 0, actualDuration: realSeconds, file: '38-0.mp3', status: 'closed' },
+    ]);
+    assert.deepStrictEqual(tl, [
+        { kind: 'fragment', durationSeconds: realSeconds, file: '38-0.mp3' },
+        { kind: 'silence', durationSeconds: 3600 - realSeconds },
+    ]);
+    assert.strictEqual(sumDuration(tl), 3600);
+});
+
 // --- filterUsableFragments (hotfix RC2) -------------------------------------
 // The sidecar ledger can reference a fragment file that is missing / zero-byte
 // on disk (the production `956-0.mp3` case). filterUsableFragments drops those

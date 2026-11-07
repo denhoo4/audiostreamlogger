@@ -29,6 +29,15 @@
  *   - sort fragments by startOffset (ascending);
  *   - drop fragments that are not usable (no file, non-finite/<=0 duration,
  *     startOffset >= hourSeconds);
+ *   - drop still-OPEN fragments (status === 'open'): a fragment ffmpeg is still
+ *     appending to has no final length and MUST NOT be read by the live preview
+ *     or a backstop finalise (feeding a growing file to ffmpeg hung >120s). This
+ *     is the single pure choke point BOTH the canonical finalise
+ *     (finalizeSidecar) and the live preview (writeLivePreview) route through,
+ *     so filtering here covers every consumer with one change. A missing
+ *     `status` is treated as CLOSED for backward-compat with legacy sidecars
+ *     that predate the field. buildTimeline turns the dropped fragment's range
+ *     into silence, so the timeline stays exactly hourSeconds long;
  *   - clamp a startOffset < 0 up to 0;
  *   - clamp an over-long fragment so it never runs past hourSeconds;
  *   - clamp OVERLAPS: a fragment that starts before the previous fragment ended
@@ -52,12 +61,15 @@ function buildTimeline(fragments, hourSeconds = 3600) {
                 duration: dur,
                 file: frag.file,
                 ext: frag.ext,
+                // A missing status counts as closed (legacy sidecars predate it).
+                open: frag.status === 'open',
             };
         })
         .filter(
             (f) =>
                 typeof f.file === 'string' &&
                 f.file.length > 0 &&
+                !f.open &&
                 Number.isFinite(f.start) &&
                 f.start < total &&
                 Number.isFinite(f.duration) &&

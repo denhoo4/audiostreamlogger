@@ -121,16 +121,31 @@ async function writeLivePreview(audioBase, folder, stamp, enc, deps = {}) {
         const tmpName = `.live-tmp.${process.pid}.${Date.now()}.${ext}`;
         const tmpPath = path.join(previewDir, tmpName);
 
-        // finalizeHour runs ffmpeg with cwd = workDir so the sidecar's
-        // offset-named fragment paths resolve, writing the hour to tmpPath with
-        // hourSeconds = elapsed (the ELAPSED-length preview, not a 3600s pad).
-        await finalizeHour(workDir, tmpPath, resolvedEnc, {
-            segments,
-            hourSeconds: elapsed,
-        });
+        try {
+            // finalizeHour runs ffmpeg with cwd = workDir so the sidecar's
+            // offset-named fragment paths resolve, writing the hour to tmpPath
+            // with hourSeconds = elapsed (the ELAPSED-length preview, not a
+            // 3600s pad).
+            await finalizeHour(workDir, tmpPath, resolvedEnc, {
+                segments,
+                hourSeconds: elapsed,
+            });
 
-        // Atomic publish into the stable preview name.
-        fs.renameSync(tmpPath, previewPath);
+            // Atomic publish into the stable preview name.
+            fs.renameSync(tmpPath, previewPath);
+        } catch (err) {
+            // Defect 3a: on ANY failure/abort between create and rename, remove
+            // the half-written `.live-tmp.*` so it never leaks (the boot sweep
+            // also ages out any backlog). After a SUCCESSFUL rename tmpPath no
+            // longer exists, so the guarded existsSync makes this a no-op on the
+            // happy path. Mirrors finalize-sidecar.js's `.finalize.*` cleanup.
+            try {
+                if (fs.existsSync(tmpPath)) {
+                    fs.rmSync(tmpPath, { force: true });
+                }
+            } catch { /* ignore cleanup failure */ }
+            throw err;
+        }
 
         return { written: true, previewPath };
     } catch (err) {

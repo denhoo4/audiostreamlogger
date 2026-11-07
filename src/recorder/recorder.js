@@ -21,6 +21,8 @@ const {
 const { buildTimeline } = require('./finalize-timeline');
 const { finalizeHour } = require('./finalize-hour');
 const { writeLivePreview } = require('./live-preview');
+const { measureFragmentDuration } = require('./measure-duration');
+const { sweepStaleTemps } = require('./sweep-temps');
 
 // Last-resort process-level safety net (hotfix RC1b). The real fix for the
 // crash-loop is the fail-safe finalise call sites + handled mutex cleanup, but
@@ -311,15 +313,33 @@ async function superviseStream(item, attempt) {
     // ffmpeg ends/errors (the capture may stop short of `remaining`).
     const startedAtMs = Date.now();
 
-    // Flip this fragment's sidecar entry to 'closed' with the observed duration.
-    // Best-effort and idempotent per fragment. Returns nothing.
+    // Flip this fragment's sidecar entry to 'closed' with its REAL encoded
+    // length. Best-effort and idempotent per fragment. Returns nothing.
     const closeFragment = () => {
         try {
             const state = readState(workDir);
             if (!state) {
                 return;
             }
-            const actualDuration = Math.max(0, Math.round((Date.now() - startedAtMs) / 1000));
+            // MEASURE the real encoded length from the file on disk — the only
+            // authority. The previous wall-clock estimate overshot the real
+            // audio by ~3x-5x on a stalling source (ffmpeg stays alive longer
+            // than the audio it captured), which inflated the timeline and broke
+            // concat/preview (see measure-duration.js). The wall-clock value is
+            // kept ONLY as a last-resort fallback when the probe cannot measure.
+            const wallClock = Math.max(0, Math.round((Date.now() - startedAtMs) / 1000));
+            const measured = measureFragmentDuration(path.join(workDir, fragFile), enc.ext);
+            let actualDuration;
+            if (Number.isFinite(measured) && measured > 0) {
+                // Round to 3 decimals: buildTimeline/finalizeHour accept floats;
+                // this keeps the sidecar readable without losing precision.
+                actualDuration = Math.round(measured * 1000) / 1000;
+            } else {
+                actualDuration = wallClock;
+                log.error(
+                    `recorder: duration probe failed for ${fragFile}, falling back to wall-clock (${wallClock}s) for ${item.folder} ${stamp}.`,
+                );
+            }
             const frag = state.fragments.find(
                 (f) => f && f.file === fragFile && f.status !== 'closed',
             );
@@ -569,46 +589,24 @@ function listInprogressStamps(audioBase, folder) {
     }
 }
 
-// Boot-time stale `.finalize.*` sweep (hotfix RC3). A finalise writes to a temp
-// name `.finalize.<pid>.<ts>.<ext>` and atomic-renames it onto the primary on
-// success; a crash mid-finalise (the old crash-loop) left the temp behind, so
-// production accumulated a pile of empty `.finalize.*` files. Fixing the crash
-// stops NEW leaks; this sweep clears the existing backlog. It only ever touches
-// `.finalize.*` entries directly under a CONTAINED, valid stream folder (reusing
-// isValidFolder + isContainedPath), never recurses, and never throws — a failure
-// only logs. Returns the number of temps removed (for logging/tests).
+// Boot-time stale-temp sweep (hotfix RC3 + finalise-duration-fix Defect 3b).
+// A finalise writes to `.finalize.<pid>.<ts>.<ext>` under the stream folder and
+// a live preview writes to `.live-tmp.<pid>.<ts>.<ext>` under the folder's
+// hidden `.live/` dir, each atomic-renamed onto its target on success; a crash
+// between create and rename (the old crash-loop, a SIGKILL, or the pre-fix
+// backlog) left the temp behind. Fixing the in-code failure paths stops NEW
+// leaks; this sweep clears the existing backlog of BOTH kinds. The actual walk
+// lives in the pure, injectable sweep-temps helper so it is unit-testable
+// without booting this module; here we just pass the real fs/path + the
+// containment guards and the recorder logger. Returns the number removed.
 function sweepStaleFinalizeTemps(audioBase, streams) {
-    const list = Array.isArray(streams) ? streams : [];
-    let removed = 0;
-    for (const item of list) {
-        const folder = item && item.folder;
-        if (!isValidFolder(folder) || !isContainedPath(audioBase, folder)) {
-            continue;
-        }
-        const folderDir = path.join(audioBase, folder);
-        let entries;
-        try {
-            entries = fs.readdirSync(folderDir, { withFileTypes: true });
-        } catch {
-            continue; // folder not present yet / unreadable — nothing to sweep
-        }
-        for (const ent of entries) {
-            if (!ent.isFile() || !ent.name.startsWith('.finalize.')) {
-                continue;
-            }
-            const tmpPath = path.join(folderDir, ent.name);
-            try {
-                fs.rmSync(tmpPath, { force: true });
-                removed += 1;
-            } catch (err) {
-                log.error(`recorder: could not remove stale finalise temp ${tmpPath}:`, err.message);
-            }
-        }
-    }
-    if (removed > 0) {
-        log.info(`recorder: swept ${removed} stale .finalize temp file(s) at boot.`);
-    }
-    return removed;
+    return sweepStaleTemps(audioBase, streams, {
+        fs,
+        path,
+        log,
+        isValidFolder,
+        isContainedPath,
+    });
 }
 
 // Cron/boot BACKSTOP (trigger b): finalise every PAST-hour `.inprogress/<stamp>`
