@@ -133,6 +133,18 @@ Follow-ups found while verifying (open):
       rows are only probed when missing, NULL or changed (size/mtime), metadata is
       written in batches of 25 short transactions, and shutdown waits for the
       running job. Local run: ~1 s instead of 3-4 min, worker stays healthy.
+- [x] Browser kept running a stale frontend bundle after a rebuild (the current
+      hour then requested the removed `.live/` preview -> 404 -> "Failed to load
+      the recording"). Fixed locally (71c408d, not pushed): nginx sends
+      `Cache-Control: no-cache` for index.html and long immutable caching for the
+      hashed `/assets/`. An already-open tab still needs one reload.
+- [ ] WATCH: `stubru-2026-12-07-14.part2.mp3` (HLS source, started 13:57:44Z with
+      ~136 s left) has mtime 14:06:53Z, i.e. it was still written after its hour
+      ended. Not explained yet (the stack was also recreated around 14:07Z, which
+      hides the old container's logs). If an ffmpeg can outlive its hour, the
+      supervision loop treats the stream as "running" and the next hour starts
+      late. Possible fix: a hard wall-clock deadline per ffmpeg (kill at hour end
+      + grace) and the hourly start ignoring/killing a previous-hour process.
 - [ ] Stray `.partN` after a recorder restart mid-hour is expected (merged at the
       next hourly job). Restarting the worker mid-job fails that job ("worker
       restarted mid-job"); the next hourly run catches up.
