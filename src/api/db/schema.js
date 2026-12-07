@@ -102,6 +102,20 @@ CREATE TABLE IF NOT EXISTS recordings (
 );
 `;
 
+// Persisted de-duplication state for the Telegram notifier (notify/monitor.js):
+// one row per incident key, so an api restart never re-sends an alert. An
+// incident is "open" while resolved_at IS NULL; one-shot kinds are inserted
+// already resolved.
+const NOTIFICATION_INCIDENTS_TABLE = `
+CREATE TABLE IF NOT EXISTS notification_incidents (
+  key         TEXT PRIMARY KEY,
+  kind        TEXT NOT NULL,
+  opened_at   TEXT NOT NULL,
+  notified_at TEXT,
+  resolved_at TEXT,
+  last_detail TEXT
+);
+`;
 const RECORDINGS_FOLDER_DATE_INDEX = `
 CREATE INDEX IF NOT EXISTS idx_recordings_folder_date ON recordings (stream_folder, date);
 `;
@@ -228,6 +242,7 @@ function applySchema(db) {
     migrateRecordingsGapFlag(db);
     db.exec(RECORDINGS_FOLDER_DATE_INDEX);
     db.exec(RECORDINGS_DATE_INDEX);
+    db.exec(NOTIFICATION_INCIDENTS_TABLE);
 }
 
 module.exports = {

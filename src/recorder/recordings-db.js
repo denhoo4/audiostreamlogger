@@ -154,8 +154,19 @@ function deleteRecordingRow(db, { folder, stamp }) {
         ).run(folder, parts.date, parts.hour);
     });
 }
+// Publishes "the recorder is alive" for the api's Telegram monitor, which cannot
+// read this container's /tmp/heartbeat. Upserts app_config.recorder_last_heartbeat.
+function writeHeartbeat(db, now = new Date()) {
+    return withBusyRetry(() => {
+        db.prepare(
+            `INSERT INTO app_config (key, value) VALUES ('recorder_last_heartbeat', ?)
+             ON CONFLICT(key) DO UPDATE SET value = excluded.value`
+        ).run(now.toISOString());
+    });
+}
 module.exports = {
     openDb,
+    writeHeartbeat,
     withBusyRetry,
     sleepSync,
     parseStamp,

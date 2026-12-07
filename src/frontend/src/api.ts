@@ -1067,3 +1067,91 @@ export async function getStorageEstimate(): Promise<StorageEstimateResponse> {
   }
   return (await res.json()) as StorageEstimateResponse;
 }
+
+// --- Telegram notifications (/api/telegram, requireAuth) -------------------
+// The bot token is write-only: the server only reports `token_set` and the last
+// four characters (`token_hint`). It is never prefilled into a form.
+
+export const TELEGRAM_EVENT_KEYS = [
+  "stream_down",
+  "hour_missing",
+  "disk_high",
+  "job_failed",
+  "recorder_stale",
+] as const;
+export type TelegramEventKey = (typeof TELEGRAM_EVENT_KEYS)[number];
+
+export interface TelegramSettings {
+  enabled: boolean;
+  chat_id: string;
+  token_set: boolean;
+  token_hint: string;
+  events: Record<TelegramEventKey, boolean>;
+}
+
+/** Writable fields; `token` omitted keeps the stored one, "" clears it. */
+export interface TelegramUpdate {
+  enabled?: boolean;
+  token?: string;
+  chat_id?: string;
+  events?: Partial<Record<TelegramEventKey, boolean>>;
+}
+
+function normalizeTelegram(raw: Partial<TelegramSettings>): TelegramSettings {
+  const events = Object.fromEntries(
+    TELEGRAM_EVENT_KEYS.map((k) => [k, raw.events?.[k] !== false]),
+  ) as Record<TelegramEventKey, boolean>;
+  return {
+    enabled: raw.enabled === true,
+    chat_id: raw.chat_id ?? "",
+    token_set: raw.token_set === true,
+    token_hint: raw.token_hint ?? "",
+    events,
+  };
+}
+
+/** GET /api/telegram -> current notification settings (never the token). */
+export async function getTelegramSettings(): Promise<TelegramSettings> {
+  const res = await fetch(`${window.location.origin}/api/telegram`, {
+    credentials: "same-origin",
+  });
+  if (!res.ok) {
+    throw await toApiError(res);
+  }
+  return normalizeTelegram((await res.json()) as Partial<TelegramSettings>);
+}
+
+/** PUT /api/telegram -> save settings, returns the stored (token-free) view. */
+export async function saveTelegramSettings(
+  input: TelegramUpdate,
+): Promise<TelegramSettings> {
+  const res = await fetch(`${window.location.origin}/api/telegram`, {
+    method: "PUT",
+    credentials: "same-origin",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(input),
+  });
+  if (!res.ok) {
+    throw await toApiError(res);
+  }
+  return normalizeTelegram((await res.json()) as Partial<TelegramSettings>);
+}
+
+/**
+ * POST /api/telegram/test -> send one test message. Typed (unsaved) values win
+ * over the stored ones so the admin can test before saving.
+ */
+export async function sendTelegramTest(input: {
+  token?: string;
+  chat_id?: string;
+}): Promise<void> {
+  const res = await fetch(`${window.location.origin}/api/telegram/test`, {
+    method: "POST",
+    credentials: "same-origin",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(input),
+  });
+  if (!res.ok) {
+    throw await toApiError(res);
+  }
+}

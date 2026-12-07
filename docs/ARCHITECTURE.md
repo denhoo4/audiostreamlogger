@@ -161,7 +161,13 @@ in the SQLite database at `./data/app.db`:
   log-retention window (`log_retention`), output-retention count, the page title
   (`app_title`), the `favicon`, the manual `country_order` (a JSON array of ISO
   alpha-2 codes the player and admin Streams table honour), and the worker's
-  informational heartbeat/status rows.
+  informational heartbeat/status rows (the recorder also writes
+  `recorder_last_heartbeat`), and the Telegram settings (`telegram_enabled`,
+  `telegram_bot_token` (secret, write-only, not in the backup export),
+  `telegram_chat_id`, `telegram_events`).
+- `notification_incidents` — persisted de-duplication state for the Telegram
+  monitor (`src/api/notify/`, runs in the api every 60 s). It is send-only
+  (`sendMessage`) and never polls Telegram.
 
 The database is created and seeded automatically on first start (a single admin
 user `admin` / `admin`, and the default schedules/config). The `./data` directory

@@ -11,6 +11,7 @@ import BrandingSettings from "./BrandingSettings";
 import WorkerStatus from "./WorkerStatus";
 import RecordingsHealth from "./RecordingsHealth";
 import BackupSettings from "./BackupSettings";
+import TelegramSettings from "./TelegramSettings";
 import { useAppTitle } from "../useAppTitle";
 
 /** The admin tabs. 'streams' is the default landing tab. */
@@ -145,6 +146,7 @@ export default function SettingsPage() {
         <Tabs.Panel value="system">
           <BrandingSettings />
           <BackupSettings />
+          <TelegramSettings />
           <ChangePasswordForm />
         </Tabs.Panel>
       </Tabs>

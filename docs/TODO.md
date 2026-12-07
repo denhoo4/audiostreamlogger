@@ -640,15 +640,22 @@ peak-file model revert, the Refresh-button removal) lives in [HISTORY.md](HISTOR
       RecordingsHealth rows, reusing the country-order + sort_order helpers).
 
 ### Notifications
-- [ ] **Build in notifications.** DECIDED (user): Telegram, to the user only.
-      Events: a stream not recording for >10 min (plus a recovery message), an hour
-      missing entirely, disk >85% full, a failed worker job, and an unhealthy
-      recorder. Configuration lives in the admin Settings window (not `.env`): a
-      polished Telegram section with bot token (masked) + chat id, a "send test
-      message" button, and an on/off toggle per event. The token is a secret: stored
-      in the DB, never returned in plain text by the API, never part of the backup
-      export (the backup allowlist already excludes unknown keys).
-
+- [x] **Build in notifications.** DONE on `local-batch` (not pushed): Telegram,
+      send-only (`sendMessage` over HTTPS; the app never polls the bot or sets a
+      webhook, enforced by `telegram-no-polling.test.js`, so the same token can be
+      shared with another bot program). Events: stream not recording >10 min (+
+      recovery), hour missing, disk >85% (clears <80%), failed worker job, recorder
+      heartbeat stale (>5 min). Settings -> System -> Notifications: masked token
+      (write-only; the API returns `token_set` + last 4 chars), chat id, enabled
+      toggle, test button, one toggle per event with a preview of the Dutch message.
+      The monitor lives in the api (`src/api/notify/`, 60 s timer) and persists
+      incident state in `notification_incidents`, so restarts never re-send.
+      The recorder now also writes `app_config.recorder_last_heartbeat`.
+      Known limits: the token is NOT in the JSON backup but IS in the raw
+      `app.db` download (admin-only); many streams down at once are grouped into
+      one message. Live test message sent with the real bot from the local `.env`
+      (token never stored on the 9703 stack); the Settings screen itself was not
+      visually checked (left to the user).
 ### Big feature — frontend auth + user management + long-term saved hours
 - [ ] **Frontend login + user management + per-user saved/starred hours.** A large,
       multi-part feature:

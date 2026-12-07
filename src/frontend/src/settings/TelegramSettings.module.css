@@ -1,0 +1,33 @@
+/*
+ * Notification event rows: the switch + explanation on the left, a preview of
+ * the Dutch Telegram message on the right, drawn as a chat bubble. Lives in a
+ * CSS Module so postcss-preset-mantine resolves light-dark().
+ */
+.event {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 20rem);
+  gap: var(--mantine-spacing-md);
+  align-items: start;
+  padding-block: var(--mantine-spacing-sm);
+}
+
+.event + .event {
+  border-top: 1px solid light-dark(var(--mantine-color-gray-2), var(--mantine-color-dark-4));
+}
+
+.bubble {
+  margin: 0;
+  padding: var(--mantine-spacing-xs) var(--mantine-spacing-sm);
+  border-radius: var(--mantine-radius-md) var(--mantine-radius-md) var(--mantine-radius-md) var(--mantine-radius-xs);
+  background-color: light-dark(var(--mantine-color-gray-1), var(--mantine-color-dark-5));
+  font-size: var(--mantine-font-size-sm);
+  line-height: 1.45;
+  overflow-wrap: anywhere;
+}
+
+@media (max-width: 36em) {
+  .event {
+    grid-template-columns: minmax(0, 1fr);
+    gap: var(--mantine-spacing-xs);
+  }
+}

@@ -236,3 +236,24 @@ test('markComplete: does NOT downgrade an already-partial hour to complete', () 
     assert.strictEqual(all[0].size_bytes, 999);
     assert.strictEqual(all[0].segment_count, 2);
 });
+
+test('writeHeartbeat upserts app_config.recorder_last_heartbeat (ISO, single row)', () => {
+    buildDb();
+    const setup = new DatabaseSync(TMP_DB);
+    setup.exec('CREATE TABLE app_config (key TEXT PRIMARY KEY, value TEXT NOT NULL)');
+    setup.close();
+    const recordingsDb = require('./recordings-db');
+    const db = recordingsDb.openDb();
+    try {
+        recordingsDb.writeHeartbeat(db, new Date('2026-10-23T10:00:00.000Z'));
+        recordingsDb.writeHeartbeat(db, new Date('2026-10-23T10:01:00.000Z'));
+    } finally {
+        db.close();
+    }
+    const check = new DatabaseSync(TMP_DB);
+    const got = check
+        .prepare("SELECT value FROM app_config WHERE key = 'recorder_last_heartbeat'")
+        .all();
+    check.close();
+    assert.deepStrictEqual(got.map((r) => r.value), ['2026-10-23T10:01:00.000Z']);
+});

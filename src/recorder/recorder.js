@@ -227,6 +227,7 @@ function startAll(reason) {
 // any that are not running, and write the heartbeat.
 function superviseTick() {
     writeHeartbeat();
+    dbWrite('heartbeat', (db) => recordingsDb.writeHeartbeat(db));
     try {
         startAll('loop');
     } catch (err) {
@@ -237,6 +238,7 @@ function superviseTick() {
 // Hourly cron tick at the recorder minute: same startIfIdle path as the loop.
 function recordingTick() {
     writeHeartbeat();
+    dbWrite('heartbeat', (db) => recordingsDb.writeHeartbeat(db));
     try {
         log.info(`Hourly tick at ${String(new Date().getHours()).padStart(2, '0')}:${currentMinute.toString().padStart(2, '0')}.`);
         startAll('hourly');

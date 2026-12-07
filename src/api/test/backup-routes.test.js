@@ -276,3 +276,22 @@ test('GET /api/backup/db 404s when the fixed DB path is absent', async () => {
     const res = await reqJson('GET', '/api/backup/db');
     assert.strictEqual(res.status, 404);
 });
+test('telegram secrets are never exported and never imported', async () => {
+    const token = '123456789:AAFakeTokenForTestsOnly_0123456789abc';
+    appConfig.setConfig('telegram_bot_token', token);
+    appConfig.setConfig('telegram_chat_id', '42');
+    appConfig.setConfig('telegram_enabled', '1');
+    const res = await req('GET', '/api/backup/export');
+    const text = await res.text();
+    assert.ok(!text.includes(token), 'token must not appear in the export');
+    assert.ok(!text.includes('telegram'), 'no telegram key in the export');
+    db.exec('DELETE FROM app_config');
+    const imp = await reqJson('POST', '/api/backup/import', {
+        version: 1,
+        streams: [],
+        app_config: { telegram_bot_token: token, telegram_chat_id: '7', app_title: 'Imported' },
+    });
+    assert.strictEqual(imp.status, 200);
+    assert.strictEqual(appConfig.getConfig('telegram_bot_token'), undefined);
+    assert.strictEqual(appConfig.getConfig('telegram_chat_id'), undefined);
+});

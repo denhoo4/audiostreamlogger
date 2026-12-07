@@ -80,7 +80,8 @@ docker compose down
 Add/edit/remove streams (with per-stream codec, manual stream and country
 ordering, and a default stream), set branding, schedule and run jobs, watch a
 live job feed, review recording analysis and stream health, see a storage
-estimate, and export/import a backup.
+estimate, export/import a backup, and set up Telegram notifications (stream down,
+missing hour, full disk, failed job, unhealthy recorder).
 Full detail lives in [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md).
 
 ## Documentation

@@ -13,6 +13,11 @@ const {
     parseOutputRetentionCount,
 } = require('../lib/config-validate');
 
+const {
+    TELEGRAM_TOKEN_RE,
+    TELEGRAM_CHAT_ID_RE,
+    TELEGRAM_EVENT_KEYS,
+} = require('../notify/config');
 const MINUTE_KEYS = ['recorder_minute'];
 
 class ConfigValidationError extends Error {
@@ -159,6 +164,60 @@ function validateConfig(key, value) {
         return;
     }
 
+    // Telegram notifier settings (notify/*). The bot token is a SECRET: it lives
+    // only in app_config, is never returned by any GET and is not in
+    // SAFE_CONFIG_KEYS (lib/backup.js), so it never reaches a JSON export.
+    if (key === 'telegram_enabled') {
+        if (value !== '0' && value !== '1') {
+            throw new ConfigValidationError(key, 'telegram_enabled must be 0 or 1');
+        }
+        return;
+    }
+    if (key === 'telegram_bot_token') {
+        if (typeof value !== 'string' || !TELEGRAM_TOKEN_RE.test(value)) {
+            throw new ConfigValidationError(key, 'invalid Telegram bot token format');
+        }
+        return;
+    }
+    if (key === 'telegram_chat_id') {
+        if (typeof value !== 'string' || !TELEGRAM_CHAT_ID_RE.test(value)) {
+            throw new ConfigValidationError(
+                key,
+                'chat id must be a number (negative for groups)'
+            );
+        }
+        return;
+    }
+    if (key === 'telegram_events') {
+        let parsed;
+        try {
+            parsed = JSON.parse(value);
+        } catch {
+            parsed = null;
+        }
+        if (
+            !parsed ||
+            typeof parsed !== 'object' ||
+            Array.isArray(parsed) ||
+            !Object.entries(parsed).every(
+                ([k, v]) => TELEGRAM_EVENT_KEYS.includes(k) && typeof v === 'boolean'
+            )
+        ) {
+            throw new ConfigValidationError(
+                key,
+                'telegram_events must be a JSON object of known event booleans'
+            );
+        }
+        return;
+    }
+    // recorder_last_heartbeat is written DIRECTLY by the recorder (like the
+    // worker_* rows); passthrough so an api-side setConfig does not throw.
+    if (key === 'recorder_last_heartbeat') {
+        if (typeof value !== 'string') {
+            throw new ConfigValidationError(key, `${key} must be a string`);
+        }
+        return;
+    }
     throw new ConfigValidationError(key, `unknown config key: ${key}`);
 }
 

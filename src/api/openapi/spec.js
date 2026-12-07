@@ -925,6 +925,73 @@ function buildOpenApiDocument() {
         },
     });
 
+    // ---- telegram notifications (routes/telegram.js, all authed) --------
+    const TelegramConfig = z
+        .object({
+            enabled: z.boolean(),
+            chat_id: z.string(),
+            token_set: z.boolean(),
+            token_hint: z.string().describe('last 4 characters of the token, never the token'),
+            events: z.record(z.string(), z.boolean()),
+        })
+        .openapi('TelegramConfig');
+    const TelegramUpdate = z
+        .object({
+            enabled: z.boolean().optional(),
+            token: z
+                .string()
+                .optional()
+                .describe('write-only; omitted keeps the stored token, empty string clears it'),
+            chat_id: z.string().optional(),
+            events: z.record(z.string(), z.boolean()).optional(),
+        })
+        .openapi('TelegramUpdate');
+    registry.registerPath({
+        method: 'get',
+        path: '/api/telegram',
+        tags: ['telegram'],
+        summary: 'Read Telegram notification settings (token is never returned)',
+        security: authed,
+        responses: {
+            200: { description: 'settings', content: json(TelegramConfig) },
+            ...authErr,
+            ...serverErr,
+        },
+    });
+    registry.registerPath({
+        method: 'put',
+        path: '/api/telegram',
+        tags: ['telegram'],
+        summary: 'Update Telegram notification settings',
+        security: authed,
+        request: { body: { content: json(TelegramUpdate) } },
+        responses: {
+            200: { description: 'updated settings', content: json(TelegramConfig) },
+            400: { description: 'validation error', content: json(ErrorResponse) },
+            ...authErr,
+            ...serverErr,
+        },
+    });
+    registry.registerPath({
+        method: 'post',
+        path: '/api/telegram/test',
+        tags: ['telegram'],
+        summary: 'Send a test message through the Telegram Bot API (sendMessage only)',
+        security: authed,
+        request: {
+            body: {
+                content: json(
+                    z.object({ token: z.string().optional(), chat_id: z.string().optional() })
+                ),
+            },
+        },
+        responses: {
+            200: { description: 'sent', content: json(z.object({ ok: z.boolean() })) },
+            400: { description: 'missing or invalid token/chat id', content: json(ErrorResponse) },
+            502: { description: 'Telegram rejected the message', content: json(ErrorResponse) },
+            ...authErr,
+        },
+    });
     // ---- backup (routes/backup.js, all authed) --------------------------
     registry.registerPath({
         method: 'get',

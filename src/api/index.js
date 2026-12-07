@@ -95,6 +95,7 @@ function startServer() {
     app.use('/api/analysis', require('./routes/analysis'));
     app.use('/api/branding', brandingRouter);
     app.use('/api/backup', backupRouter);
+    app.use('/api/telegram', require('./routes/telegram'));
     app.use('/util', utilRouter);
 
     // OpenAPI docs: Swagger UI at GET /api/docs and the raw spec at
@@ -114,6 +115,10 @@ function startServer() {
     const { startScheduler } = require('./scheduler');
     const schedulerTimer = startScheduler(db);
 
+    // (8b) Telegram notification monitor (send-only; never polls Telegram).
+    // Idle until enabled + configured in Settings; failures only log.
+    const { startMonitor } = require('./notify/monitor');
+    const monitorTimer = startMonitor({ db });
     // (9) Start the server.
     const server = app.listen(PORT, () => {
         log.info(`API service is running on port ${PORT}`);
@@ -137,6 +142,7 @@ function startServer() {
         if (schedulerTimer) {
             clearInterval(schedulerTimer);
         }
+        clearInterval(monitorTimer);
 
         server.close(() => {
             try {
