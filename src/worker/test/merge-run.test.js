@@ -70,22 +70,23 @@ function sine(name, { seconds, freq = 440, rate = 44100, channels = 2 }) {
 const files = () => fs.readdirSync(path.join(audioDir, 'radio1')).sort();
 const row = () => db.prepare("SELECT * FROM recordings WHERE stream_folder='radio1'").get();
 
-test('raw ADTS .aac parts are byte-concatenated and the frame count equals the sum', opts, () => {
+test('raw ADTS .aac parts are byte-concatenated and the frame count equals the sum', opts, async () => {
     const a = sine(`radio1-${STAMP}.aac`, { seconds: 5 });
     const b = sine(`radio1-${STAMP}.part2.aac`, { seconds: 3, freq: 660 });
     const c = sine(`radio1-${STAMP}.part3.aac`, { seconds: 2, freq: 880 });
-    const sum = [a, b, c].reduce((s, f) => s + merge.aacFrameCount(f), 0);
+    let sum = 0;
+    for (const f of [a, b, c]) sum += await merge.aacFrameCount(f);
     fs.writeFileSync(path.join(audioDir, 'radio1', `radio1-${STAMP}.json`), '{"stale":true}');
 
     const log = [];
-    const res = merge.runMerges({
+    const res = await merge.runMerges({
         db, audioDir, streamFolders: new Set(['radio1']), streamsByFolder: { radio1: { codec: 'aac' } },
         now: new Date(), log, probeDurationSeconds: peak.probeDurationSeconds,
     });
 
     assert.deepStrictEqual(res, { merged: 1, failed: 0 });
     assert.deepStrictEqual(files(), [`radio1-${STAMP}.aac`], 'only the merged file remains (parts + stale json gone)');
-    assert.strictEqual(merge.aacFrameCount(path.join(audioDir, 'radio1', `radio1-${STAMP}.aac`)), sum);
+    assert.strictEqual(await merge.aacFrameCount(path.join(audioDir, 'radio1', `radio1-${STAMP}.aac`)), sum);
     assert.match(log.join('\n'), /Merged 1 hour\(s\): radio1 2020-01-01-08 \(3 files, copy\)/);
     const r = row();
     assert.strictEqual(r.segment_count, 1);
@@ -94,26 +95,26 @@ test('raw ADTS .aac parts are byte-concatenated and the frame count equals the s
     assert.ok(Math.abs(r.duration_seconds - 10) < 0.2, `duration ${r.duration_seconds}`);
 });
 
-test('mp3 parts with identical params are stream-copied via the concat demuxer', opts, () => {
+test('mp3 parts with identical params are stream-copied via the concat demuxer', opts, async () => {
     sine(`radio1-${STAMP}.mp3`, { seconds: 4 });
     sine(`radio1-${STAMP}.part2.mp3`, { seconds: 6, freq: 660 });
     const log = [];
-    const res = merge.runMerges({
+    const res = await merge.runMerges({
         db, audioDir, streamFolders: new Set(['radio1']), streamsByFolder: {},
         now: new Date(), log, probeDurationSeconds: peak.probeDurationSeconds,
     });
     assert.strictEqual(res.merged, 1);
     assert.deepStrictEqual(files(), [`radio1-${STAMP}.mp3`]);
-    const d = peak.probeDurationSeconds(path.join(audioDir, 'radio1', `radio1-${STAMP}.mp3`));
+    const d = await peak.probeDurationSeconds(path.join(audioDir, 'radio1', `radio1-${STAMP}.mp3`));
     assert.ok(Math.abs(d - 10) < 0.3, `duration ${d}`);
 });
 
-test('mixed codecs are re-encoded to the stream codec from the DB; ext changes, old primary + peak removed', opts, () => {
+test('mixed codecs are re-encoded to the stream codec from the DB; ext changes, old primary + peak removed', opts, async () => {
     sine(`radio1-${STAMP}.mp3`, { seconds: 4 });
     sine(`radio1-${STAMP}.part2.aac`, { seconds: 6, freq: 660 });
     fs.writeFileSync(path.join(audioDir, 'radio1', `radio1-${STAMP}.json`), '{"stale":true}');
     const log = [];
-    const res = merge.runMerges({
+    const res = await merge.runMerges({
         db, audioDir, streamFolders: new Set(['radio1']),
         streamsByFolder: { radio1: { codec: 'aac', bitrate_kbps: 128 } },
         now: new Date(), log, probeDurationSeconds: peak.probeDurationSeconds,
@@ -121,18 +122,18 @@ test('mixed codecs are re-encoded to the stream codec from the DB; ext changes, 
     assert.strictEqual(res.merged, 1);
     assert.deepStrictEqual(files(), [`radio1-${STAMP}.aac`]);
     assert.match(log.join('\n'), /3 files|2 files, encode/);
-    const d = peak.probeDurationSeconds(path.join(audioDir, 'radio1', `radio1-${STAMP}.aac`), '.aac');
+    const d = await peak.probeDurationSeconds(path.join(audioDir, 'radio1', `radio1-${STAMP}.aac`), '.aac');
     assert.ok(Math.abs(d - 10) < 0.3, `duration ${d}`);
     assert.strictEqual(row().file_path, `radio1/radio1-${STAMP}.aac`);
 });
 
-test('failure keeps every part, removes the temp file and reports it', opts, () => {
+test('failure keeps every part, removes the temp file and reports it', opts, async () => {
     sine(`radio1-${STAMP}.mp3`, { seconds: 3 });
     fs.writeFileSync(path.join(audioDir, 'radio1', `radio1-${STAMP}.part2.mp3`), 'this is not audio at all');
     const old = new Date(Date.now() - 10 * 60 * 1000);
     fs.utimesSync(path.join(audioDir, 'radio1', `radio1-${STAMP}.part2.mp3`), old, old);
     const log = [];
-    const res = merge.runMerges({
+    const res = await merge.runMerges({
         db, audioDir, streamFolders: new Set(['radio1']), streamsByFolder: {},
         now: new Date(), log, probeDurationSeconds: peak.probeDurationSeconds,
     });
@@ -141,14 +142,14 @@ test('failure keeps every part, removes the temp file and reports it', opts, () 
     assert.match(log.join('\n'), /Merge failed for radio1 2020-01-01-08 \(parts kept\)/);
 });
 
-test('a zero-byte part is ignored and removed after a successful merge', opts, () => {
+test('a zero-byte part is ignored and removed after a successful merge', opts, async () => {
     sine(`radio1-${STAMP}.mp3`, { seconds: 3 });
     sine(`radio1-${STAMP}.part2.mp3`, { seconds: 3, freq: 660 });
     const empty = path.join(audioDir, 'radio1', `radio1-${STAMP}.part3.mp3`);
     fs.writeFileSync(empty, '');
     const old = new Date(Date.now() - 10 * 60 * 1000);
     fs.utimesSync(empty, old, old);
-    const res = merge.runMerges({
+    const res = await merge.runMerges({
         db, audioDir, streamFolders: new Set(['radio1']), streamsByFolder: {},
         now: new Date(), log: [], probeDurationSeconds: peak.probeDurationSeconds,
     });
@@ -156,7 +157,7 @@ test('a zero-byte part is ignored and removed after a successful merge', opts, (
     assert.deepStrictEqual(files(), [`radio1-${STAMP}.mp3`]);
 });
 
-test('runPeakfileGenerator merges first and generates the waveform from the final file only', opts, () => {
+test('runPeakfileGenerator merges first and generates the waveform from the final file only', opts, async () => {
     sine(`radio1-${STAMP}.aac`, { seconds: 4 });
     sine(`radio1-${STAMP}.part2.aac`, { seconds: 4, freq: 660 });
     const peaked = [];
@@ -165,7 +166,7 @@ test('runPeakfileGenerator merges first and generates the waveform from the fina
         peaked.push({ inPath: path.basename(inPath), others: files() });
         fs.writeFileSync(outPath, '{}');
     };
-    const summary = peak.runPeakfileGenerator(db);
+    const summary = await peak.runPeakfileGenerator(db);
     assert.strictEqual(peaked.length, 1, 'exactly one waveform');
     assert.strictEqual(peaked[0].inPath, `radio1-${STAMP}.aac`);
     assert.deepStrictEqual(peaked[0].others, [`radio1-${STAMP}.aac`], 'no part existed when the waveform ran');
@@ -173,39 +174,39 @@ test('runPeakfileGenerator merges first and generates the waveform from the fina
     assert.match(summary, /Merged 1 hour\(s\)/);
 });
 // Cap: parts that sum to more than an hour (test uses a 10 s "hour").
-function capCase(ext, streamsByFolder = {}) {
+async function capCase(ext, streamsByFolder = {}) {
     sine(`radio1-${STAMP}.${ext}`, { seconds: 6 });
     sine(`radio1-${STAMP}.part2.${ext}`, { seconds: 6, freq: 660 });
     const log = [];
-    const res = merge.runMerges({
+    const res = await merge.runMerges({
         db, audioDir, streamFolders: new Set(['radio1']), streamsByFolder,
         now: new Date(), log, probeDurationSeconds: peak.probeDurationSeconds, hourSeconds: 10,
     });
     assert.strictEqual(res.merged, 1, log.join('\n'));
     assert.deepStrictEqual(files(), [`radio1-${STAMP}.${ext}`]);
-    const d = peak.probeDurationSeconds(path.join(audioDir, 'radio1', `radio1-${STAMP}.${ext}`), `.${ext}`);
+    const d = await peak.probeDurationSeconds(path.join(audioDir, 'radio1', `radio1-${STAMP}.${ext}`), `.${ext}`);
     assert.ok(d <= 10.05 && d > 9, `duration ${d}`);
     assert.ok(log.some((l) => /capped 12s to 10s/.test(l)), log.join('\n'));
 }
 test('capped merge: raw ADTS .aac (copy) is trimmed to the hour', opts, () => capCase('aac'));
 test('capped merge: mp3 stream copy is trimmed to the hour', opts, () => capCase('mp3'));
-test('capped merge: re-encode path is trimmed to the hour', opts, () => {
+test('capped merge: re-encode path is trimmed to the hour', opts, async () => {
     sine(`radio1-${STAMP}.mp3`, { seconds: 6 });
     sine(`radio1-${STAMP}.part2.flac`, { seconds: 6, freq: 660 });
     const log = [];
-    const res = merge.runMerges({
+    const res = await merge.runMerges({
         db, audioDir, streamFolders: new Set(['radio1']), streamsByFolder: { radio1: { codec: 'mp3', bitrate_kbps: 128 } },
         now: new Date(), log, probeDurationSeconds: peak.probeDurationSeconds, hourSeconds: 10,
     });
     assert.strictEqual(res.merged, 1, log.join('\n'));
-    const d = peak.probeDurationSeconds(path.join(audioDir, 'radio1', `radio1-${STAMP}.mp3`), '.mp3');
+    const d = await peak.probeDurationSeconds(path.join(audioDir, 'radio1', `radio1-${STAMP}.mp3`), '.mp3');
     assert.ok(d <= 10.1 && d > 9, `duration ${d}`);
 });
-test('uncapped merges below the hour are unchanged and default cap is 3600', opts, () => {
+test('uncapped merges below the hour are unchanged and default cap is 3600', opts, async () => {
     assert.strictEqual(merge.HOUR_SECONDS, 3600);
     sine(`radio1-${STAMP}.mp3`, { seconds: 4 });
     sine(`radio1-${STAMP}.part2.mp3`, { seconds: 4 });
     const log = [];
-    merge.runMerges({ db, audioDir, streamFolders: new Set(['radio1']), streamsByFolder: {}, now: new Date(), log, probeDurationSeconds: peak.probeDurationSeconds });
+    await merge.runMerges({ db, audioDir, streamFolders: new Set(['radio1']), streamsByFolder: {}, now: new Date(), log, probeDurationSeconds: peak.probeDurationSeconds });
     assert.ok(!log.some((l) => /capped/.test(l)));
 });

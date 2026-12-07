@@ -96,11 +96,11 @@ function getRow(hour) {
         .get(hour);
 }
 
-test('peakfilegenerator fills duration + size on the recordings row', () => {
+test('peakfilegenerator fills duration + size on the recordings row', async () => {
     const mp3 = writeMp3(`radio1-${PAST_STAMP}.mp3`);
     peak.probeDurationSeconds = () => 3599.25;
 
-    const summary = peak.runPeakfileGenerator(db);
+    const summary = await peak.runPeakfileGenerator(db);
 
     const row = getRow('00');
     assert.ok(row, 'a recordings row was created/updated');
@@ -110,11 +110,11 @@ test('peakfilegenerator fills duration + size on the recordings row', () => {
     assert.match(summary, /1 recording row\(s\) metadata-filled/);
 });
 
-test('peakfilegenerator picks up opus/flac files and builds the real-ext file_path', () => {
+test('peakfilegenerator picks up opus/flac files and builds the real-ext file_path', async () => {
     const opus = writeAudio(`radio1-${PAST_STAMP}.opus`);
     peak.probeDurationSeconds = () => 3600;
 
-    const summary = peak.runPeakfileGenerator(db);
+    const summary = await peak.runPeakfileGenerator(db);
 
     const row = getRow('00');
     assert.ok(row, 'an opus recording row was created');
@@ -123,7 +123,7 @@ test('peakfilegenerator picks up opus/flac files and builds the real-ext file_pa
     assert.match(summary, /1 recording row\(s\) metadata-filled/);
 });
 
-test('peakfilegenerator generates the <base>.json for a flac file (no .flac in the name)', () => {
+test('peakfilegenerator generates the <base>.json for a flac file (no .flac in the name)', async () => {
     // No pre-created .json here, so the handler would try audiowaveform; stub
     // execFileSync by pre-creating the json AFTER asserting the base name.
     const flac = path.join(audioDir, 'radio1', `radio1-${PAST_STAMP}.flac`);
@@ -132,7 +132,7 @@ test('peakfilegenerator generates the <base>.json for a flac file (no .flac in t
     fs.writeFileSync(path.join(audioDir, 'radio1', `radio1-${PAST_STAMP}.json`), '{}');
     peak.probeDurationSeconds = () => 1800;
 
-    peak.runPeakfileGenerator(db);
+    await peak.runPeakfileGenerator(db);
 
     const row = getRow('00');
     assert.ok(row);
@@ -140,19 +140,19 @@ test('peakfilegenerator generates the <base>.json for a flac file (no .flac in t
     assert.strictEqual(row.duration_seconds, 1800);
 });
 
-test('peakfilegenerator leaves an hour with an unmerged .partN without a row', () => {
+test('peakfilegenerator leaves an hour with an unmerged .partN without a row', async () => {
     // FEAT-002: parts are merged FIRST (see merge-run.test.js). A hour whose
     // merge fails (fake bytes here) keeps its parts and gets no waveform and no
     // metadata row until a later run merges it. (Fresh mtime: not merge-eligible yet.)
     writeMp3(`radio1-${PAST_STAMP}.part2.mp3`);
 
-    const summary = peak.runPeakfileGenerator(db);
+    const summary = await peak.runPeakfileGenerator(db);
 
     assert.strictEqual(getRow('00'), undefined);
     assert.match(summary, /still has unmerged parts/);
 });
 
-test('an .aac file without a peak uses the decode-to-WAV pipe (generateAacPeak), not direct audiowaveform', () => {
+test('an .aac file without a peak uses the decode-to-WAV pipe (generateAacPeak), not direct audiowaveform', async () => {
     // .aac file, NO pre-created json -> the handler must generate it. Stub the
     // aac pipe to record it was chosen and write the json the handler expects.
     const aac = path.join(audioDir, 'radio1', `radio1-${PAST_STAMP}.aac`);
@@ -166,7 +166,7 @@ test('an .aac file without a peak uses the decode-to-WAV pipe (generateAacPeak),
     };
     peak.probeDurationSeconds = () => 3600;
 
-    const summary = peak.runPeakfileGenerator(db);
+    const summary = await peak.runPeakfileGenerator(db);
 
     assert.strictEqual(aacPeakCalls, 1, 'generateAacPeak was chosen for the .aac file');
     const row = getRow('00');
@@ -176,7 +176,7 @@ test('an .aac file without a peak uses the decode-to-WAV pipe (generateAacPeak),
     assert.match(summary, /1 generated/);
 });
 
-test('mp3/opus/flac without a peak never touch the aac decode pipe', () => {
+test('mp3/opus/flac without a peak never touch the aac decode pipe', async () => {
     // No pre-created json for the mp3; stub execFileSync is not available, so
     // make the aac pipe explode — it must NOT be called for a non-aac file.
     const mp3 = path.join(audioDir, 'radio1', `radio1-${PAST_STAMP}.mp3`);
@@ -189,14 +189,12 @@ test('mp3/opus/flac without a peak never touch the aac decode pipe', () => {
     // The direct audiowaveform path will fail (no real binary / fake bytes) but
     // that is logged + counted, never fatal, and the aac pipe stub must not run.
     let summary;
-    assert.doesNotThrow(() => {
-        summary = peak.runPeakfileGenerator(db);
-    });
+    summary = await peak.runPeakfileGenerator(db);
     // The error, if any, is the direct audiowaveform failure — not our aac stub.
     assert.doesNotMatch(summary, /must not be called/);
 });
 
-test('peakfilegenerator never peaks or rows a fragment inside .inprogress', () => {
+test('peakfilegenerator never peaks or rows a fragment inside .inprogress', async () => {
     // A finished file alongside a hidden .inprogress dir holding a fragment.
     writeMp3(`radio1-${PAST_STAMP}.mp3`);
     const inprog = path.join(audioDir, 'radio1', '.inprogress', '2020-01-01-01');
@@ -209,7 +207,7 @@ test('peakfilegenerator never peaks or rows a fragment inside .inprogress', () =
     };
     peak.probeDurationSeconds = () => 3600;
 
-    const summary = peak.runPeakfileGenerator(db);
+    const summary = await peak.runPeakfileGenerator(db);
 
     // Only the finished hour got a row; the in-progress hour (01) never did.
     assert.ok(getRow('00'), 'finished hour rowed');
@@ -220,7 +218,7 @@ test('peakfilegenerator never peaks or rows a fragment inside .inprogress', () =
     fs.rmSync(path.join(audioDir, 'radio1', '.inprogress'), { recursive: true, force: true });
 });
 
-test('a per-file ffprobe failure is logged + counted and never fails the job', () => {
+test('a per-file ffprobe failure is logged + counted and never fails the job', async () => {
     writeMp3(`radio1-${PAST_STAMP}.mp3`);
     peak.probeDurationSeconds = () => {
         throw new Error('ffprobe exploded');
@@ -228,9 +226,7 @@ test('a per-file ffprobe failure is logged + counted and never fails the job', (
 
     // Must not throw — the metadata error is isolated per-file.
     let summary;
-    assert.doesNotThrow(() => {
-        summary = peak.runPeakfileGenerator(db);
-    });
+    summary = await peak.runPeakfileGenerator(db);
 
     assert.match(summary, /Error filling recording metadata/);
     assert.match(summary, /1 metadata error\(s\)/);

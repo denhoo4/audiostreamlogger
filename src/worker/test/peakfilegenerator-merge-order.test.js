@@ -43,7 +43,7 @@ beforeEach(() => {
     peak.probeDurationSeconds = () => 3600;
 });
 
-test('an hour that still has parts gets no waveform, other hours still do', () => {
+test('an hour that still has parts gets no waveform, other hours still do', async () => {
     const dir = path.join(audioDir, 'radio1');
     // Hour 00: primary + part2 written just now (too fresh to merge).
     fs.writeFileSync(path.join(dir, 'radio1-2020-01-01-00.aac'), 'a');
@@ -58,7 +58,7 @@ test('an hour that still has parts gets no waveform, other hours still do', () =
         fs.writeFileSync(outPath, '{}');
     };
 
-    const summary = peak.runPeakfileGenerator(db);
+    const summary = await peak.runPeakfileGenerator(db);
 
     assert.deepStrictEqual(peaked, ['radio1-2020-01-01-01.aac']);
     const hour0 = db.prepare("SELECT * FROM recordings WHERE hour='00'").get();
@@ -67,7 +67,7 @@ test('an hour that still has parts gets no waveform, other hours still do', () =
     assert.ok(!fs.existsSync(path.join(dir, 'radio1-2020-01-01-00.json')));
 });
 
-test('an unmerged hour with a leftover json never triggers peak generation', () => {
+test('an unmerged hour with a leftover json never triggers peak generation', async () => {
     const dir = path.join(audioDir, 'radio1');
     fs.writeFileSync(path.join(dir, 'radio1-2020-01-01-00.aac'), 'a');
     fs.writeFileSync(path.join(dir, 'radio1-2020-01-01-00.part2.aac'), 'b');
@@ -75,6 +75,6 @@ test('an unmerged hour with a leftover json never triggers peak generation', () 
     peak.generateAacPeak = () => {
         throw new Error('must not be called');
     };
-    const summary = peak.runPeakfileGenerator(db);
+    const summary = await peak.runPeakfileGenerator(db);
     assert.doesNotMatch(summary, /must not be called/);
 });

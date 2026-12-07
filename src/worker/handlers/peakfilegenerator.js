@@ -19,16 +19,14 @@
  */
 const fs = require('fs');
 const path = require('path');
-const { execFileSync, spawnSync } = require('child_process');
 const {
     audiowaveformArgs,
     ffprobeDurationArgs,
     ffprobeAacFrameCountArgs,
-    ffmpegDecodeToWavArgs,
-    audiowaveformStdinArgs,
 } = require('./exec-args');
+const { execFileAsync, runPooled, streamAacPeaks } = require('./async-exec');
 const { extractFileDateTime, parseRecordingParts, isIgnoredEntry } = require('../filename-utils');
-const { upsertRecordingMeta } = require('../recordings-db');
+const { upsertRecordingMetaBatch, splitStamp } = require('../recordings-db');
 const { AUDIO_DIR } = require('./paths');
 const { runMerges, currentHourStamp } = require('./merge-parts');
 
@@ -38,42 +36,34 @@ const { runMerges, currentHourStamp } = require('./merge-parts');
 // audiowaveform 1.10.2 directly, so it takes the decode-to-WAV pipe below.
 const AUDIO_EXTS = new Set(['.mp3', '.opus', '.flac', '.aac']);
 
-// Max stdout/stdin buffer for the .aac decode-to-WAV pipe. A decoded one-hour
-// WAV is ~635 MB (stereo 44.1 kHz 16-bit); 700 MiB gives headroom so the
-// spawnSync buffer never truncates the stream.
-const WAV_PIPE_MAX_BUFFER = 700 * 1024 * 1024;
+// At most this many ffprobe/ffmpeg/audiowaveform children run at once.
+const CONCURRENCY = 2;
+// Metadata rows are flushed to the DB in transactions of at most this size.
+const META_BATCH_SIZE = 25;
 
 /**
- * Probe the duration (seconds) of a recording via ffprobe (the ffmpeg package
- * in Dockerfile.worker provides ffprobe). Factored out as an overridable export
- * so tests can stub it and avoid needing a real audio file / ffprobe binary.
- * Throws on a probe/parse failure so the caller can log + count the per-file
- * error.
+ * Probe the duration (seconds) of a recording via ffprobe (async: the event
+ * loop, and with it the worker heartbeat, stays free). Factored out as an
+ * overridable export so tests can stub it. Rejects on a probe/parse failure so
+ * the caller can log + count the per-file error.
  *
  * FEAT-001: a raw ADTS .aac has no container duration, so the cheap
  * `format=duration` probe overshoots ~16x for 44.1 kHz AAC. For '.aac' ONLY we
  * instead count the decoded audio frames + sample rate and derive the real
- * length as nb_read_frames * 1024 / sample_rate (AAC-LC = 1024 samples/frame).
- * mp3/opus/flac keep the cheap container `format=duration` path unchanged. The
- * extension is derived from the file path when not given, so legacy callers
- * that pass only a path still get correct per-codec behaviour.
+ * length as nb_read_frames * samples_per_frame / sample_rate. mp3/opus/flac keep
+ * the cheap container `format=duration` path.
  */
-function probeDurationSeconds(audioFilePath, ext = path.extname(audioFilePath)) {
+async function probeDurationSeconds(audioFilePath, ext = path.extname(audioFilePath)) {
     if (ext === '.aac') {
-        const out = String(execFileSync('ffprobe', ffprobeAacFrameCountArgs(audioFilePath)));
-        // KEYED output ("sample_rate=44100\nnb_read_frames=3576"): ffprobe emits
-        // the fields in its own internal order, so parse each by NAME rather
-        // than by position.
+        const out = await execFileAsync('ffprobe', ffprobeAacFrameCountArgs(audioFilePath));
+        // KEYED output: parse each field by NAME, not position.
         const pick = (key) => {
             const m = out.match(new RegExp(`^${key}=(.+)$`, 'm'));
             return m === null ? NaN : parseFloat(m[1]);
         };
         const frames = pick('nb_read_frames');
         const sampleRate = pick('sample_rate');
-        // AAC-LC = 1024 PCM samples per frame. HE-AAC (SBR) packs 2048 output
-        // samples into the same frame and ffprobe reports the doubled output
-        // rate, so those frames are twice as long (otherwise the duration of
-        // an HE-AAC hour is halved).
+        // AAC-LC = 1024 PCM samples per frame; HE-AAC (SBR) = 2048.
         const profileMatch = out.match(/^profile=(.+)$/m);
         const samplesPerFrame = profileMatch !== null && /^HE-AAC/.test(profileMatch[1].trim()) ? 2048 : 1024;
         const seconds = (frames * samplesPerFrame) / sampleRate;
@@ -85,56 +75,44 @@ function probeDurationSeconds(audioFilePath, ext = path.extname(audioFilePath)) 
         return seconds;
     }
 
-    const out = execFileSync('ffprobe', ffprobeDurationArgs(audioFilePath));
-    const seconds = parseFloat(String(out).trim());
+    const out = await execFileAsync('ffprobe', ffprobeDurationArgs(audioFilePath));
+    const seconds = parseFloat(out.trim());
     if (!Number.isFinite(seconds)) {
-        throw new Error(`ffprobe returned a non-numeric duration: ${String(out).trim()}`);
+        throw new Error(`ffprobe returned a non-numeric duration: ${out.trim()}`);
     }
     return seconds;
 }
 
 /**
  * Generate a peak file for an .aac recording via the decode-to-WAV pipe
- * (FEAT-003). audiowaveform 1.10.2 cannot read a raw ADTS .aac directly, so we
- * decode it to a WAV stream with ffmpeg (`ffmpeg -i f -f wav -`) and feed that
- * WAV to audiowaveform on stdin (`audiowaveform --input-format wav -i - -o
- * out.json ...`). Both child_process calls use ARRAY args (no shell) and a
- * maxBuffer sized for the ~635 MB/hour decoded WAV. Throws on any failure so the
- * caller logs + counts the per-file error exactly like the direct path; this is
- * an overridable export so tests can stub the pipe.
+ * (ffmpeg stdout streamed into audiowaveform stdin, no big buffer). Rejects on
+ * any failure; an overridable export so tests can stub the pipe.
  */
 function generateAacPeak(inPath, outPath) {
-    const decode = spawnSync('ffmpeg', ffmpegDecodeToWavArgs(inPath), {
-        maxBuffer: WAV_PIPE_MAX_BUFFER,
-    });
-    if (decode.error) {
-        throw decode.error;
-    }
-    if (decode.status !== 0) {
-        throw new Error(
-            `ffmpeg decode-to-wav exited ${decode.status}: ${String(decode.stderr).trim()}`
-        );
-    }
-
-    const peaks = spawnSync('audiowaveform', audiowaveformStdinArgs(outPath), {
-        input: decode.stdout,
-        maxBuffer: WAV_PIPE_MAX_BUFFER,
-    });
-    if (peaks.error) {
-        throw peaks.error;
-    }
-    if (peaks.status !== 0) {
-        throw new Error(
-            `audiowaveform (wav stdin) exited ${peaks.status}: ${String(peaks.stderr).trim()}`
-        );
-    }
+    return streamAacPeaks(inPath, outPath);
 }
 
 /**
- * Run the peakfilegenerator once. Returns a summary string on success; a
- * top-level directory-read failure throws -> failed.
+ * True when the recordings row cannot be trusted for this file: no duration yet,
+ * or the file changed since the row was written (different size, or modified
+ * after the row's updated_at, a UTC `datetime('now')` text).
  */
-function runPeakfileGenerator(db) {
+function needsProbe(row, stat) {
+    if (row === undefined || row.duration_seconds === null || row.duration_seconds === undefined) {
+        return true;
+    }
+    if (row.size_bytes !== stat.size) {
+        return true;
+    }
+    const updated = Date.parse(`${String(row.updated_at).replace(' ', 'T')}Z`);
+    return Number.isFinite(updated) && stat.mtimeMs / 1000 > updated / 1000 + 1;
+}
+
+/**
+ * Run the peakfilegenerator once. Resolves with a summary string; a top-level
+ * directory-read failure rejects -> failed.
+ */
+async function runPeakfileGenerator(db) {
     const log = [];
     const currentDateTime = currentHourStamp(new Date());
 
@@ -156,7 +134,7 @@ function runPeakfileGenerator(db) {
 
     // Phase 1: glue the parts of every past hour into ONE file. Waveforms are
     // only ever generated afterwards, from the final file (phase 2).
-    runMerges({
+    await runMerges({
         db,
         audioDir: AUDIO_DIR,
         streamFolders,
@@ -166,118 +144,146 @@ function runPeakfileGenerator(db) {
         probeDurationSeconds: (file, ext) => module.exports.probeDurationSeconds(file, ext),
     });
 
-    const counters = { generated: 0, errors: 0, skipped: 0, unmerged: 0, metaFilled: 0, metaErrors: 0 };
+    const counters = {
+        generated: 0, errors: 0, skipped: 0, unmerged: 0, metaFilled: 0, metaErrors: 0, probesSkipped: 0,
+    };
 
     // Two-level walk. A top-level read failure throws -> the job fails.
     const topEntries = fs.readdirSync(AUDIO_DIR, { withFileTypes: true });
-    topEntries
+    const folders = topEntries
         .filter((dirent) => dirent.isDirectory())
         // Never descend into the recorder's hidden `.inprogress` work dir (or
         // any dotfile): its fragments are not finished hours (FEAT-002).
         .filter((dirent) => !isIgnoredEntry(dirent.name))
         .filter((dirent) => streamFolders.has(dirent.name))
-        .forEach((dirent) => {
-            const folder = dirent.name;
-            const outputFolder = path.join(AUDIO_DIR, folder);
+        .map((dirent) => dirent.name);
 
-            const recordingFiles = fs
-                .readdirSync(outputFolder)
-                .filter((file) => !isIgnoredEntry(file))
-                .filter((file) => AUDIO_EXTS.has(path.extname(file)));
-            // Hours that still have a .partN file (not merged yet: too recent,
-            // or the merge failed) get NO waveform and no metadata this run.
-            const stampsWithParts = new Set(
-                recordingFiles
-                    .map((file) => parseRecordingParts(file))
-                    .filter((p) => p !== null && p.part >= 2)
-                    .map((p) => p.stamp)
-            );
+    for (const folder of folders) {
+        const outputFolder = path.join(AUDIO_DIR, folder);
 
-            recordingFiles.forEach((file) => {
-                    // Derive the peak base from the REAL extension so <base>.json
-                    // is correct for any codec (.mp3/.opus/.flac).
-                    const fileExt = path.extname(file);
-                    const filename = path.basename(file, fileExt);
-                    const jsonFilePath = path.join(outputFolder, `${filename}.json`);
+        // One read of all rows for the folder (not one query per file).
+        let rowsBySlot = new Map();
+        try {
+            const rows = db
+                .prepare(
+                    'SELECT date, hour, duration_seconds, size_bytes, updated_at FROM recordings WHERE stream_folder = ?'
+                )
+                .all(folder);
+            rowsBySlot = new Map(rows.map((r) => [`${r.date}-${r.hour}`, r]));
+        } catch (error) {
+            log.push(`Cannot read recordings rows for ${folder} (probing every file): ${error.message}`);
+        }
 
-                    const fileDateTime = extractFileDateTime(filename);
-                    if (fileDateTime === null) {
-                        log.push(`Skipping file with no date pattern: ${file}`);
-                        counters.skipped += 1;
-                        return;
+        const recordingFiles = fs
+            .readdirSync(outputFolder)
+            .filter((file) => !isIgnoredEntry(file))
+            .filter((file) => AUDIO_EXTS.has(path.extname(file)));
+        // Hours that still have a .partN file (not merged yet: too recent,
+        // or the merge failed) get NO waveform and no metadata this run.
+        const stampsWithParts = new Set(
+            recordingFiles
+                .map((file) => parseRecordingParts(file))
+                .filter((p) => p !== null && p.part >= 2)
+                .map((p) => p.stamp)
+        );
+
+        const work = [];
+        for (const file of recordingFiles) {
+            const fileExt = path.extname(file);
+            const filename = path.basename(file, fileExt);
+            const fileDateTime = extractFileDateTime(filename);
+            if (fileDateTime === null) {
+                log.push(`Skipping file with no date pattern: ${file}`);
+                counters.skipped += 1;
+                continue;
+            }
+            // Skip files of the current hour (still being recorded).
+            if (fileDateTime === currentDateTime) {
+                continue;
+            }
+            const parts = parseRecordingParts(file);
+            if (parts !== null && stampsWithParts.has(parts.stamp)) {
+                log.push(`Skipping ${file}: hour ${parts.stamp} still has unmerged parts.`);
+                counters.unmerged += 1;
+                continue;
+            }
+            work.push({ file, fileExt, filename, parts });
+        }
+
+        // Metadata results are buffered and written in short batched
+        // transactions; no transaction is ever open across an await.
+        let pending = [];
+        const flush = () => {
+            if (pending.length === 0) return;
+            const batch = pending;
+            pending = [];
+            try {
+                upsertRecordingMetaBatch(db, batch);
+                counters.metaFilled += batch.length;
+            } catch (error) {
+                log.push(`Error writing ${batch.length} recording metadata row(s) for ${folder}: ${error.message}`);
+                counters.metaErrors += batch.length;
+            }
+        };
+
+        await runPooled(work, CONCURRENCY, async ({ file, fileExt, filename, parts }) => {
+            const filePath = path.join(outputFolder, file);
+            const jsonFilePath = path.join(outputFolder, `${filename}.json`);
+
+            if (!fs.existsSync(jsonFilePath)) {
+                try {
+                    // .aac cannot be read by audiowaveform directly, so it takes
+                    // the decode-to-WAV pipe; other codecs go direct.
+                    if (fileExt === '.aac') {
+                        await module.exports.generateAacPeak(filePath, jsonFilePath);
+                    } else {
+                        await execFileAsync('audiowaveform', audiowaveformArgs(filePath, jsonFilePath));
                     }
+                    log.push(`Generated peak file: ${jsonFilePath}`);
+                    counters.generated += 1;
+                } catch (error) {
+                    log.push(`Error executing audiowaveform for ${filePath}: ${error.message}`);
+                    counters.errors += 1;
+                }
+            }
 
-                    // Skip files of the current hour (still being recorded).
-                    if (fileDateTime === currentDateTime) {
-                        return;
-                    }
-
-                    const earlyParts = parseRecordingParts(file);
-                    if (earlyParts !== null && stampsWithParts.has(earlyParts.stamp)) {
-                        log.push(`Skipping ${file}: hour ${earlyParts.stamp} still has unmerged parts.`);
-                        counters.unmerged += 1;
-                        return;
-                    }
-
-                    const mp3FilePath = path.join(outputFolder, file);
-
-                    if (!fs.existsSync(jsonFilePath)) {
-                        try {
-                            // .aac cannot be read by audiowaveform directly, so
-                            // it takes the decode-to-WAV pipe; the other codecs
-                            // keep the direct audiowaveform path.
-                            if (fileExt === '.aac') {
-                                module.exports.generateAacPeak(mp3FilePath, jsonFilePath);
-                            } else {
-                                execFileSync(
-                                    'audiowaveform',
-                                    audiowaveformArgs(mp3FilePath, jsonFilePath)
-                                );
-                            }
-                            log.push(`Generated peak file: ${jsonFilePath}`);
-                            counters.generated += 1;
-                        } catch (error) {
-                            log.push(
-                                `Error executing audiowaveform for ${mp3FilePath}: ${error.message}`
-                            );
-                            counters.errors += 1;
-                        }
-                    }
-
-                    // FEAT-003: fill duration + size on the recordings row. A
-                    // per-file metadata failure is logged + counted, never fatal.
-                    const parts = parseRecordingParts(file);
-                    if (parts === null) {
-                        return;
-                    }
-                    try {
-                        const durationSeconds = module.exports.probeDurationSeconds(
-                            mp3FilePath,
-                            fileExt
-                        );
-                        const sizeBytes = fs.statSync(mp3FilePath).size;
-                        upsertRecordingMeta(db, {
-                            folder,
-                            stamp: parts.stamp,
-                            durationSeconds,
-                            sizeBytes,
-                            part: parts.part,
-                            // The true on-disk extension so an INSERT builds the
-                            // real-ext file_path (not a hard-coded .mp3).
-                            ext: fileExt.slice(1),
-                        });
-                        counters.metaFilled += 1;
-                    } catch (error) {
-                        log.push(
-                            `Error filling recording metadata for ${mp3FilePath}: ${error.message}`
-                        );
-                        counters.metaErrors += 1;
-                    }
+            // FEAT-003: fill duration + size on the recordings row, but only
+            // when the row is missing, has no duration or the file changed.
+            // A per-file metadata failure is logged + counted, never fatal.
+            if (parts === null) {
+                return;
+            }
+            try {
+                const stat = fs.statSync(filePath);
+                const split = splitStamp(parts.stamp);
+                const row = split === null ? undefined : rowsBySlot.get(`${split.date}-${split.hour}`);
+                if (!needsProbe(row, stat)) {
+                    counters.probesSkipped += 1;
+                    return;
+                }
+                const durationSeconds = await module.exports.probeDurationSeconds(filePath, fileExt);
+                pending.push({
+                    folder,
+                    stamp: parts.stamp,
+                    durationSeconds,
+                    sizeBytes: stat.size,
+                    part: parts.part,
+                    // The true on-disk extension so an INSERT builds the real-ext file_path.
+                    ext: fileExt.slice(1),
                 });
+                if (pending.length >= META_BATCH_SIZE) {
+                    flush();
+                }
+            } catch (error) {
+                log.push(`Error filling recording metadata for ${filePath}: ${error.message}`);
+                counters.metaErrors += 1;
+            }
         });
+        flush();
+    }
 
     log.push(
-        `Peakfile done: ${counters.generated} generated, ${counters.skipped} skipped (no date pattern), ${counters.unmerged} skipped (unmerged parts), ${counters.errors} error(s); ${counters.metaFilled} recording row(s) metadata-filled, ${counters.metaErrors} metadata error(s).`
+        `Peakfile done: ${counters.generated} generated, ${counters.skipped} skipped (no date pattern), ${counters.unmerged} skipped (unmerged parts), ${counters.errors} error(s); ${counters.metaFilled} recording row(s) metadata-filled, ${counters.probesSkipped} probes skipped (row unchanged), ${counters.metaErrors} metadata error(s).`
     );
     return log.join('\n');
 }
@@ -287,4 +293,5 @@ module.exports = {
     probeDurationSeconds,
     generateAacPeak,
     currentHourStamp,
+    needsProbe,
 };

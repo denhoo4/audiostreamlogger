@@ -90,6 +90,39 @@ function upsertRecordingMeta(db, { folder, stamp, durationSeconds, sizeBytes, pa
 }
 
 /**
+ * Write many metadata rows inside ONE short BEGIN IMMEDIATE ... COMMIT (rows is
+ * an array of upsertRecordingMeta argument objects; the caller keeps batches
+ * small, <= 25). Callers must have finished every ffprobe/await BEFORE calling,
+ * so no transaction is ever held across async work. ROLLBACK on any error,
+ * which is then re-thrown. Returns the number of rows written.
+ */
+function upsertRecordingMetaBatch(db, rows) {
+    if (rows.length === 0) {
+        return 0;
+    }
+    return withBusyRetry(() => {
+        db.exec('BEGIN IMMEDIATE');
+        try {
+            let written = 0;
+            for (const row of rows) {
+                if (upsertRecordingMeta(db, row)) {
+                    written += 1;
+                }
+            }
+            db.exec('COMMIT');
+            return written;
+        } catch (error) {
+            try {
+                db.exec('ROLLBACK');
+            } catch {
+                // no active transaction (e.g. BEGIN itself failed)
+            }
+            throw error;
+        }
+    });
+}
+
+/**
  * After a successful part merge: point the hour's single row at the merged file
  * (real extension), refresh duration/size, reset segment_count to 1 and mark it
  * 'complete'. INSERTs the row when it does not exist yet. Wrapped in
@@ -204,6 +237,7 @@ function deleteRecordingBySlot(db, { stream_folder, date, hour }) {
 
 module.exports = {
     upsertRecordingMeta,
+    upsertRecordingMetaBatch,
     updateRecordingAfterMerge,
     deleteRecordingByFile,
     splitStamp,

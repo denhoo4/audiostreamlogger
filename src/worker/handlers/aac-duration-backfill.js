@@ -53,70 +53,62 @@ function needsBackfill(durationSeconds) {
  * errors } for the caller to log. A per-file probe/DB failure is counted and
  * never aborts the walk; a top-level AUDIO_DIR read failure throws.
  */
-function runAacDurationBackfill(db) {
+async function runAacDurationBackfill(db) {
     const counters = { scanned: 0, corrected: 0, skipped: 0, errors: 0 };
 
     const topEntries = fs.readdirSync(AUDIO_DIR, { withFileTypes: true });
-    topEntries
+    const dirents = topEntries
         .filter((dirent) => dirent.isDirectory())
         // Never descend into any dotfile dir (.inprogress / .live), exactly like
         // every other audio-tree walk.
-        .filter((dirent) => !isIgnoredEntry(dirent.name))
-        .forEach((dirent) => {
-            const folder = dirent.name;
-            const outputFolder = path.join(AUDIO_DIR, folder);
-
-            fs.readdirSync(outputFolder)
-                .filter((file) => !isIgnoredEntry(file))
-                .filter((file) => path.extname(file) === '.aac')
-                .forEach((file) => {
-                    counters.scanned += 1;
-
-                    const parts = parseRecordingParts(file);
-                    if (parts === null) {
-                        return;
-                    }
-                    const split = splitStamp(parts.stamp);
-                    if (split === null) {
-                        return;
-                    }
-
-                    try {
-                        const row = db
-                            .prepare(
-                                'SELECT duration_seconds FROM recordings WHERE stream_folder = ? AND date = ? AND hour = ?'
-                            )
-                            .get(folder, split.date, split.hour);
-
-                        // No row yet OR an existing plausible row: leave it. A
-                        // missing row is owned by the recorder/peakgen, not this
-                        // one-off correction; re-measuring would race them.
-                        if (row === undefined || !needsBackfill(row.duration_seconds)) {
-                            counters.skipped += 1;
-                            return;
-                        }
-
-                        const aacPath = path.join(outputFolder, file);
-                        const durationSeconds = peakfilegenerator.probeDurationSeconds(
-                            aacPath,
-                            '.aac'
-                        );
-                        const sizeBytes = fs.statSync(aacPath).size;
-                        upsertRecordingMeta(db, {
-                            folder,
-                            stamp: parts.stamp,
-                            durationSeconds,
-                            sizeBytes,
-                            part: parts.part,
-                            ext: 'aac',
-                        });
-                        counters.corrected += 1;
-                    } catch {
-                        counters.errors += 1;
-                    }
+        .filter((dirent) => !isIgnoredEntry(dirent.name));
+    for (const dirent of dirents) {
+        const folder = dirent.name;
+        const outputFolder = path.join(AUDIO_DIR, folder);
+        const files = fs
+            .readdirSync(outputFolder)
+            .filter((file) => !isIgnoredEntry(file))
+            .filter((file) => path.extname(file) === '.aac');
+        for (const file of files) {
+            counters.scanned += 1;
+            const parts = parseRecordingParts(file);
+            if (parts === null) {
+                continue;
+            }
+            const split = splitStamp(parts.stamp);
+            if (split === null) {
+                continue;
+            }
+            try {
+                const row = db
+                    .prepare(
+                        'SELECT duration_seconds FROM recordings WHERE stream_folder = ? AND date = ? AND hour = ?'
+                    )
+                    .get(folder, split.date, split.hour);
+                // No row yet OR an existing plausible row: leave it. A
+                // missing row is owned by the recorder/peakgen, not this
+                // one-off correction; re-measuring would race them.
+                if (row === undefined || !needsBackfill(row.duration_seconds)) {
+                    counters.skipped += 1;
+                    continue;
+                }
+                const aacPath = path.join(outputFolder, file);
+                const durationSeconds = await peakfilegenerator.probeDurationSeconds(aacPath, '.aac');
+                const sizeBytes = fs.statSync(aacPath).size;
+                upsertRecordingMeta(db, {
+                    folder,
+                    stamp: parts.stamp,
+                    durationSeconds,
+                    sizeBytes,
+                    part: parts.part,
+                    ext: 'aac',
                 });
-        });
-
+                counters.corrected += 1;
+            } catch {
+                counters.errors += 1;
+            }
+        }
+    }
     return counters;
 }
 
@@ -129,15 +121,14 @@ module.exports = { runAacDurationBackfill, needsBackfill, MAX_PLAUSIBLE_SECONDS 
 if (require.main === module) {
     const { openDb } = require('../db');
     const db = openDb();
-    try {
-        const summary = runAacDurationBackfill(db);
-        // eslint-disable-next-line no-console
-        console.log(
-            `AAC duration backfill done: ${summary.scanned} .aac file(s) scanned, ` +
-                `${summary.corrected} row(s) corrected, ${summary.skipped} already plausible, ` +
-                `${summary.errors} error(s).`
-        );
-    } finally {
-        db.close();
-    }
+    runAacDurationBackfill(db)
+        .then((summary) => {
+            // eslint-disable-next-line no-console
+            console.log(
+                `AAC duration backfill done: ${summary.scanned} .aac file(s) scanned, ` +
+                    `${summary.corrected} row(s) corrected, ${summary.skipped} already plausible, ` +
+                    `${summary.errors} error(s).`
+            );
+        })
+        .finally(() => db.close());
 }

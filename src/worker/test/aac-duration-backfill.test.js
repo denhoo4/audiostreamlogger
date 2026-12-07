@@ -93,53 +93,53 @@ function getDuration(hour) {
         .get(hour).duration_seconds;
 }
 
-test('corrects a .aac row whose duration is the ~16x ADTS overshoot', () => {
+test('corrects a .aac row whose duration is the ~16x ADTS overshoot', async () => {
     writeAudio('radio1-2020-01-01-00.aac');
     insertRow({ date: '2020-01-01', hour: '00', duration: 57600 }); // ~16x of 3600
 
-    const summary = backfill.runAacDurationBackfill(db);
+    const summary = await backfill.runAacDurationBackfill(db);
 
     assert.strictEqual(getDuration('00'), MEASURED, 'implausible row re-measured');
     assert.strictEqual(summary.corrected, 1);
     assert.strictEqual(summary.scanned, 1);
 });
 
-test('corrects a .aac row whose duration is NULL', () => {
+test('corrects a .aac row whose duration is NULL', async () => {
     writeAudio('radio1-2020-01-01-01.aac');
     insertRow({ date: '2020-01-01', hour: '01', duration: null });
 
-    const summary = backfill.runAacDurationBackfill(db);
+    const summary = await backfill.runAacDurationBackfill(db);
 
     assert.strictEqual(getDuration('01'), MEASURED, 'NULL row re-measured');
     assert.strictEqual(summary.corrected, 1);
 });
 
-test('leaves a .aac row whose duration is already plausible untouched', () => {
+test('leaves a .aac row whose duration is already plausible untouched', async () => {
     writeAudio('radio1-2020-01-01-02.aac');
     insertRow({ date: '2020-01-01', hour: '02', duration: 3599.25 });
 
-    const summary = backfill.runAacDurationBackfill(db);
+    const summary = await backfill.runAacDurationBackfill(db);
 
     assert.strictEqual(getDuration('02'), 3599.25, 'plausible row untouched');
     assert.strictEqual(summary.corrected, 0);
     assert.strictEqual(summary.skipped, 1);
 });
 
-test('is idempotent: a second run corrects nothing', () => {
+test('is idempotent: a second run corrects nothing', async () => {
     writeAudio('radio1-2020-01-01-03.aac');
     insertRow({ date: '2020-01-01', hour: '03', duration: 57600 });
 
-    const first = backfill.runAacDurationBackfill(db);
+    const first = await backfill.runAacDurationBackfill(db);
     assert.strictEqual(first.corrected, 1);
     assert.strictEqual(getDuration('03'), MEASURED);
 
-    const second = backfill.runAacDurationBackfill(db);
+    const second = await backfill.runAacDurationBackfill(db);
     assert.strictEqual(second.corrected, 0, 'second run writes nothing');
     assert.strictEqual(second.skipped, 1, 'the now-plausible row is skipped');
     assert.strictEqual(getDuration('03'), MEASURED, 'duration unchanged on re-run');
 });
 
-test('never touches mp3/opus/flac rows (only .aac files are scanned)', () => {
+test('never touches mp3/opus/flac rows (only .aac files are scanned)', async () => {
     // A bad-looking mp3 row + file: the walk filters to .aac only, so it is
     // never measured and never rewritten.
     writeAudio('radio1-2020-01-01-04.mp3');
@@ -148,18 +148,18 @@ test('never touches mp3/opus/flac rows (only .aac files are scanned)', () => {
         throw new Error('probe must not be called for a non-aac file');
     };
 
-    const summary = backfill.runAacDurationBackfill(db);
+    const summary = await backfill.runAacDurationBackfill(db);
 
     assert.strictEqual(getDuration('04'), 57600, 'mp3 row left as-is');
     assert.strictEqual(summary.scanned, 0, 'no .aac file was scanned');
     assert.strictEqual(summary.corrected, 0);
 });
 
-test('skips a .aac file that has no recordings row yet (owned by recorder/peakgen)', () => {
+test('skips a .aac file that has no recordings row yet (owned by recorder/peakgen)', async () => {
     writeAudio('radio1-2020-01-01-05.aac');
     // No row inserted.
 
-    const summary = backfill.runAacDurationBackfill(db);
+    const summary = await backfill.runAacDurationBackfill(db);
 
     assert.strictEqual(
         db
@@ -174,7 +174,7 @@ test('skips a .aac file that has no recordings row yet (owned by recorder/peakge
     assert.strictEqual(summary.skipped, 1);
 });
 
-test('never descends into a hidden .inprogress/.live dir', () => {
+test('never descends into a hidden .inprogress/.live dir', async () => {
     // A bad .aac row for a finished hour, plus a dotfile dir holding a fragment.
     writeAudio('radio1-2020-01-01-06.aac');
     insertRow({ date: '2020-01-01', hour: '06', duration: 57600 });
@@ -182,7 +182,7 @@ test('never descends into a hidden .inprogress/.live dir', () => {
     fs.mkdirSync(live, { recursive: true });
     fs.writeFileSync(path.join(live, '2020-01-01-07.aac'), 'frag-bytes');
 
-    const summary = backfill.runAacDurationBackfill(db);
+    const summary = await backfill.runAacDurationBackfill(db);
 
     // The finished hour was corrected; the .live fragment was never scanned.
     assert.strictEqual(getDuration('06'), MEASURED);

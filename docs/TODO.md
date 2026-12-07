@@ -128,12 +128,11 @@ Follow-ups found while verifying (open):
       copy) merged to 3630 s. Likely cause (not proven): the source's
       burst-on-connect buffer re-sends ~30 s that the primary already captured, so
       the parts overlap at the join. Fix idea: cap the merged output at 3600 s.
-- [ ] **Worker blocks for minutes in the hourly waveform job.** It re-probes the
-      duration of every recording row on every run (137-158 rows, AAC via full
-      `-count_frames` decode, synchronous `execFileSync`), so the healthcheck goes
-      `unhealthy` and readers hit `database is locked`. Fix: only probe rows whose
-      `duration_seconds` is missing or whose file changed (size/mtime), and keep DB
-      write transactions short.
+- [x] **Worker blocks for minutes in the hourly waveform job** (fixed on
+      `local-batch`, not pushed). Handlers are async (`async-exec.js`, concurrency 2),
+      rows are only probed when missing, NULL or changed (size/mtime), metadata is
+      written in batches of 25 short transactions, and shutdown waits for the
+      running job. Local run: ~1 s instead of 3-4 min, worker stays healthy.
 - [ ] Stray `.partN` after a recorder restart mid-hour is expected (merged at the
       next hourly job). Restarting the worker mid-job fails that job ("worker
       restarted mid-job"); the next hourly run catches up.

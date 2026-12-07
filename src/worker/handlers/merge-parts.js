@@ -19,7 +19,7 @@
  */
 const fs = require('fs');
 const path = require('path');
-const { execFileSync, spawnSync } = require('child_process');
+const { execFileAsync } = require('./async-exec');
 const { ffprobeStreamInfoArgs, ffprobeAacFrameCountArgs } = require('./exec-args');
 const { parseRecordingParts, isIgnoredEntry } = require('../filename-utils');
 const { updateRecordingAfterMerge } = require('../recordings-db');
@@ -127,8 +127,8 @@ function decideMerge(probes, stream) {
 }
 
 /** Probe codec/sample rate/channels/sample format of the first audio stream. */
-function probeStreamInfo(file) {
-    const out = String(execFileSync('ffprobe', ffprobeStreamInfoArgs(file)));
+async function probeStreamInfo(file) {
+    const out = await execFileAsync('ffprobe', ffprobeStreamInfoArgs(file));
     const pick = (key) => {
         const m = out.match(new RegExp(`^${key}=(.+)$`, 'm'));
         return m === null ? null : m[1].trim();
@@ -146,8 +146,8 @@ function probeStreamInfo(file) {
 }
 
 /** Number of decodable AAC frames of a raw ADTS file (ffprobe -count_frames). */
-function aacFrameCount(file) {
-    const out = String(execFileSync('ffprobe', ffprobeAacFrameCountArgs(file)));
+async function aacFrameCount(file) {
+    const out = await execFileAsync('ffprobe', ffprobeAacFrameCountArgs(file));
     const m = out.match(/^nb_read_frames=(\d+)$/m);
     if (m === null) {
         throw new Error(`ffprobe returned no AAC frame count for ${file}`);
@@ -176,23 +176,21 @@ function concatFilesSync(srcs, dest) {
     }
 }
 
-function runFfmpeg(args) {
-    const res = spawnSync('ffmpeg', args, { maxBuffer: 16 * 1024 * 1024 });
-    if (res.error) {
-        throw res.error;
-    }
-    if (res.status !== 0) {
-        throw new Error(`ffmpeg exited ${res.status}: ${String(res.stderr).trim().slice(-500)}`);
+async function runFfmpeg(args) {
+    try {
+        await execFileAsync('ffmpeg', args);
+    } catch (error) {
+        throw new Error(`ffmpeg failed: ${error.message}`.slice(0, 700));
     }
 }
 
 /** Stream-copy join through the concat demuxer (mp3/opus/flac). */
-function ffmpegConcatCopy(files, tmpPath, hourSeconds = HOUR_SECONDS) {
+async function ffmpegConcatCopy(files, tmpPath, hourSeconds = HOUR_SECONDS) {
     const listPath = `${tmpPath}.list.txt`;
     const escape = (f) => f.replace(/'/g, "'\\''");
     fs.writeFileSync(listPath, files.map((f) => `file '${escape(f)}'\n`).join(''));
     try {
-        runFfmpeg(['-y', '-v', 'error', '-f', 'concat', '-safe', '0', '-i', listPath, '-map', '0:a', '-c', 'copy', '-t', String(hourSeconds), tmpPath]);
+        await runFfmpeg(['-y', '-v', 'error', '-f', 'concat', '-safe', '0', '-i', listPath, '-map', '0:a', '-c', 'copy', '-t', String(hourSeconds), tmpPath]);
     } finally {
         fs.rmSync(listPath, { force: true });
     }
@@ -203,7 +201,7 @@ function ffmpegConcatCopy(files, tmpPath, hourSeconds = HOUR_SECONDS) {
  * rates and channel counts): every input is resampled to the target rate and a
  * common channel layout, then encoded with the recorder's encoder arguments.
  */
-function ffmpegConcatEncode(files, probes, enc, tmpPath, hourSeconds = HOUR_SECONDS) {
+async function ffmpegConcatEncode(files, probes, enc, tmpPath, hourSeconds = HOUR_SECONDS) {
     const rate = enc.codec === 'opus' ? OPUS_SAMPLE_RATE : SAMPLE_RATE;
     const layout = probes.some((p) => p.channels >= 2) ? 'stereo' : 'mono';
     const inputs = files.flatMap((f) => ['-i', f]);
@@ -212,7 +210,7 @@ function ffmpegConcatEncode(files, probes, enc, tmpPath, hourSeconds = HOUR_SECO
         .join(';');
     const labels = files.map((_, i) => `[a${i}]`).join('');
     const graph = `${norm};${labels}concat=n=${files.length}:v=0:a=1[out]`;
-    runFfmpeg(['-y', '-v', 'error', ...inputs, '-filter_complex', graph, '-map', '[out]', '-t', String(hourSeconds), ...outputOptionsFor(enc), tmpPath]);
+    await runFfmpeg(['-y', '-v', 'error', ...inputs, '-filter_complex', graph, '-map', '[out]', '-t', String(hourSeconds), ...outputOptionsFor(enc), tmpPath]);
 }
 
 function durationWithinTolerance(actual, expected) {
@@ -224,7 +222,7 @@ function durationWithinTolerance(actual, expected) {
  * sizeBytes, mode, removed } or { ok:false, error }. NEVER throws; on failure the
  * temp file is removed and every part is left in place.
  */
-function mergeHour(plan, { audioDir, probeDurationSeconds, log, hourSeconds = HOUR_SECONDS }) {
+async function mergeHour(plan, { audioDir, probeDurationSeconds, log, hourSeconds = HOUR_SECONDS }) {
     const dir = path.join(audioDir, plan.folder);
     const tmpBase = path.join(dir, `${TMP_PREFIX}${plan.stamp}`);
     let tmpPath = null;
@@ -240,7 +238,10 @@ function mergeHour(plan, { audioDir, probeDurationSeconds, log, hourSeconds = HO
             return { ok: false, error: 'no non-empty part to merge' };
         }
         const paths = usable.map((n) => path.join(dir, n));
-        const probes = paths.map(probeStreamInfo);
+        const probes = [];
+        for (const p of paths) {
+            probes.push(await probeStreamInfo(p));
+        }
 
         let mode;
         let ext;
@@ -266,13 +267,16 @@ function mergeHour(plan, { audioDir, probeDurationSeconds, log, hourSeconds = HO
         if (mode === 'rename') {
             fs.copyFileSync(paths[0], tmpPath);
         } else {
-            const sumSeconds = paths.reduce((sum, p, i) => sum + probeDurationSeconds(p, path.extname(usable[i])), 0);
+            let sumSeconds = 0;
+            for (let i = 0; i < paths.length; i += 1) {
+                sumSeconds += await probeDurationSeconds(paths[i], path.extname(usable[i]));
+            }
             const capped = sumSeconds > hourSeconds;
             const expected = Math.min(sumSeconds, hourSeconds);
             if (capped) {
                 log.push(`Merge ${plan.folder} ${plan.stamp}: capped ${Math.round(sumSeconds)}s to ${hourSeconds}s.`);
             }
-            const verify = () => durationWithinTolerance(probeDurationSeconds(tmpPath, `.${ext}`), expected);
+            const verify = async () => durationWithinTolerance(await probeDurationSeconds(tmpPath, `.${ext}`), expected);
             let done = false;
             if (mode === 'copy') {
                 if (ext === 'aac') {
@@ -280,20 +284,23 @@ function mergeHour(plan, { audioDir, probeDurationSeconds, log, hourSeconds = HO
                     if (capped) {
                         // Trim the tail (last part) by stream copy, then verify by duration.
                         const trimmed = `${tmpPath}.trim`;
-                        runFfmpeg(['-y', '-v', 'error', '-i', tmpPath, '-t', String(hourSeconds), '-c', 'copy', '-f', 'adts', trimmed]);
+                        await runFfmpeg(['-y', '-v', 'error', '-i', tmpPath, '-t', String(hourSeconds), '-c', 'copy', '-f', 'adts', trimmed]);
                         fs.renameSync(trimmed, tmpPath);
-                        done = verify();
+                        done = await verify();
                     } else {
-                        const wanted = paths.reduce((sum, p) => sum + aacFrameCount(p), 0);
-                        const got = aacFrameCount(tmpPath);
+                        let wanted = 0;
+                        for (const p of paths) {
+                            wanted += await aacFrameCount(p);
+                        }
+                        const got = await aacFrameCount(tmpPath);
                         done = got === wanted;
                         if (!done) {
                             log.push(`Merge ${plan.folder} ${plan.stamp}: ADTS concat frame count ${got} != ${wanted}, re-encoding instead.`);
                         }
                     }
                 } else {
-                    ffmpegConcatCopy(paths, tmpPath, hourSeconds);
-                    done = verify();
+                    await ffmpegConcatCopy(paths, tmpPath, hourSeconds);
+                    done = await verify();
                     if (!done) {
                         log.push(`Merge ${plan.folder} ${plan.stamp}: stream-copy duration mismatch, re-encoding instead.`);
                     }
@@ -309,8 +316,8 @@ function mergeHour(plan, { audioDir, probeDurationSeconds, log, hourSeconds = HO
                 }
             }
             if (!done) {
-                ffmpegConcatEncode(paths, probes, enc, tmpPath, hourSeconds);
-                if (!verify()) {
+                await ffmpegConcatEncode(paths, probes, enc, tmpPath, hourSeconds);
+                if (!(await verify())) {
                     throw new Error('re-encoded merge duration does not match the sum of the parts');
                 }
             }
@@ -332,7 +339,7 @@ function mergeHour(plan, { audioDir, probeDurationSeconds, log, hourSeconds = HO
             const suffix = parsed.part > 1 ? `.part${parsed.part}` : '';
             fs.rmSync(path.join(dir, `${plan.folder}-${plan.stamp}${suffix}.json`), { force: true });
         }
-        const durationSeconds = probeDurationSeconds(finalPath, `.${ext}`);
+        const durationSeconds = await probeDurationSeconds(finalPath, `.${ext}`);
         return {
             ok: true,
             finalPath,
@@ -376,12 +383,12 @@ function collectEntries(audioDir, streamFolders, log) {
  * Phase 1 of the peakfilegenerator job: merge every eligible past hour.
  * Returns { merged, failed }. Failures are logged, never thrown.
  */
-function runMerges({ db, audioDir, streamFolders, streamsByFolder, now, log, probeDurationSeconds, hourSeconds }) {
+async function runMerges({ db, audioDir, streamFolders, streamsByFolder, now, log, probeDurationSeconds, hourSeconds }) {
     const counters = { merged: 0, failed: 0 };
     const plans = planMerges(collectEntries(audioDir, streamFolders, log), now, streamsByFolder);
     const mergedLabels = [];
     for (const plan of plans) {
-        const result = mergeHour(plan, { audioDir, probeDurationSeconds, log, hourSeconds });
+        const result = await mergeHour(plan, { audioDir, probeDurationSeconds, log, hourSeconds });
         if (!result.ok) {
             log.push(`Merge failed for ${plan.folder} ${plan.stamp} (parts kept): ${result.error}`);
             counters.failed += 1;

@@ -11,7 +11,7 @@
  *     tick is scheduled in a finally only after the current one returns.
  *
  * Each tick: read all pending oldest-first, planTick, apply skip-then-claim, run
- * the claimed handler synchronously, then writeTerminal with capped output.
+ * the claimed handler (async, awaited; its children never block the event loop), then writeTerminal with capped output.
  */
 const fs = require('fs');
 const log = require('./log');
@@ -134,7 +134,7 @@ function reclaimStaleRunning(db) {
 }
 
 /** Run the handler for a claimed job and write its terminal status. */
-function runClaimedJob(db, job) {
+async function runClaimedJob(db, job) {
     const handler = HANDLERS[job.type];
     if (handler === undefined) {
         writeTerminal(
@@ -150,7 +150,7 @@ function runClaimedJob(db, job) {
     // always cleared in the finally even if the handler throws.
     currentJobId = job.id;
     try {
-        const output = handler(db);
+        const output = await handler(db);
         writeTerminal(db, job.id, 'done', capOutput(output));
     } catch (err) {
         writeTerminal(db, job.id, 'failed', capOutput(String(err && err.stack ? err.stack : err)));
@@ -161,7 +161,7 @@ function runClaimedJob(db, job) {
 }
 
 /** One poll tick: claim oldest pending, skip the rest, run the claimed job. */
-function tickOnce(db) {
+async function tickOnce(db) {
     const pending = db
         .prepare(
             "SELECT id, type, trigger_source, status, created_at FROM jobs WHERE status='pending' ORDER BY created_at, id"
@@ -174,7 +174,12 @@ function tickOnce(db) {
     if (claimedId === null) return; // lost the claim race; retry next tick
 
     const job = pending.find((j) => j.id === claimedId);
-    runClaimedJob(db, job);
+    inFlight = runClaimedJob(db, job);
+    try {
+        await inFlight;
+    } finally {
+        inFlight = null;
+    }
 }
 
 // --- Graceful shutdown (FEAT-002) -------------------------------------------
@@ -188,6 +193,10 @@ let heartbeatTimer = null;
 let pollTimer = null;
 let stopping = false;
 let shuttingDown = false;
+// Promise of the job currently running (null when idle): shutdown waits for it
+// (bounded) so the DB is never closed under a running handler.
+let inFlight = null;
+const SHUTDOWN_WAIT_MS = 10000;
 
 /**
  * Graceful shutdown mirroring the recorder's shutdown() shape: idempotent guard,
@@ -213,14 +222,48 @@ function shutdownWorker(db, signal) {
         pollTimer = null;
     }
 
-    try {
-        db.close();
-    } catch {
-        // already closed / closing failed — safe to ignore during shutdown.
-    }
+    const finish = () => {
+        try {
+            db.close();
+        } catch {
+            // already closed / closing failed — safe to ignore during shutdown.
+        }
+        log.info('worker: shutdown complete, exiting 0');
+        process.exit(0);
+    };
 
-    log.info('worker: shutdown complete, exiting 0');
-    process.exit(0);
+    if (inFlight === null) {
+        finish();
+        return;
+    }
+    // A job is mid-flight: give it a bounded window to finish and write its
+    // terminal status (boot reclaim remains the backstop for a hard kill).
+    log.info('worker: waiting for the running job to finish');
+    const timer = setTimeout(finish, SHUTDOWN_WAIT_MS);
+    inFlight.then(
+        () => {
+            clearTimeout(timer);
+            finish();
+        },
+        () => {
+            clearTimeout(timer);
+            finish();
+        }
+    );
+}
+
+/**
+ * Independent heartbeat timer. Because every handler is async and never blocks
+ * the event loop, it keeps firing while a long job runs.
+ */
+function startHeartbeat(db, intervalMs = HEARTBEAT_MS) {
+    return setInterval(() => {
+        writeHeartbeat();
+        writeWorkerStatus(db, {
+            status: currentJobId === null ? 'idle' : 'running',
+            currentJobId,
+        });
+    }, intervalMs);
 }
 
 function start() {
@@ -232,21 +275,15 @@ function start() {
     // Independent heartbeat timer — never coupled to the tick body. It writes
     // the /tmp/heartbeat file (compose healthcheck) AND a best-effort app_config
     // status row (status derived from whether a job is currently running).
-    heartbeatTimer = setInterval(() => {
-        writeHeartbeat();
-        writeWorkerStatus(db, {
-            status: currentJobId === null ? 'idle' : 'running',
-            currentJobId,
-        });
-    }, HEARTBEAT_MS);
+    heartbeatTimer = startHeartbeat(db);
 
     // Non-overlapping poll loop.
-    function loop() {
+    async function loop() {
         if (stopping) {
             return;
         }
         try {
-            tickOnce(db);
+            await tickOnce(db);
         } catch (err) {
             log.error('worker: tick error:', err.message);
         } finally {
@@ -274,6 +311,7 @@ module.exports = {
     reclaimStaleRunning,
     runClaimedJob,
     tickOnce,
+    startHeartbeat,
     writeWorkerStatus,
     shutdownWorker,
     OUTPUT_CAP_BYTES,
