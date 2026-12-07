@@ -77,7 +77,7 @@ docker compose down
 
 ## What you can do from `/settings`
 
-Add/edit/remove streams (with per-stream codec, manual stream and country
+Add/edit/remove streams (with per-stream codec and retention, manual stream and country
 ordering, and a default stream), set branding, schedule and run jobs, watch a
 live job feed, review recording analysis and stream health, see a storage
 estimate, export/import a backup, and set up Telegram notifications (stream down,
