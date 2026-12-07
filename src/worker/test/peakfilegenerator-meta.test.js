@@ -140,18 +140,16 @@ test('peakfilegenerator generates the <base>.json for a flac file (no .flac in t
     assert.strictEqual(row.duration_seconds, 1800);
 });
 
-test('peakfilegenerator folds a legacy .partN segment into a complete row', () => {
-    // FEAT-004: a legacy .partN file still parses (READ) and folds to a single
-    // 'complete' hour via upsertRecordingMeta — the mid-hour 'partial' status was
-    // retired. segment_count still reflects the folded part count.
+test('peakfilegenerator leaves an hour with an unmerged .partN without a row', () => {
+    // FEAT-002: parts are merged FIRST (see merge-run.test.js). A hour whose
+    // merge fails (fake bytes here) keeps its parts and gets no waveform and no
+    // metadata row until a later run merges it. (Fresh mtime: not merge-eligible yet.)
     writeMp3(`radio1-${PAST_STAMP}.part2.mp3`);
 
-    peak.runPeakfileGenerator(db);
+    const summary = peak.runPeakfileGenerator(db);
 
-    const row = getRow('00');
-    assert.ok(row);
-    assert.strictEqual(row.status, 'complete');
-    assert.strictEqual(row.segment_count, 2);
+    assert.strictEqual(getRow('00'), undefined);
+    assert.match(summary, /still has unmerged parts/);
 });
 
 test('an .aac file without a peak uses the decode-to-WAV pipe (generateAacPeak), not direct audiowaveform', () => {

@@ -30,6 +30,7 @@ const {
 const { extractFileDateTime, parseRecordingParts, isIgnoredEntry } = require('../filename-utils');
 const { upsertRecordingMeta } = require('../recordings-db');
 const { AUDIO_DIR } = require('./paths');
+const { runMerges, currentHourStamp } = require('./merge-parts');
 
 // Allowlisted recording extensions the two-level walk picks up (FEAT-002/FEAT-003).
 // audiowaveform/ffprobe infer the format from the extension and the §4 probe
@@ -41,19 +42,6 @@ const AUDIO_EXTS = new Set(['.mp3', '.opus', '.flac', '.aac']);
 // WAV is ~635 MB (stereo 44.1 kHz 16-bit); 700 MiB gives headroom so the
 // spawnSync buffer never truncates the stream.
 const WAV_PIPE_MAX_BUFFER = 700 * 1024 * 1024;
-
-/**
- * Current date-time in "YYYY-MM-DD-HH" local format, matching the audio filename
- * stamp, so files still being recorded this hour are skipped.
- */
-function currentHourStamp(now) {
-    return (
-        `${now.getFullYear()}-` +
-        `${String(now.getMonth() + 1).padStart(2, '0')}-` +
-        `${String(now.getDate()).padStart(2, '0')}-` +
-        `${String(now.getHours()).padStart(2, '0')}`
-    );
-}
 
 /**
  * Probe the duration (seconds) of a recording via ffprobe (the ffmpeg package
@@ -147,14 +135,33 @@ function runPeakfileGenerator(db) {
 
     // MEDIUM-3: read the streams folders from the DB. These are the per-stream
     // subdirectory names the two-level walk expects to find under AUDIO_DIR.
-    const streamFolders = new Set(
-        db.prepare('SELECT folder FROM streams').all().map((r) => r.folder)
-    );
+    // The codec columns (added by the api migration) feed the merge re-encode;
+    // an older schema without them falls back to the folder list only.
+    let streamRows;
+    try {
+        streamRows = db.prepare('SELECT folder, codec, bitrate_kbps, bit_depth FROM streams').all();
+    } catch {
+        streamRows = db.prepare('SELECT folder FROM streams').all();
+    }
+    const streamFolders = new Set(streamRows.map((r) => r.folder));
+    const streamsByFolder = Object.fromEntries(streamRows.map((r) => [r.folder, r]));
     log.push(
         `Peakfile run at ${new Date().toISOString()}: ${streamFolders.size} stream folder(s) known, scanning ${AUDIO_DIR}.`
     );
 
-    const counters = { generated: 0, errors: 0, skipped: 0, metaFilled: 0, metaErrors: 0 };
+    // Phase 1: glue the parts of every past hour into ONE file. Waveforms are
+    // only ever generated afterwards, from the final file (phase 2).
+    runMerges({
+        db,
+        audioDir: AUDIO_DIR,
+        streamFolders,
+        streamsByFolder,
+        now: new Date(),
+        log,
+        probeDurationSeconds: (file, ext) => module.exports.probeDurationSeconds(file, ext),
+    });
+
+    const counters = { generated: 0, errors: 0, skipped: 0, unmerged: 0, metaFilled: 0, metaErrors: 0 };
 
     // Two-level walk. A top-level read failure throws -> the job fails.
     const topEntries = fs.readdirSync(AUDIO_DIR, { withFileTypes: true });
@@ -168,10 +175,20 @@ function runPeakfileGenerator(db) {
             const folder = dirent.name;
             const outputFolder = path.join(AUDIO_DIR, folder);
 
-            fs.readdirSync(outputFolder)
+            const recordingFiles = fs
+                .readdirSync(outputFolder)
                 .filter((file) => !isIgnoredEntry(file))
-                .filter((file) => AUDIO_EXTS.has(path.extname(file)))
-                .forEach((file) => {
+                .filter((file) => AUDIO_EXTS.has(path.extname(file)));
+            // Hours that still have a .partN file (not merged yet: too recent,
+            // or the merge failed) get NO waveform and no metadata this run.
+            const stampsWithParts = new Set(
+                recordingFiles
+                    .map((file) => parseRecordingParts(file))
+                    .filter((p) => p !== null && p.part >= 2)
+                    .map((p) => p.stamp)
+            );
+
+            recordingFiles.forEach((file) => {
                     // Derive the peak base from the REAL extension so <base>.json
                     // is correct for any codec (.mp3/.opus/.flac).
                     const fileExt = path.extname(file);
@@ -187,6 +204,13 @@ function runPeakfileGenerator(db) {
 
                     // Skip files of the current hour (still being recorded).
                     if (fileDateTime === currentDateTime) {
+                        return;
+                    }
+
+                    const earlyParts = parseRecordingParts(file);
+                    if (earlyParts !== null && stampsWithParts.has(earlyParts.stamp)) {
+                        log.push(`Skipping ${file}: hour ${earlyParts.stamp} still has unmerged parts.`);
+                        counters.unmerged += 1;
                         return;
                     }
 
@@ -248,7 +272,7 @@ function runPeakfileGenerator(db) {
         });
 
     log.push(
-        `Peakfile done: ${counters.generated} generated, ${counters.skipped} skipped (no date pattern), ${counters.errors} error(s); ${counters.metaFilled} recording row(s) metadata-filled, ${counters.metaErrors} metadata error(s).`
+        `Peakfile done: ${counters.generated} generated, ${counters.skipped} skipped (no date pattern), ${counters.unmerged} skipped (unmerged parts), ${counters.errors} error(s); ${counters.metaFilled} recording row(s) metadata-filled, ${counters.metaErrors} metadata error(s).`
     );
     return log.join('\n');
 }

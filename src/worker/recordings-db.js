@@ -90,6 +90,37 @@ function upsertRecordingMeta(db, { folder, stamp, durationSeconds, sizeBytes, pa
 }
 
 /**
+ * After a successful part merge: point the hour's single row at the merged file
+ * (real extension), refresh duration/size, reset segment_count to 1 and mark it
+ * 'complete'. INSERTs the row when it does not exist yet. Wrapped in
+ * withBusyRetry. Returns true when a row was written.
+ */
+function updateRecordingAfterMerge(db, { folder, stamp, ext, durationSeconds, sizeBytes }) {
+    const split = splitStamp(stamp);
+    if (split === null) {
+        return false;
+    }
+    const { date, hour } = split;
+    withBusyRetry(() =>
+        db
+            .prepare(
+                `INSERT INTO recordings
+                   (stream_folder, date, hour, file_path, status, duration_seconds, size_bytes, segment_count)
+                 VALUES (?, ?, ?, ?, 'complete', ?, ?, 1)
+                 ON CONFLICT (stream_folder, date, hour) DO UPDATE SET
+                   file_path        = excluded.file_path,
+                   status           = 'complete',
+                   duration_seconds = excluded.duration_seconds,
+                   size_bytes       = excluded.size_bytes,
+                   segment_count    = 1,
+                   updated_at       = datetime('now')`
+            )
+            .run(folder, date, hour, `${folder}/${folder}-${stamp}.${ext}`, durationSeconds ?? null, sizeBytes ?? null)
+    );
+    return true;
+}
+
+/**
  * DELETE the (stream_folder,date,hour) row when the cleaner unlinks its file.
  * Returns the number of rows removed (0 or 1). A `.partN` file maps to the same
  * hour row, so the first deleted segment removes the row for the hour.
@@ -173,6 +204,7 @@ function deleteRecordingBySlot(db, { stream_folder, date, hour }) {
 
 module.exports = {
     upsertRecordingMeta,
+    updateRecordingAfterMerge,
     deleteRecordingByFile,
     splitStamp,
     upsertRecordingRow,

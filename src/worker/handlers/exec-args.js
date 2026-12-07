@@ -92,7 +92,28 @@ function audiowaveformStdinArgs(outPath) {
     ];
 }
 
+/**
+ * argv for the ffprobe stream-parameter probe used by the part merge: the codec
+ * name, sample rate, channel count and sample format of the first audio stream
+ * (KEYED output, parse by name). Two parts can be stream-copied together only
+ * when all four match.
+ */
+function ffprobeStreamInfoArgs(inPath) {
+    return [
+        '-v',
+        'error',
+        '-select_streams',
+        'a:0',
+        '-show_entries',
+        'stream=codec_name,sample_rate,channels,sample_fmt',
+        '-of',
+        'default=noprint_wrappers=1',
+        inPath,
+    ];
+}
+
 module.exports = {
+    ffprobeStreamInfoArgs,
     audiowaveformArgs,
     ffprobeDurationArgs,
     ffprobeAacFrameCountArgs,
