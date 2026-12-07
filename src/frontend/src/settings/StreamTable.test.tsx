@@ -195,27 +195,48 @@ describe("StreamTable", () => {
     });
   });
 
-  it("clicking a row's down arrow calls reorderStreams with the swapped id order", async () => {
-    getStreams.mockResolvedValue(ROWS);
+  // Radio One (NL, id 1), Radio Two (BE, id 2), Radio Three (NL, id 3):
+  // global order is interleaved so NL rows are NOT adjacent in the flat list.
+  const THREE: StreamRecord[] = [
+    ROWS[0],
+    ROWS[1],
+    { ...ROWS[0], id: 3, name: "Radio Three", folder: "radio_three", sort_order: 2 },
+  ];
+
+  it("a row's down arrow swaps with the next stream of the SAME country only", async () => {
+    getStreams.mockResolvedValue(THREE);
     reorderStreams.mockResolvedValue({ ok: true });
     renderWithMantine(<StreamTable />);
 
     await screen.findByText("Radio One");
-    // Move the first stream (id 1) down: order becomes [2, 1].
     fireEvent.click(screen.getByRole("button", { name: "Move Radio One down" }));
 
+    // Skips the BE row: ids 1 and 3 swap, BE stays in place.
     await waitFor(() => {
-      expect(reorderStreams).toHaveBeenCalledWith([2, 1]);
+      expect(reorderStreams).toHaveBeenCalledWith([3, 2, 1]);
     });
   });
 
-  it("disables up on the first row and down on the last row of the flat order", async () => {
-    getStreams.mockResolvedValue(ROWS);
+  it("disables up on the first and down on the last row of EACH country group", async () => {
+    getStreams.mockResolvedValue(THREE);
     renderWithMantine(<StreamTable />);
 
     await screen.findByText("Radio One");
     expect(
       screen.getByRole("button", { name: "Move Radio One up" }),
+    ).toBeDisabled();
+    expect(
+      screen.getByRole("button", { name: "Move Radio One down" }),
+    ).toBeEnabled();
+    expect(
+      screen.getByRole("button", { name: "Move Radio Three up" }),
+    ).toBeEnabled();
+    expect(
+      screen.getByRole("button", { name: "Move Radio Three down" }),
+    ).toBeDisabled();
+    // Lone BE station: neither direction works.
+    expect(
+      screen.getByRole("button", { name: "Move Radio Two up" }),
     ).toBeDisabled();
     expect(
       screen.getByRole("button", { name: "Move Radio Two down" }),

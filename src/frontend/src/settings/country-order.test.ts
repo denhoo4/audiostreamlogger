@@ -1,5 +1,9 @@
 import { describe, expect, it } from "vitest";
-import { orderCountries, sortStreamsByCountryOrder } from "./country-order";
+import {
+  moveWithinCountry,
+  orderCountries,
+  sortStreamsByCountryOrder,
+} from "./country-order";
 
 // countryName() maps: NL -> Netherlands, BE -> Belgium, DE -> Germany,
 // FR -> France, GB -> United Kingdom (per the bundled ISO 3166-1 list). The
@@ -77,5 +81,31 @@ describe("sortStreamsByCountryOrder", () => {
     const copy = [...streams];
     sortStreamsByCountryOrder(streams, ["NL"]);
     expect(streams).toEqual(copy);
+  });
+});
+
+describe("moveWithinCountry", () => {
+  const rows = [
+    { id: 1, country: "NL" },
+    { id: 2, country: "BE" },
+    { id: 3, country: "NL" },
+    { id: 4, country: "NL" },
+  ];
+
+  it("swaps with the nearest same-country neighbour, skipping other countries", () => {
+    expect(moveWithinCountry(rows, 1, 1)).toEqual([3, 2, 1, 4]);
+    expect(moveWithinCountry(rows, 3, -1)).toEqual([3, 2, 1, 4]);
+  });
+
+  it("swaps adjacent same-country rows and leaves others untouched", () => {
+    expect(moveWithinCountry(rows, 3, 1)).toEqual([1, 2, 4, 3]);
+  });
+
+  it("returns null at a group boundary or for an unknown id", () => {
+    expect(moveWithinCountry(rows, 1, -1)).toBeNull();
+    expect(moveWithinCountry(rows, 4, 1)).toBeNull();
+    expect(moveWithinCountry(rows, 2, 1)).toBeNull();
+    expect(moveWithinCountry(rows, 2, -1)).toBeNull();
+    expect(moveWithinCountry(rows, 99, 1)).toBeNull();
   });
 });

@@ -74,3 +74,28 @@ export function sortStreamsByCountryOrder<T extends { country: string }>(
   }
   return result;
 }
+
+/**
+ * Move a stream one step up (-1) or down (+1) INSIDE its own country group.
+ * `streams` is the flat list in global sort_order. The stream swaps places
+ * with its nearest same-country neighbour in that direction; every other
+ * stream keeps its position. Returns the new full id list (what
+ * reorderStreams expects) or `null` at a group boundary / unknown id.
+ */
+export function moveWithinCountry<T extends { id: number; country: string }>(
+  streams: T[],
+  id: number,
+  direction: -1 | 1,
+): number[] | null {
+  const from = streams.findIndex((s) => s.id === id);
+  if (from === -1) return null;
+  const country = streams[from].country;
+  let to = from + direction;
+  while (to >= 0 && to < streams.length && streams[to].country !== country) {
+    to += direction;
+  }
+  if (to < 0 || to >= streams.length) return null;
+  const ids = streams.map((s) => s.id);
+  [ids[from], ids[to]] = [ids[to], ids[from]];
+  return ids;
+}

@@ -42,7 +42,7 @@ import {
   type StreamTestResult,
 } from "../api";
 import { COUNTRIES_BY_NAME, countryName } from "./countries";
-import { orderCountries } from "./country-order";
+import { moveWithinCountry, orderCountries } from "./country-order";
 import { deriveFolder } from "./derive-folder";
 import { AsyncState, Panel } from "../ui";
 import classes from "./StreamTable.module.css";
@@ -236,16 +236,12 @@ export default function StreamTable() {
   }
 
   /**
-   * Move a stream one position earlier (▲) or later (▼) in the GLOBAL flat
-   * order (across country groups). Swaps the row with its neighbour in the
-   * current id sequence and persists via reorderStreams, then refreshes.
+   * Move a stream one position earlier (▲) or later (▼) within its OWN country
+   * group; never crosses into another country. Persists via reorderStreams.
    */
   async function handleReorder(id: number, direction: -1 | 1) {
-    const ids = streams.map((s) => s.id);
-    const from = ids.indexOf(id);
-    const to = from + direction;
-    if (from === -1 || to < 0 || to >= ids.length) return;
-    [ids[from], ids[to]] = [ids[to], ids[from]];
+    const ids = moveWithinCountry(streams, id, direction);
+    if (ids === null) return;
     setListError(null);
     try {
       await reorderStreams(ids);
@@ -806,8 +802,9 @@ export default function StreamTable() {
                         </Group>
                         </Table.Th>
                       </Table.Tr>
-                      {group.rows.map((s) => {
-                    const flatIndex = streams.findIndex((x) => x.id === s.id);
+                      {group.rows.map((s, rowIndex) => {
+                    const isFirstInGroup = rowIndex === 0;
+                    const isLastInGroup = rowIndex === group.rows.length - 1;
                     const isDefault = s.folder === defaultFolder;
                     const isEditingThis =
                       editing !== null && editing.id === s.id;
@@ -863,7 +860,7 @@ export default function StreamTable() {
                                 variant="default"
                                 size="sm"
                                 aria-label={`Move ${s.name} up`}
-                                disabled={flatIndex === 0 || editing !== null}
+                                disabled={isFirstInGroup || editing !== null}
                                 onClick={() => handleReorder(s.id, -1)}
                               >
                                 <IconChevronUp size={14} />
@@ -873,7 +870,7 @@ export default function StreamTable() {
                                 size="sm"
                                 aria-label={`Move ${s.name} down`}
                                 disabled={
-                                  flatIndex === streams.length - 1 ||
+                                  isLastInGroup ||
                                   editing !== null
                                 }
                                 onClick={() => handleReorder(s.id, 1)}
