@@ -6,7 +6,7 @@ what was built and why, see [HISTORY.md](HISTORY.md); for how the system fits
 together see [ARCHITECTURE.md](ARCHITECTURE.md); for working style and preferences
 see [HANDOVER.md](HANDOVER.md).
 
-Last updated: 2026-10-23 (branch `live-preview-silence-fix`: fixed the third live-preview regression — the LIVE current-hour preview finalised to PURE SILENCE because `writeLivePreview` routed its only (still-open) fragment through `buildTimeline`'s open-exclusion; the preview path now MEASURES the open fragment IN PLACE and INCLUDES it (on an in-memory clone, without closing it or touching the sidecar/capture) via a new `includeOpenFragments`, with a bounded ffprobe `timeout`/`maxBuffer` so the growing-file read can never hang; `buildTimeline` and the canonical finalise are unchanged. Earlier, branch `finalise-silence-fix`: fixed the SEVERE regression from `9375e53` where every normal hour finalised to PURE SILENCE — the canonical finalise now CLOSES+MEASURES the healthy stream's still-open final fragment before building the timeline so it is INCLUDED, while a genuinely crash-orphaned open fragment stays excluded; `buildTimeline` and the live-preview open-exclusion are unchanged. Earlier, branch `finalise-duration-fix`: recorder now MEASURES each fragment's real encoded length from the file when it closes instead of trusting the ~3x-too-long wall-clock estimate, `buildTimeline` excludes still-open fragments at the shared choke point, and the live-preview failure path + boot sweep no longer leak `.live-tmp.*`/`.finalize.*` temps — see the checked-off items under "Bugs / correctness". Earlier, merged to `main`: FEAT-001 fixes the AAC finalised-hour duration regression — worker measures AAC length by frame count, the player forces a full-hour scrubber for past `.aac`, plus a one-off backfill for existing wrong rows; FEAT-002 fixes the unplayable current/in-progress hour — the recorder writes a non-canonical, elapsed-length live preview to `audio/<folder>/.live/<stamp>.<ext>` every ~2.5 min, the api browse surfaces that hour, the cleaner ages stale previews out, and the player's live branch loads the preview via `liveAudioUrl()`; the canonical one-3600s-primary finalise is untouched. REMAINING MANUAL STEP: run the one-off AAC duration backfill once from inside a worker container with the real ./data + ./audio mounts — `node handlers/aac-duration-backfill.js` — to correct existing `.aac` rows with wrong historical durations).
+Last updated: 2026-10-23 (branch `simple-recorder`: the recorder was simplified to an hourly start plus a 60 s supervision loop that writes `.partN` files, the worker merges past-hour parts before generating waveforms, and the API/frontend no longer surface a `.live` preview, `liveAudioUrl` or the Recordings & Health `Gaps` column. See the DONE entry below.)
 
 ## Current state
 
@@ -108,6 +108,21 @@ peak-file model revert, the Refresh-button removal) lives in [HISTORY.md](HISTOR
 ## New backlog (user, 2026-10-23) — grouped by theme
 
 ### Bugs / correctness (fix first)
+- [x] **DONE — Simple recorder + part merge (user direction, 2026-10-23; branch
+      `simple-recorder`).** The fragment/timeline/live-preview model was judged
+      over-engineered and replaced. Recorder: one ffmpeg per stream started at the top
+      of the hour, a 60 s loop restarts any stream that is not running, and a restart
+      writes `<folder>-<stamp>.part2`, `.part3`, ... (the first capture writes the
+      primary file). Worker: `peakfilegenerator` first merges the previous hour's parts
+      into the single primary file (re-encoding to the DB codec only when the parts'
+      codecs differ) and only then generates the waveform, so the waveform always
+      belongs to the final file. API/frontend: the `.live` preview surfacing,
+      `liveAudioUrl` and the Gaps column are removed; the live hour plays the growing
+      primary file with `liveHourElapsedSeconds()`, past `.aac` hours keep an explicit
+      3600 s duration. The `gap_seconds`/`has_silence` DB columns are kept (no
+      migration) but are no longer written or shown. This SUPERSEDES the fragment-model
+      entries below (finalise duration/silence fixes, the live-preview regression and
+      the "Two regressions" design), which are kept only as history.
 - [x] **DONE — recorder finalise fed a ~3x-too-long (wall-clock) fragment duration
       and read the still-open fragment; temps leaked (user, 2026-10-23; branch
       `finalise-duration-fix`).** Three coupled defects in the recorder

@@ -16,8 +16,8 @@ the tests see [docs/TESTING.md](docs/TESTING.md).
 
 | Service | Role |
 | --- | --- |
-| `recorder` | Records each stream once an hour with ffmpeg; supervises each stream independently and catches up a newly-added stream mid-hour. Each hour finalises to exactly one ~3600 s file: dropped streams and mid-hour container restarts (e.g. a deploy) resume into the same hour, and any gap is padded with silence so the file is never short. |
-| `worker` | Runs one job at a time: cleaner (prune old recordings), peakfilegenerator (waveforms), reconcile (sync disk ↔ DB). |
+| `recorder` | Records every stream with ffmpeg: one capture per stream starts at the top of the hour and a 60 s supervision loop restarts any stream that stopped. A restart writes `<folder>-<stamp>.part2`, `.part3`, ... which the worker merges back into the single hour file. |
+| `worker` | Runs one job at a time: cleaner (prune old recordings), peakfilegenerator (merges the previous hour's parts, then generates waveforms), reconcile (sync disk ↔ DB). |
 | `api` | Express backend; owns the SQLite database, auth, the admin screen's endpoints, the scheduler, and OpenAPI docs. Internal only. |
 | `frontend` | React + Vite SPA served by nginx, which also serves `/audio` and proxies the api (same-origin, no CORS). |
 
@@ -101,17 +101,10 @@ The longer-form docs live in [`docs/`](docs/):
 
 - `./audio/<folder>/<folder>-YYYY-MM-DD-HH.<ext>` — recordings (timezone
   `Europe/Amsterdam`), each with a `.json` peak file. `<ext>` is the stream's codec
-  (`mp3`/`opus`/`aac`/`flac`). Each hour is a single file of exactly one hour, with
-  silence filling any gap from a mid-hour drop or a restart.
-- `./audio/<folder>/.inprogress/<stamp>/` — a hidden per-hour work dir the recorder
-  captures into (offset-named fragments + a `state.json` sidecar); it is finalised
-  into the single hour file above and then removed, and is excluded from every
-  audio-tree scan. You should never see it for a completed hour.
-- `./audio/<folder>/.live/<stamp>.<ext>` — a hidden, non-canonical preview of the
-  CURRENT hour the recorder refreshes every ~2.5 min so the in-progress hour is
-  playable before its canonical hour file exists. Its name is deliberately distinct
-  from the canonical `<folder>-<stamp>.<ext>`, it never affects the one-hour-file
-  finalise, and the cleaner ages it out once the hour has rolled over.
+  (`mp3`/`opus`/`aac`/`flac`). The recorder writes straight into this file; if a
+  stream drops mid-hour the next capture goes into `<folder>-<stamp>.partN`, and the
+  worker merges the parts into the single file (hourly, before the waveform is made).
+  An hour with an unrecoverable gap is simply shorter.
 - `./data/app.db` — the one SQLite database. Bind-mounted, so it survives rebuilds.
   Only `data/.gitkeep` is tracked in git.
 

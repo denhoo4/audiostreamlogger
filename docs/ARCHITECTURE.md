@@ -14,15 +14,14 @@ frontend builds on it and serves through `nginx:1.27-bookworm`).
 
 ### recorder (`src/recorder/`)
 
-Records every configured stream once an hour with ffmpeg, supervising each
-stream's ffmpeg process independently so a single drop does not disturb the
-others (a mid-hour restart writes a `.partN` segment with capped backoff).
-On startup and on a periodic poll it **catches up** the remaining part of the
-current hour for any stream with no recording yet, so a newly-added stream starts
-recording immediately. It reads its run minute from the database and writes a
-`recordings` row per captured hour-slot (status `recording` → `complete`/`partial`
-plus size). It shuts down cleanly on SIGTERM/SIGINT.
-
+Records every configured stream with ffmpeg. One capture per stream starts at the
+top of the hour (writing the primary `<folder>-<stamp>.<ext>`); a 60 s supervision
+loop checks every stream and restarts any that is not running. If the primary file
+already exists the restart writes `.part2`, `.part3`, ... Empty attempts (broken
+URL) are deleted and consume no part number. It writes a `recordings` row per
+captured hour-slot and shuts down cleanly on SIGTERM/SIGINT. There is no fragment
+sidecar, silence padding or live-preview file any more: the live hour is simply the
+growing primary file.
 **Codec & copy-vs-transcode.** Each stream records in its configured codec
 (`mp3`/`opus`/`aac`/`flac`; the on-disk extension equals the codec, and `aac` is
 raw ADTS written with an explicit `-f adts` muxer). Before each hour the recorder
@@ -42,9 +41,12 @@ across all types:
 
 - **cleaner** — deletes recordings past the retention window and removes the
   matching `recordings` row.
-- **peakfilegenerator** — generates `audiowaveform` peak files for the player. It
-  peaks **only completed hours** and skips the current in-progress hour: the browser
-  decodes the live hour's waveform client-side (see the peak-file model below).
+- **peakfilegenerator** — first merges the previous hour's `.partN` files into the
+  single primary file (concat; re-encode to the stream's DB codec only when the
+  parts' codecs differ), then generates `audiowaveform` peak files for the player. It
+  peaks **only completed hours without parts** and skips the current in-progress
+  hour: the browser decodes the live hour's waveform client-side (see the peak-file
+  model below).
 - **reconcile** — a two-way disk↔DB sync: inserts missing `recordings` rows, removes
   orphans, and fixes drifted status/segment counts. Schedulable like the others, with
   a Run-now control in the admin Jobs tab.

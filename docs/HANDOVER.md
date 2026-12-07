@@ -103,9 +103,9 @@ Why this matters:
 - A **frontend/api/worker-only deploy never touches the recorder** — the capture
   process keeps running across the deploy, so no hour is interrupted.
 - When the recorder *does* have to be recreated, `stop_grace_period: 15s` (above)
-  plus the boot resume pass means a recreate loses only the **brief down-window**
-  (which the resume pass fills with silence), not the whole hour — you still get one
-  60-minute file with a short silent gap rather than a truncated or split recording.
+  plus the 60 s supervision loop means a recreate loses only the **brief down-window**
+  (the next capture goes into a `.partN`), not the whole hour — you still get one
+  60-minute file with a short gap rather than a split recording (any `.partN` is merged by the worker).
 - Keep this snippet in the crontab, not in the repo. The repo documents the intent;
   the host owns the schedule.
 
@@ -131,6 +131,12 @@ the docs moved into `docs/`; `README.md` stays at the root.)
 - **Never force-push. Never modify git config.**
 
 ## Known failure modes
+- **The fragment model is gone (2026-10-23, branch `simple-recorder`).** The notes
+  below about `.inprogress` fragments, `buildTimeline`, `finalize-*`, `.live` previews
+  and silence padding describe a design that was replaced by an hourly start, a 60 s
+  supervision loop writing `.partN`, and a worker-side merge before the waveform. Keep
+  them only as background. Legacy `.partN` files are still read; `gap_seconds` /
+  `has_silence` stay in the DB but are no longer written.
 
 - **Recorder finalise crash-loop (fixed 2026-10-23, branch
   `recorder-finalise-hotfix`).** After the hour-resilience redesign shipped, the
