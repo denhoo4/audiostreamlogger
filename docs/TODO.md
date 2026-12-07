@@ -6,7 +6,7 @@ what was built and why, see [HISTORY.md](HISTORY.md); for how the system fits
 together see [ARCHITECTURE.md](ARCHITECTURE.md); for working style and preferences
 see [HANDOVER.md](HANDOVER.md).
 
-Last updated: 2026-10-23 (branch `simple-recorder`: the recorder was simplified to an hourly start plus a 60 s supervision loop that writes `.partN` files, the worker merges past-hour parts before generating waveforms, and the API/frontend no longer surface a `.live` preview, `liveAudioUrl` or the Recordings & Health `Gaps` column. See the DONE entry below.)
+Last updated: 2026-10-23 (HE-AAC duration fix + FEAT-004 verification done; branch `simple-recorder`: the recorder was simplified to an hourly start plus a 60 s supervision loop that writes `.partN` files, the worker merges past-hour parts before generating waveforms, and the API/frontend no longer surface a `.live` preview, `liveAudioUrl` or the Recordings & Health `Gaps` column. See the DONE entry below.)
 
 ## Current state
 
@@ -521,6 +521,7 @@ peak-file model revert, the Refresh-button removal) lives in [HISTORY.md](HISTOR
       then the frontend login + star UI). Do NOT start without a design pass.
 
 ## Remaining tech debt (lower priority)
+- HE-AAC (SBR) ADTS duration is measured with 2048 samples/frame (profile from ffprobe); verified on the 9703 stack. Open: hour-13 `.part2` merge and a `file_path` convention mismatch (`folder/file` from the worker vs bare name from the recorder) are cosmetic and unresolved.
 
 - [ ] Duplicated settings read + minute validation across services, with diverging
       bounds and messages. Fix: one shared `loadSettings()` + `validateMinute()`
