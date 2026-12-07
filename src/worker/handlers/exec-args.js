@@ -50,7 +50,7 @@ function ffprobeAacFrameCountArgs(inPath) {
         'a:0',
         '-count_frames',
         '-show_entries',
-        'stream=nb_read_frames,sample_rate',
+        'stream=nb_read_frames,sample_rate,profile',
         // KEYED output (no nk=1): ffprobe emits the two fields in its OWN
         // internal order (sample_rate before nb_read_frames), not the order
         // requested here, so the caller must parse by key name rather than by

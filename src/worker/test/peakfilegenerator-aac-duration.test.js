@@ -86,3 +86,12 @@ test('probeDurationSeconds defaults the ext from the path when not passed (.aac)
     assert.ok(seenArgs.includes('-count_frames'));
     assert.ok(Math.abs(seconds - 3600) < 1);
 });
+test('probeDurationSeconds doubles the frame length for an HE-AAC profile (SBR, 2048 samples/frame)', () => {
+    mock.method(childProcess, 'execFileSync', () =>
+        Buffer.from('sample_rate=48000\nnb_read_frames=72118\nprofile=HE-AAC\n')
+    );
+    const peak = loadHandlerFresh();
+    const seconds = peak.probeDurationSeconds('/audio/joe_be/joe_be-2026-12-07-12.aac', '.aac');
+    // 72118 * 2048 / 48000 = 3077.0 s (an AAC-LC reading would wrongly give 1538.5 s).
+    assert.ok(Math.abs(seconds - 3077) < 1);
+});

@@ -70,8 +70,13 @@ function probeDurationSeconds(audioFilePath, ext = path.extname(audioFilePath)) 
         };
         const frames = pick('nb_read_frames');
         const sampleRate = pick('sample_rate');
-        // AAC-LC = 1024 PCM samples per frame.
-        const seconds = (frames * 1024) / sampleRate;
+        // AAC-LC = 1024 PCM samples per frame. HE-AAC (SBR) packs 2048 output
+        // samples into the same frame and ffprobe reports the doubled output
+        // rate, so those frames are twice as long (otherwise the duration of
+        // an HE-AAC hour is halved).
+        const profileMatch = out.match(/^profile=(.+)$/m);
+        const samplesPerFrame = profileMatch !== null && /^HE-AAC/.test(profileMatch[1].trim()) ? 2048 : 1024;
+        const seconds = (frames * samplesPerFrame) / sampleRate;
         if (!Number.isFinite(seconds)) {
             throw new Error(
                 `ffprobe returned a non-finite AAC duration (nb_read_frames=${frames}, sample_rate=${sampleRate})`

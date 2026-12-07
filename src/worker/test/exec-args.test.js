@@ -52,7 +52,7 @@ test('ffprobeAacFrameCountArgs returns the exact frame-count argv ending in the 
         'a:0',
         '-count_frames',
         '-show_entries',
-        'stream=nb_read_frames,sample_rate',
+        'stream=nb_read_frames,sample_rate,profile',
         '-of',
         'default=noprint_wrappers=1',
         '/a/in file.aac',
