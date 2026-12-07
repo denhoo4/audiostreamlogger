@@ -6,9 +6,150 @@ what was built and why, see [HISTORY.md](HISTORY.md); for how the system fits
 together see [ARCHITECTURE.md](ARCHITECTURE.md); for working style and preferences
 see [HANDOVER.md](HANDOVER.md).
 
-Last updated: 2026-10-23 (HE-AAC duration fix + FEAT-004 verification done; branch `simple-recorder`: the recorder was simplified to an hourly start plus a 60 s supervision loop that writes `.partN` files, the worker merges past-hour parts before generating waveforms, and the API/frontend no longer surface a `.live` preview, `liveAudioUrl` or the Recordings & Health `Gaps` column. See the DONE entry below.)
+Last updated: 2026-10-23 (simple recorder merged to main: hourly start + 60 s supervision loop writing `.partN` on a drop, codec-aware merge of past-hour parts before waveforms, fragment model removed, HE-AAC duration fix. Backlog decisions: per-stream retention field agreed, schedulable period dropped, Telegram notifications configured in Settings, auth deferred, DB optimisations measure-only. Push policy: the simple recorder goes to origin; every later update stays local until the user tests it.)
 
 ## Current state
+
+### REGRESSION (found on the local stack after a 2h run, FIFTH) — premature finalise truncates hours; recorder CPU-starved
+Observed over ~2h on localhost:9703 (host load avg ~40 on 4 cores, recorder
+container `unhealthy`, 255% CPU, 26 capture ffmpeg + 37 finalise/preview ffmpeg
+running at once). Every finalised hour contains silence (`has_silence=1` on all
+rows; avg `gap_seconds` per hour 194-1570s). In hours 08 and 10 the AAC streams
+(100_nl, nrj_france, qmusic_nl, joe_be, nrk_mp3, kink, mix_megapol, ...) are
+~3500-3600s of silence, i.e. an almost empty hour; mp3 streams lose a steady
+~190-300s at the start of each hour.
+VERIFIED root cause of the near-empty AAC hours: the ffmpeg `end` handler in
+recorder.js (`command.on('end')`) treats ANY clean ffmpeg exit as "the hour is
+complete" and calls `finalizeIfNeeded` unconditionally. A radio source that closes
+the connection cleanly mid-hour (ffmpeg exit 0 after ~5 min) therefore finalises
+the hour right away (log: `finalised nrj_france-2026-12-07-10.aac` at 09:20Z for an
+hour that ends 10:00Z), writes a truncated primary, and the idempotency guard
+(`primary already exists`) then blocks every later correct finalise. The `end`
+path also schedules NO restart (only the `error` path does), so capture resumes
+only via the 30s catch-up poll. The silence-fix's "stop+await live capture before
+finalise" makes it worse: a premature finalise kills the freshly restarted
+capture. FIX DIRECTION: in the `end` handler, if `secondsUntilNextHour()` is above
+RESTART_FLOOR_SECONDS treat the exit as a drop (schedule a restart like the error
+path) and do NOT finalise; only finalise when the hour has actually ended
+(otherwise leave it to the cron/boot backstop). Also never let a finalise run for
+an hour that is still the current hour.
+VERIFIED contributing factor: node-cron logged `missed execution at 10:00:00 /
+11:00:00 ... blocking IO or high CPU`, so the hourly tick (and its heartbeat write)
+did not fire; the compose healthcheck keys off that heartbeat, hence `unhealthy`.
+Streams then only start via the catch-up poll, minutes late.
+SUSPECTED, NOT PROVEN: the CPU load is driven by the live preview re-encoding the
+whole elapsed hour for every stream every ~2.5 min (cost grows through the hour)
+plus the simultaneous full-hour concat re-encode at the boundary, and by sync
+`execFileSync` ffprobe calls in `measure-duration.js` blocking the event loop.
+Measure before changing. z100's source returns HTTP 502 (external), but the retry
+loop produced ~2570 failed starts in 130 min (backoff cap 60s) which adds load;
+consider a much higher backoff cap for persistently failing streams.
+A hypothesis that was CHECKED AND REFUTED: AAC hours are not silenced by the
+"unmeasurable open fragment" orphan path (zero such log lines in the window).
+NOT fixed; local-only (origin/main untouched).
+
+### REGRESSION (found 2026-11-07, FOURTH) — systemic: multiple concurrent OVERLAPPING open fragments per hour
+The live-preview "measure-in-place-and-include" fix (aeacaf9) still yields silent
+previews on the live stack. Deeper root cause now visible: when the recorder
+restarts mid-hour (deploy/recreate) it starts a NEW fragment but the previous
+fragment(s) are NEVER closed, so the sidecar accumulates MULTIPLE `status:"open"`
+fragments at offsets 4 / 114 / ~1806 that each captured from their own offset to
+"now" — i.e. they OVERLAP the same wall-clock span with the same audio. Observed
+identically on npo_radio_1, kink, radio538. includeOpenFragments measures them
+(114-0 ~1703s, 1806-0 ~283s) and marks them closed, but buildTimeline then tiles
+overlapping fragments onto one timeline → broken/garbage concat that renders as
+silence. This is a FRAGMENT-LIFECYCLE defect, not a preview defect: a restart
+must close/supersede the prior fragment (and not leave multiple live ffmpegs
+writing overlapping offsets), OR the whole fragment/finalise/preview model should
+be simplified. This is the 4th consecutive bug on the same "open fragment"
+concept — STRONG signal the design is over-engineered (see the simplification
+investigation queued below). NOT fixed; local-only.
+
+### DIRECTION (user, after the 2h local run) — leaning towards the SIMPLE recorder model
+The user considers the fragment/finalise/preview model too complex and is fine
+with a simple logger: start once per hour at xx:00 with `-t <remaining>`, write
+directly to `<folder>-<stamp>.<ext>`, and on boot/catch-up only start a stream
+when no file with that name exists yet (a crash then loses the rest of that
+hour). Further symptoms that motivated this: RTV Connect records only
+intermittently, many gaps between hours, and even "good" hours have silence at
+the start (~00:00-02:30, late start via catch-up poll on a CPU-starved recorder)
+and at the end (~58:30-60:00). Proposed shape: restore the pre-redesign recorder
+(before `recorder-hour-resilience`) while KEEPING the independent good parts
+(AAC support + copy-when-codecs-match, worker AAC frame-count duration, player
+explicit duration for past `.aac`, mobile live-hour client duration,
+`stop_grace_period`, selective-restart cronjob doc) and REMOVING `.inprogress`,
+the sidecar ledger, finalise, the `.live` preview and the gap flag usage.
+DECIDED (user): mid-hour drop = (b) retry into `.partN` files for that hour, and
+the user accepts that a successful hour is ~60 min minus a few startup seconds
+(no silence padding, no exact-3600s guarantee). Additions requested:
+- **Hourly merge of the previous hour's parts.** A worker step that, once the
+  previous hour is fully past (no live recorder ffmpeg writing it, e.g. run at
+  ~xx:10), concatenates `<stamp>.<ext>` + `.part2..N` in order into the single
+  primary `<folder>-<stamp>.<ext>` (temp file + atomic rename, then delete the
+  parts, update the recordings row, then peaks). Re-encode only if the parts'
+  codec params differ. Note: `jobs.type`/`schedules.type` have a SQL `CHECK`
+  limited to cleaner/peakfilegenerator/reconcile, so a NEW job type needs a
+  table-rebuild migration; running the merge as the first step of the existing
+  hourly peakfilegenerator job avoids that (peaks must be built after the merge
+  anyway). Decide at design time.
+- **No part-file flood.** The user has seen ~40 parts in one hour, most likely a
+  broken stream URL retried every few seconds. Mitigations: do not advance the
+  part number (or delete the file) when an attempt captured no audio, raise the
+  backoff cap well above 60s, and cap attempts per hour before giving up until
+  the next hour.
+Known limitation to state: after a drop, live playback of the current hour shows
+only the primary (part 1) until the merge runs. Not started.
+REFINED DESIGN (user, final shape):
+- Recorder: a 60-second supervision loop checks every stream; a stream with no
+  running ffmpeg is started. If the hour's primary `<folder>-<stamp>.<ext>`
+  already exists it records into the next `.partN`, otherwise into the primary.
+  This one loop replaces boot catch-up, the new-stream poll and the per-stream
+  backoff restarts. Proposed (to confirm): keep the exact xx:00 hourly start so
+  hours do not lose up to 60s, with the loop as the safety net; an attempt that
+  captured no audio leaves no part behind, so a broken URL cannot produce dozens
+  of parts.
+- Worker: the hourly peakfilegenerator job first merges the previous hour's
+  parts into the primary, then builds waveforms for all files. Only hours whose
+  files are no longer being written are merged. If all parts share codec, sample
+  rate and channels they are concatenated without re-encoding; otherwise the
+  merged file is encoded with the codec/bitrate configured for the stream in the
+  DB (output extension follows that codec; a primary with a different extension
+  is replaced).
+- One-time: leftover `.inprogress/` and `.live/` dirs from the fragment model are
+  removed on first boot of the new version.
+- Waveforms are generated only AFTER all merges in the job are done (user
+  requirement): an hour that still has parts gets no waveform in that run.
+DONE — merged to main and pushed to origin (the fragment-model regressions above
+are superseded). Measured on localhost:9703 for hour 13 (on-time start): mp3
+copy/transcode 3599-3600 s, AAC copy LC + HE-AAC 3598-3600 s; recorder CPU ~13%
+(was ~255%), host load ~2 (was ~40).
+Follow-ups found while verifying (open):
+- [ ] **Merged hour can exceed 60 min.** m2o hour 13 (primary + `.part2`, AAC
+      copy) merged to 3630 s. Likely cause (not proven): the source's
+      burst-on-connect buffer re-sends ~30 s that the primary already captured, so
+      the parts overlap at the join. Fix idea: cap the merged output at 3600 s.
+- [ ] **Worker blocks for minutes in the hourly waveform job.** It re-probes the
+      duration of every recording row on every run (137-158 rows, AAC via full
+      `-count_frames` decode, synchronous `execFileSync`), so the healthcheck goes
+      `unhealthy` and readers hit `database is locked`. Fix: only probe rows whose
+      `duration_seconds` is missing or whose file changed (size/mtime), and keep DB
+      write transactions short.
+- [ ] Stray `.partN` after a recorder restart mid-hour is expected (merged at the
+      next hourly job). Restarting the worker mid-job fails that job ("worker
+      restarted mid-job"); the next hourly run catches up.
+
+### TECH-DEBT / SIMPLIFICATION (queued) — reconsider the fragment+finalise+preview model
+Four regressions in one session all trace to the same accidental complexity:
+fragments + sidecar ledger + a separate finalise step + a separate live preview,
+with a fragile "open vs closed vs crash-orphaned" fragment distinction and
+multiple concurrent capture processes per hour. Investigate (design-first,
+read-only) whether a SIMPLER model meets the firm requirements (one 3600s file
+with silence for real gaps; survive restarts; AAC exact; current hour playable):
+e.g. capture directly into ONE growing per-hour file (old model) + a post-hoc
+silence-pad only for real drops, which removes the fragment/ledger/finalise/
+preview machinery and the open-fragment distinction entirely (the current hour is
+just the growing file; no separate preview). Weigh refactor risk vs the ongoing
+bug stream. Decide WITH the user before building.
 
 Everything shipped is merged and on `origin/main`. Working tree clean. Only the
 items below are genuinely open. Completed work (the Mantine UI overhaul, manual
@@ -461,6 +602,14 @@ peak-file model revert, the Refresh-button removal) lives in [HISTORY.md](HISTOR
       COUNTRY up/down buttons already clamp correctly — mirror that behavior for the
       per-station reorder. Frontend (StreamTable reorder) + the reorder persistence.
 
+### Dependencies (Dependabot, all CI-green on GitHub)
+- [ ] **Dependabot batch.** #26 cross-spawn 7.0.6 -> 7.1.2 (api), #25 frontend
+      minor/patch group (11 updates), #22 @testing-library/jest-dom 6.9.1 -> 7.0.1
+      (major, dev), #21 jsdom 30.1.3 -> 31.0.0 (major, dev). Plan: apply all four
+      together on a local branch on top of the simple recorder, verify suites +
+      image builds + the localhost:9703 stack, merge to LOCAL main; Dependabot
+      closes the PRs itself once the bumps reach origin/main.
+
 ### Config / recording features
 - [ ] **Per-stream retention instead of one global retention.** Each stream gets
       its own log-retention window; the cleaner uses the per-stream value instead of
@@ -468,13 +617,10 @@ peak-file model revert, the Refresh-button removal) lives in [HISTORY.md](HISTOR
       `streams`, falling back to the global default when unset) + the cleaner reading
       per-stream + the admin UI (a retention field per stream, likely in the stream
       row/editor). Keep the global as the default/fallback.
-- [ ] **Schedulable recording period per stream (future start + end date).** Allow a
-      stream to be recorded only during a chosen PERIOD — a start (possibly in the
-      future) and an end date — rather than always-on. The recorder only records a
-      stream while "now" is within its window; outside the window it doesn't capture.
-      Additive schema (start/end on `streams`, nullable = always-on) + recorder
-      honoring it + admin UI. Consider how this interacts with catch-up and the
-      new-stream poll.
+      DECIDED (user): a "retention (hours)" field per stream in the stream editor;
+      empty = use the global value.
+- [x] ~~Schedulable recording period per stream~~ — DROPPED by the user, will not
+      be built.
 
 ### DB
 - [ ] **DB optimizations.** Review the SQLite schema/queries for indexes and query
@@ -482,7 +628,8 @@ peak-file model revert, the Refresh-button removal) lives in [HISTORY.md](HISTOR
       polling). Add missing indexes, tighten hot queries. Use Graphify + EXPLAIN
       QUERY PLAN to target the real hot paths; additive/index-only, no destructive
       migration. (Scope to be refined — gather the actual slow/among-frequent queries
-      first.)
+      first.) User notices no slowness: measure, apply clear wins only, otherwise
+      close as "no action needed".
 
 ### Admin UI structure
 - [ ] **Recordings & Health in the same order/structure as the Streams tab.** The
@@ -492,11 +639,14 @@ peak-file model revert, the Refresh-button removal) lives in [HISTORY.md](HISTOR
       RecordingsHealth rows, reusing the country-order + sort_order helpers).
 
 ### Notifications
-- [ ] **Build in notifications.** (NEEDS CLARIFICATION — see the question relayed to
-      the user.) Unclear yet: notify about WHAT (e.g. a stream going down / a failed
-      recording / a job failure / disk filling up?), to WHOM, and via WHICH channel
-      (in-app banner, email, the existing Telegram bot, web push?). Decide the trigger
-      events + channel before building. Placeholder until the user specifies.
+- [ ] **Build in notifications.** DECIDED (user): Telegram, to the user only.
+      Events: a stream not recording for >10 min (plus a recovery message), an hour
+      missing entirely, disk >85% full, a failed worker job, and an unhealthy
+      recorder. Configuration lives in the admin Settings window (not `.env`): a
+      polished Telegram section with bot token (masked) + chat id, a "send test
+      message" button, and an on/off toggle per event. The token is a secret: stored
+      in the DB, never returned in plain text by the API, never part of the backup
+      export (the backup allowlist already excludes unknown keys).
 
 ### Big feature — frontend auth + user management + long-term saved hours
 - [ ] **Frontend login + user management + per-user saved/starred hours.** A large,
@@ -519,6 +669,7 @@ peak-file model revert, the Refresh-button removal) lives in [HISTORY.md](HISTOR
       interaction. This is big enough for its own design-first workflow (likely split
       into: auth/OAuth + user model, then per-user starred-hours + cleaner exemption,
       then the frontend login + star UI). Do NOT start without a design pass.
+      DEFERRED (user): stays on the list, not part of the current run.
 
 ## Remaining tech debt (lower priority)
 - HE-AAC (SBR) ADTS duration is measured with 2048 samples/frame (profile from ffprobe); verified on the 9703 stack. Open: hour-13 `.part2` merge and a `file_path` convention mismatch (`folder/file` from the worker vs bare name from the recorder) are cosmetic and unresolved.
