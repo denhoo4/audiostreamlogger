@@ -227,6 +227,77 @@ function migrateStreamsRetention(db) {
         db.exec('ALTER TABLE streams ADD COLUMN retention_hours INTEGER');
     }
 }
+
+/**
+ * Guarded table-rebuild migration: DBs created before the 'reconcile' job type
+ * existed carry a `type CHECK` without it on `jobs` and `schedules`, and
+ * `CREATE TABLE IF NOT EXISTS` never updates it (so seedJobConfig's
+ * INSERT OR IGNORE silently dropped the reconcile schedule). When the stored
+ * DDL lacks 'reconcile', rebuild the table to the current DDL in one
+ * transaction (SQLite's create-new/copy/drop/rename procedure), preserving all
+ * rows, ids and the AUTOINCREMENT sequence. A second call is a no-op. Nothing
+ * references these tables, so foreign_keys needs no toggling. Does NOT touch
+ * PRAGMA journal_mode.
+ */
+const REBUILD_TABLES = [
+    {
+        name: 'jobs',
+        ddl: JOBS_TABLE,
+        columns:
+            'id, type, trigger_source, status, output, created_at, started_at, finished_at',
+        indexes: [JOBS_STATUS_CREATED_INDEX, JOBS_CREATED_INDEX],
+    },
+    {
+        name: 'schedules',
+        ddl: SCHEDULES_TABLE,
+        columns:
+            'type, enabled, frequency, minute, hour, day_of_week, last_run_at',
+        indexes: [],
+    },
+];
+
+function migrateJobTypeCheck(db) {
+    for (const t of REBUILD_TABLES) {
+        const row = db
+            .prepare(
+                "SELECT sql FROM sqlite_master WHERE type='table' AND name=?"
+            )
+            .get(t.name);
+        if (!row || row.sql.includes('reconcile')) {
+            continue;
+        }
+        const tmp = `${t.name}_new`;
+        const newDdl = t.ddl
+            .replace('CREATE TABLE IF NOT EXISTS ' + t.name, `CREATE TABLE ${tmp}`);
+        db.exec('BEGIN IMMEDIATE');
+        try {
+            const seq = db
+                .prepare('SELECT seq FROM sqlite_sequence WHERE name = ?')
+                .get(t.name);
+            db.exec(`DROP TABLE IF EXISTS ${tmp}`);
+            db.exec(newDdl);
+            db.exec(
+                `INSERT INTO ${tmp} (${t.columns}) SELECT ${t.columns} FROM ${t.name}`
+            );
+            db.exec(`DROP TABLE ${t.name}`);
+            db.exec(`ALTER TABLE ${tmp} RENAME TO ${t.name}`);
+            if (seq) {
+                // Keep ids monotonic even if the highest old rows were deleted.
+                db.prepare(
+                    'UPDATE sqlite_sequence SET seq = MAX(seq, ?) WHERE name = ?'
+                ).run(seq.seq, t.name);
+            }
+            for (const idx of t.indexes) {
+                db.exec(idx);
+            }
+            db.exec('COMMIT');
+        } catch (err) {
+            db.exec('ROLLBACK');
+            throw err;
+        }
+    }
+}
+
 function applySchema(db) {
     db.exec(STREAMS_TABLE);
     migrateStreamsSortOrder(db);
@@ -234,6 +305,8 @@ function applySchema(db) {
     migrateStreamsRetention(db);
     db.exec(USERS_TABLE);
     db.exec(JOBS_TABLE);
+    db.exec(SCHEDULES_TABLE);
+    migrateJobTypeCheck(db);
     db.exec(JOBS_STATUS_CREATED_INDEX);
     db.exec(JOBS_CREATED_INDEX);
     db.exec(SCHEDULES_TABLE);
@@ -251,4 +324,5 @@ module.exports = {
     migrateStreamsQuality,
     migrateStreamsRetention,
     migrateRecordingsGapFlag,
+    migrateJobTypeCheck,
 };

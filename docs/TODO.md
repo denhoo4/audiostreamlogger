@@ -275,6 +275,9 @@ peak-file model revert, the Refresh-button removal) lives in [HISTORY.md](HISTOR
       migration) but are no longer written or shown. This SUPERSEDES the fragment-model
       entries below (finalise duration/silence fixes, the live-preview regression and
       the "Two regressions" design), which are kept only as history.
+      - Follow-up (fixed): old DBs lacked the reconcile job type (CHECK never
+        migrated, INSERT OR IGNORE hid it); fixed by a guarded table rebuild
+        migration (`migrateJobTypeCheck` in `db/schema.js`).
 - [x] **DONE — recorder finalise fed a ~3x-too-long (wall-clock) fragment duration
       and read the still-open fragment; temps leaked (user, 2026-10-23; branch
       `finalise-duration-fix`).** Three coupled defects in the recorder
