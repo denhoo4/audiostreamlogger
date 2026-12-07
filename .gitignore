@@ -15,6 +15,7 @@ audio/*
 settings.json
 # SQLite database + transient sidecars (keep data/.gitkeep tracked)
 data/*.db
+data/*.db.bak*
 data/*.db-journal
 data/*.db-wal
 data/*.db-shm
