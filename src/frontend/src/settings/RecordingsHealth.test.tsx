@@ -4,6 +4,7 @@ import { renderWithMantine } from "../test/render-with-mantine";
 import RecordingsHealth from "./RecordingsHealth";
 import type {
   AnalysisSummary,
+  StreamRecord,
   StorageEstimateResponse,
   StreamHealthResponse,
 } from "../api";
@@ -14,12 +15,16 @@ const getAnalysisSummary = vi.fn<() => Promise<AnalysisSummary>>();
 const getStreamHealth = vi.fn<() => Promise<StreamHealthResponse>>();
 const getStorageEstimate = vi.fn<() => Promise<StorageEstimateResponse>>();
 
+const getStreams = vi.fn<() => Promise<StreamRecord[]>>();
+const getPublicConfig = vi.fn<typeof import("../api").getPublicConfig>();
 vi.mock("../api", () => ({
   // ApiError is referenced by the component's catch-branch.
   ApiError: class ApiError extends Error {},
   getAnalysisSummary: () => getAnalysisSummary(),
   getStreamHealth: () => getStreamHealth(),
   getStorageEstimate: () => getStorageEstimate(),
+  getStreams: () => getStreams(),
+  getPublicConfig: () => getPublicConfig(),
 }));
 
 const MiB = 1024 * 1024;
@@ -111,7 +116,36 @@ const STORAGE: StorageEstimateResponse = {
   },
 };
 
+function stream(
+  id: number,
+  folder: string,
+  country: string,
+  sort_order: number,
+): StreamRecord {
+  return {
+    id,
+    country,
+    name: folder,
+    folder,
+    url: "https://example.com/" + folder,
+    codec: "mp3",
+    bitrate_kbps: 160,
+    bit_depth: null,
+    sort_order,
+    created_at: "",
+    updated_at: "",
+  };
+}
 function mockAll() {
+  getStreams.mockResolvedValue([
+    stream(1, "radio_one", "NL", 0),
+    stream(2, "radio_two", "BE", 1),
+  ]);
+  getPublicConfig.mockResolvedValue({
+    title: "",
+    default_stream_folder: "",
+    country_order: [],
+  });
   getAnalysisSummary.mockResolvedValue(SUMMARY);
   getStreamHealth.mockResolvedValue(HEALTH);
   getStorageEstimate.mockResolvedValue(STORAGE);
@@ -141,7 +175,8 @@ describe("RecordingsHealth", () => {
     const firstCells = bodyRows.map(
       (r) => within(r).getAllByRole("cell")[0].textContent,
     );
-    expect(firstCells).toEqual(["Radio One", "Radio Two"]);
+    // Streams-tab order: Belgium (alphabetical fallback) before Netherlands.
+    expect(firstCells).toEqual(["Radio Two", "Radio One"]);
   });
 
   it("renders the Health column marker per stream with the same aria-labels", async () => {
@@ -234,5 +269,51 @@ describe("RecordingsHealth", () => {
       expect(screen.getByRole("alert")).toBeInTheDocument();
     });
     expect(screen.queryByRole("table")).toBeNull();
+  });
+  /** Row names and country headers in document order. */
+  function layout(): string[] {
+    return within(screen.getByRole("table"))
+      .getAllByRole("row")
+      .filter((r) => within(r).queryByText("Stream") === null)
+      .map((r) => r.querySelector("th, td")?.textContent ?? "");
+  }
+  it("groups rows under country headers following country_order and sort_order", async () => {
+    mockAll();
+    getPublicConfig.mockResolvedValue({
+      title: "",
+      default_stream_folder: "",
+      country_order: ["NL", "BE"],
+    });
+    getStreams.mockResolvedValue([
+      stream(2, "radio_two", "BE", 0),
+      stream(1, "radio_one", "NL", 1),
+    ]);
+    renderWithMantine(<RecordingsHealth />);
+    await screen.findByText("Radio One");
+    expect(layout()).toEqual(["Netherlands", "Radio One", "Belgium", "Radio Two"]);
+  });
+  it("orders streams within a country by sort_order", async () => {
+    mockAll();
+    getStreams.mockResolvedValue([
+      stream(2, "radio_two", "NL", 0),
+      stream(1, "radio_one", "NL", 1),
+    ]);
+    renderWithMantine(<RecordingsHealth />);
+    await screen.findByText("Radio One");
+    expect(layout()).toEqual(["Netherlands", "Radio Two", "Radio One"]);
+  });
+  it("puts folders without a stream last under Other", async () => {
+    mockAll();
+    getStreams.mockResolvedValue([stream(1, "radio_one", "NL", 0)]);
+    renderWithMantine(<RecordingsHealth />);
+    await screen.findByText("Radio One");
+    expect(layout()).toEqual(["Netherlands", "Radio One", "Other", "Radio Two"]);
+  });
+  it("falls back to the plain list without headers when getStreams fails", async () => {
+    mockAll();
+    getStreams.mockRejectedValue(new Error("nope"));
+    renderWithMantine(<RecordingsHealth />);
+    await screen.findByText("Radio One");
+    expect(layout()).toEqual(["Radio One", "Radio Two"]);
   });
 });

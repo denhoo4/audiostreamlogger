@@ -4,13 +4,19 @@ import { IconCheck, IconX } from "@tabler/icons-react";
 import {
   ApiError,
   getAnalysisSummary,
+  getPublicConfig,
   getStorageEstimate,
   getStreamHealth,
+  getStreams,
+  type StreamRecord,
   type AnalysisStreamSummary,
   type StorageEstimatePerStream,
   type StreamHealthEntry,
 } from "../api";
 import { AsyncState, Panel, StatusBadge } from "../ui";
+import { countryName } from "./countries";
+import { sortStreamsByCountryOrder } from "./country-order";
+import classes from "./StreamTable.module.css";
 
 /** Human-readable byte size (1024-based). Copied from StorageEstimate. */
 function formatBytes(bytes: number): string {
@@ -92,6 +98,46 @@ function mergeRows(
   return Array.from(rows.values());
 }
 
+/** A country section: `country` null = no header (streams list unavailable). */
+interface RowGroup {
+  country: string | null;
+  rows: MergedRow[];
+}
+
+/**
+ * Order rows exactly like the Streams tab: countries by `country_order`
+ * (alphabetical-by-name fallback), streams within a country by sort_order.
+ * Folders without a stream (deleted stream, leftover recordings) go last in an
+ * "Other" section sorted by folder. Without a streams list (load failed) the
+ * rows stay in their original order under a single header-less group.
+ */
+function groupRows(
+  rows: MergedRow[],
+  streams: StreamRecord[] | null,
+  countryOrder: string[],
+): RowGroup[] {
+  if (!streams) return [{ country: null, rows }];
+  const byFolder = new Map(rows.map((r) => [r.folder, r]));
+  const known = new Set(streams.map((s) => s.folder));
+  const ordered = sortStreamsByCountryOrder(
+    [...streams].sort((a, b) => a.sort_order - b.sort_order),
+    countryOrder,
+  );
+  const groups: RowGroup[] = [];
+  for (const stream of ordered) {
+    const row = byFolder.get(stream.folder);
+    if (!row) continue;
+    const last = groups[groups.length - 1];
+    if (last && last.country === stream.country) last.rows.push(row);
+    else groups.push({ country: stream.country, rows: [row] });
+  }
+  const orphans = rows
+    .filter((r) => !known.has(r.folder))
+    .sort((a, b) => a.folder.localeCompare(b.folder));
+  if (orphans.length > 0) groups.push({ country: "", rows: orphans });
+  return groups;
+}
+
 /**
  * Merged 'Recordings & health' admin section (FEAT-001). On mount it loads
  * GET /api/analysis/summary, /stream-health and /storage-estimate in parallel
@@ -102,7 +148,7 @@ function mergeRows(
  * and ApiError (<Alert color='red' role='alert'>) states mirror those panels.
  */
 export default function RecordingsHealth() {
-  const [rows, setRows] = useState<MergedRow[] | null>(null);
+  const [rows, setRows] = useState<RowGroup[] | null>(null);
   const [totals, setTotals] = useState<Totals | null>(null);
   const [error, setError] = useState<string | null>(null);
 
@@ -110,17 +156,27 @@ export default function RecordingsHealth() {
     let cancelled = false;
     async function load() {
       try {
-        const [summary, health, storage] = await Promise.all([
+        // Ordering inputs are best-effort: if they fail the panel still
+        // renders, in the old order and without country headers.
+        const ordering = Promise.all([getStreams(), getPublicConfig()]).catch(
+          () => null,
+        );
+        const [summary, health, storage, order] = await Promise.all([
           getAnalysisSummary(),
           getStreamHealth(),
           getStorageEstimate(),
+          ordering,
         ]);
         if (cancelled) return;
         setRows(
-          mergeRows(
-            summary.per_stream,
-            health.streams,
-            storage.projection.perStream,
+          groupRows(
+            mergeRows(
+              summary.per_stream,
+              health.streams,
+              storage.projection.perStream,
+            ),
+            order ? order[0] : null,
+            order ? order[1].country_order : [],
           ),
         );
         setTotals({
@@ -171,7 +227,7 @@ export default function RecordingsHealth() {
 
               <Panel mt="md">
                 <AsyncState
-                  empty={rows.length === 0}
+                  empty={rows.every((g) => g.rows.length === 0)}
                   emptyMessage="No recordings yet."
                 >
                   <Table.ScrollContainer minWidth={720} type="native">
@@ -187,8 +243,22 @@ export default function RecordingsHealth() {
                       <Table.Th>Projected size</Table.Th>
                     </Table.Tr>
                   </Table.Thead>
-                  <Table.Tbody>
-                    {rows.map((row) => (
+                  {rows.map((group) => (
+                    <Table.Tbody key={group.country ?? "all"}>
+                      {group.country !== null ? (
+                        <Table.Tr>
+                          <Table.Th
+                            colSpan={7}
+                            scope="colgroup"
+                            className={classes.countryHeaderCell}
+                          >
+                            {group.country === ""
+                              ? "Other"
+                              : countryName(group.country)}
+                          </Table.Th>
+                        </Table.Tr>
+                      ) : null}
+                      {group.rows.map((row) => (
                       <Table.Tr key={row.folder}>
                         <Table.Td>{row.name}</Table.Td>
                         <Table.Td>{row.summary?.total_hours ?? "—"}</Table.Td>
@@ -251,8 +321,9 @@ export default function RecordingsHealth() {
                             : "—"}
                         </Table.Td>
                       </Table.Tr>
-                    ))}
-                  </Table.Tbody>
+                      ))}
+                    </Table.Tbody>
+                  ))}
                 </Table>
                   </Table.ScrollContainer>
                 </AsyncState>
