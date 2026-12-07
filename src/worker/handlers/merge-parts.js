@@ -35,6 +35,9 @@ const CODEC_EXT = { mp3: 'mp3', aac: 'aac', opus: 'opus', flac: 'flac' };
 // Duration tolerance when verifying a merged file against the sum of its parts.
 const DURATION_TOLERANCE_SECONDS = 1;
 const DURATION_TOLERANCE_RATIO = 0.002;
+// A merged hour never exceeds this (a source re-sending audio on reconnect can
+// make the parts sum to slightly more than an hour). Overridable for tests.
+const HOUR_SECONDS = 3600;
 
 /** Local-hour stamp "YYYY-MM-DD-HH" (same format as the recorder's filenames). */
 function currentHourStamp(now) {
@@ -184,12 +187,12 @@ function runFfmpeg(args) {
 }
 
 /** Stream-copy join through the concat demuxer (mp3/opus/flac). */
-function ffmpegConcatCopy(files, tmpPath) {
+function ffmpegConcatCopy(files, tmpPath, hourSeconds = HOUR_SECONDS) {
     const listPath = `${tmpPath}.list.txt`;
     const escape = (f) => f.replace(/'/g, "'\\''");
     fs.writeFileSync(listPath, files.map((f) => `file '${escape(f)}'\n`).join(''));
     try {
-        runFfmpeg(['-y', '-v', 'error', '-f', 'concat', '-safe', '0', '-i', listPath, '-map', '0:a', '-c', 'copy', tmpPath]);
+        runFfmpeg(['-y', '-v', 'error', '-f', 'concat', '-safe', '0', '-i', listPath, '-map', '0:a', '-c', 'copy', '-t', String(hourSeconds), tmpPath]);
     } finally {
         fs.rmSync(listPath, { force: true });
     }
@@ -200,7 +203,7 @@ function ffmpegConcatCopy(files, tmpPath) {
  * rates and channel counts): every input is resampled to the target rate and a
  * common channel layout, then encoded with the recorder's encoder arguments.
  */
-function ffmpegConcatEncode(files, probes, enc, tmpPath) {
+function ffmpegConcatEncode(files, probes, enc, tmpPath, hourSeconds = HOUR_SECONDS) {
     const rate = enc.codec === 'opus' ? OPUS_SAMPLE_RATE : SAMPLE_RATE;
     const layout = probes.some((p) => p.channels >= 2) ? 'stereo' : 'mono';
     const inputs = files.flatMap((f) => ['-i', f]);
@@ -209,7 +212,7 @@ function ffmpegConcatEncode(files, probes, enc, tmpPath) {
         .join(';');
     const labels = files.map((_, i) => `[a${i}]`).join('');
     const graph = `${norm};${labels}concat=n=${files.length}:v=0:a=1[out]`;
-    runFfmpeg(['-y', '-v', 'error', ...inputs, '-filter_complex', graph, '-map', '[out]', ...outputOptionsFor(enc), tmpPath]);
+    runFfmpeg(['-y', '-v', 'error', ...inputs, '-filter_complex', graph, '-map', '[out]', '-t', String(hourSeconds), ...outputOptionsFor(enc), tmpPath]);
 }
 
 function durationWithinTolerance(actual, expected) {
@@ -221,7 +224,7 @@ function durationWithinTolerance(actual, expected) {
  * sizeBytes, mode, removed } or { ok:false, error }. NEVER throws; on failure the
  * temp file is removed and every part is left in place.
  */
-function mergeHour(plan, { audioDir, probeDurationSeconds, log }) {
+function mergeHour(plan, { audioDir, probeDurationSeconds, log, hourSeconds = HOUR_SECONDS }) {
     const dir = path.join(audioDir, plan.folder);
     const tmpBase = path.join(dir, `${TMP_PREFIX}${plan.stamp}`);
     let tmpPath = null;
@@ -263,20 +266,33 @@ function mergeHour(plan, { audioDir, probeDurationSeconds, log }) {
         if (mode === 'rename') {
             fs.copyFileSync(paths[0], tmpPath);
         } else {
-            const expected = paths.reduce((sum, p, i) => sum + probeDurationSeconds(p, path.extname(usable[i])), 0);
+            const sumSeconds = paths.reduce((sum, p, i) => sum + probeDurationSeconds(p, path.extname(usable[i])), 0);
+            const capped = sumSeconds > hourSeconds;
+            const expected = Math.min(sumSeconds, hourSeconds);
+            if (capped) {
+                log.push(`Merge ${plan.folder} ${plan.stamp}: capped ${Math.round(sumSeconds)}s to ${hourSeconds}s.`);
+            }
             const verify = () => durationWithinTolerance(probeDurationSeconds(tmpPath, `.${ext}`), expected);
             let done = false;
             if (mode === 'copy') {
                 if (ext === 'aac') {
                     concatFilesSync(paths, tmpPath);
-                    const wanted = paths.reduce((sum, p) => sum + aacFrameCount(p), 0);
-                    const got = aacFrameCount(tmpPath);
-                    done = got === wanted;
-                    if (!done) {
-                        log.push(`Merge ${plan.folder} ${plan.stamp}: ADTS concat frame count ${got} != ${wanted}, re-encoding instead.`);
+                    if (capped) {
+                        // Trim the tail (last part) by stream copy, then verify by duration.
+                        const trimmed = `${tmpPath}.trim`;
+                        runFfmpeg(['-y', '-v', 'error', '-i', tmpPath, '-t', String(hourSeconds), '-c', 'copy', '-f', 'adts', trimmed]);
+                        fs.renameSync(trimmed, tmpPath);
+                        done = verify();
+                    } else {
+                        const wanted = paths.reduce((sum, p) => sum + aacFrameCount(p), 0);
+                        const got = aacFrameCount(tmpPath);
+                        done = got === wanted;
+                        if (!done) {
+                            log.push(`Merge ${plan.folder} ${plan.stamp}: ADTS concat frame count ${got} != ${wanted}, re-encoding instead.`);
+                        }
                     }
                 } else {
-                    ffmpegConcatCopy(paths, tmpPath);
+                    ffmpegConcatCopy(paths, tmpPath, hourSeconds);
                     done = verify();
                     if (!done) {
                         log.push(`Merge ${plan.folder} ${plan.stamp}: stream-copy duration mismatch, re-encoding instead.`);
@@ -293,7 +309,7 @@ function mergeHour(plan, { audioDir, probeDurationSeconds, log }) {
                 }
             }
             if (!done) {
-                ffmpegConcatEncode(paths, probes, enc, tmpPath);
+                ffmpegConcatEncode(paths, probes, enc, tmpPath, hourSeconds);
                 if (!verify()) {
                     throw new Error('re-encoded merge duration does not match the sum of the parts');
                 }
@@ -360,12 +376,12 @@ function collectEntries(audioDir, streamFolders, log) {
  * Phase 1 of the peakfilegenerator job: merge every eligible past hour.
  * Returns { merged, failed }. Failures are logged, never thrown.
  */
-function runMerges({ db, audioDir, streamFolders, streamsByFolder, now, log, probeDurationSeconds }) {
+function runMerges({ db, audioDir, streamFolders, streamsByFolder, now, log, probeDurationSeconds, hourSeconds }) {
     const counters = { merged: 0, failed: 0 };
     const plans = planMerges(collectEntries(audioDir, streamFolders, log), now, streamsByFolder);
     const mergedLabels = [];
     for (const plan of plans) {
-        const result = mergeHour(plan, { audioDir, probeDurationSeconds, log });
+        const result = mergeHour(plan, { audioDir, probeDurationSeconds, log, hourSeconds });
         if (!result.ok) {
             log.push(`Merge failed for ${plan.folder} ${plan.stamp} (parts kept): ${result.error}`);
             counters.failed += 1;
@@ -401,6 +417,7 @@ module.exports = {
     currentHourStamp,
     probeStreamInfo,
     aacFrameCount,
+    HOUR_SECONDS,
     TMP_PREFIX,
     MIN_PART_AGE_MS,
 };

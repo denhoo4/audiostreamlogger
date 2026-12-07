@@ -172,3 +172,40 @@ test('runPeakfileGenerator merges first and generates the waveform from the fina
     assert.deepStrictEqual(files(), [`radio1-${STAMP}.aac`, `radio1-${STAMP}.json`]);
     assert.match(summary, /Merged 1 hour\(s\)/);
 });
+// Cap: parts that sum to more than an hour (test uses a 10 s "hour").
+function capCase(ext, streamsByFolder = {}) {
+    sine(`radio1-${STAMP}.${ext}`, { seconds: 6 });
+    sine(`radio1-${STAMP}.part2.${ext}`, { seconds: 6, freq: 660 });
+    const log = [];
+    const res = merge.runMerges({
+        db, audioDir, streamFolders: new Set(['radio1']), streamsByFolder,
+        now: new Date(), log, probeDurationSeconds: peak.probeDurationSeconds, hourSeconds: 10,
+    });
+    assert.strictEqual(res.merged, 1, log.join('\n'));
+    assert.deepStrictEqual(files(), [`radio1-${STAMP}.${ext}`]);
+    const d = peak.probeDurationSeconds(path.join(audioDir, 'radio1', `radio1-${STAMP}.${ext}`), `.${ext}`);
+    assert.ok(d <= 10.05 && d > 9, `duration ${d}`);
+    assert.ok(log.some((l) => /capped 12s to 10s/.test(l)), log.join('\n'));
+}
+test('capped merge: raw ADTS .aac (copy) is trimmed to the hour', opts, () => capCase('aac'));
+test('capped merge: mp3 stream copy is trimmed to the hour', opts, () => capCase('mp3'));
+test('capped merge: re-encode path is trimmed to the hour', opts, () => {
+    sine(`radio1-${STAMP}.mp3`, { seconds: 6 });
+    sine(`radio1-${STAMP}.part2.flac`, { seconds: 6, freq: 660 });
+    const log = [];
+    const res = merge.runMerges({
+        db, audioDir, streamFolders: new Set(['radio1']), streamsByFolder: { radio1: { codec: 'mp3', bitrate_kbps: 128 } },
+        now: new Date(), log, probeDurationSeconds: peak.probeDurationSeconds, hourSeconds: 10,
+    });
+    assert.strictEqual(res.merged, 1, log.join('\n'));
+    const d = peak.probeDurationSeconds(path.join(audioDir, 'radio1', `radio1-${STAMP}.mp3`), '.mp3');
+    assert.ok(d <= 10.1 && d > 9, `duration ${d}`);
+});
+test('uncapped merges below the hour are unchanged and default cap is 3600', opts, () => {
+    assert.strictEqual(merge.HOUR_SECONDS, 3600);
+    sine(`radio1-${STAMP}.mp3`, { seconds: 4 });
+    sine(`radio1-${STAMP}.part2.mp3`, { seconds: 4 });
+    const log = [];
+    merge.runMerges({ db, audioDir, streamFolders: new Set(['radio1']), streamsByFolder: {}, now: new Date(), log, probeDurationSeconds: peak.probeDurationSeconds });
+    assert.ok(!log.some((l) => /capped/.test(l)));
+});
