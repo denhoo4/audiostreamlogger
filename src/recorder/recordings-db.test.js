@@ -62,6 +62,7 @@ const {
     upsertRecordingStart,
     markSegment,
     markComplete,
+    deleteRecordingRow,
 } = require('./recordings-db');
 
 test.after(() => {
@@ -173,40 +174,37 @@ test('markComplete: sets complete + size_bytes on a plain recording row', () => 
     assert.strictEqual(all[0].size_bytes, 12345);
 });
 
-test('markComplete: writes gap_seconds + has_silence for a gap-padded hour (stays complete)', () => {
+test('markComplete: ignores gap args (gap_seconds/has_silence are no longer written)', () => {
     buildDb();
     const db = openDb();
     try {
         upsertRecordingStart(db, { folder: 'radio1', stamp: '2026-10-23-14' });
-        markComplete(db, {
-            folder: 'radio1',
-            stamp: '2026-10-23-14',
-            sizeBytes: 7000,
-            gapSeconds: 120,
-            hasSilence: true,
-        });
+        markComplete(db, { folder: 'radio1', stamp: '2026-10-23-14', sizeBytes: 7000, gapSeconds: 120, hasSilence: true });
+    } finally {
+        db.close();
+    }
+    const row = rows()[0];
+    assert.strictEqual(row.status, 'complete');
+    assert.strictEqual(row.size_bytes, 7000);
+    assert.strictEqual(row.gap_seconds, null);
+    assert.strictEqual(row.has_silence, 0);
+});
+test('deleteRecordingRow: removes a still-recording row but keeps complete rows', () => {
+    buildDb();
+    const db = openDb();
+    try {
+        upsertRecordingStart(db, { folder: 'radio1', stamp: '2026-10-23-14' });
+        upsertRecordingStart(db, { folder: 'radio1', stamp: '2026-10-23-15' });
+        markComplete(db, { folder: 'radio1', stamp: '2026-10-23-15', sizeBytes: 1 });
+        deleteRecordingRow(db, { folder: 'radio1', stamp: '2026-10-23-14' });
+        deleteRecordingRow(db, { folder: 'radio1', stamp: '2026-10-23-15' });
     } finally {
         db.close();
     }
     const all = rows();
     assert.strictEqual(all.length, 1);
-    assert.strictEqual(all[0].status, 'complete', 'a gap-padded hour stays complete, never partial');
-    assert.strictEqual(all[0].gap_seconds, 120);
-    assert.strictEqual(all[0].has_silence, 1);
+    assert.strictEqual(all[0].hour, '15');
 });
-
-test('markComplete: derives has_silence from a positive gap even when the flag is omitted', () => {
-    buildDb();
-    const db = openDb();
-    try {
-        upsertRecordingStart(db, { folder: 'radio1', stamp: '2026-10-23-14' });
-        markComplete(db, { folder: 'radio1', stamp: '2026-10-23-14', sizeBytes: 1, gapSeconds: 5 });
-    } finally {
-        db.close();
-    }
-    assert.strictEqual(rows()[0].has_silence, 1);
-});
-
 test('markComplete: leaves gap_seconds NULL and has_silence 0 when no gap is given', () => {
     buildDb();
     const db = openDb();
