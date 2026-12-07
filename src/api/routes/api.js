@@ -238,6 +238,7 @@ router.post('/streams', requireAuth, (req, res) => {
             codec: body.codec,
             bitrate_kbps: body.bitrate_kbps,
             bit_depth: body.bit_depth,
+            retention_hours: body.retention_hours,
         });
         return res.status(201).json(created);
     } catch (err) {
@@ -346,6 +347,7 @@ router.put('/streams/:id', requireAuth, (req, res) => {
             codec: body.codec,
             bitrate_kbps: body.bitrate_kbps,
             bit_depth: body.bit_depth,
+            retention_hours: body.retention_hours,
         });
         if (!updated) {
             return res.status(404).json({ error: 'stream not found' });

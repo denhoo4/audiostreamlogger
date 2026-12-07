@@ -610,7 +610,9 @@ peak-file model revert, the Refresh-button removal) lives in [HISTORY.md](HISTOR
       closes the PRs itself once the bumps reach origin/main.
 
 ### Config / recording features
-- [ ] **Per-stream retention instead of one global retention.** Each stream gets
+- [x] **Per-stream retention instead of one global retention.** Each stream gets
+      DONE on `local-batch` (not pushed): `streams.retention_hours`, per-folder cleaner
+      window, editor field, backup export/import.
       its own log-retention window; the cleaner uses the per-stream value instead of
       the single global `log_retention`. Additive schema (a retention column on
       `streams`, falling back to the global default when unset) + the cleaner reading

@@ -339,3 +339,18 @@ test('PUT /api/app-config/default-stream sets a valid folder; public config refl
     const pubAfter = await reqJson('GET', '/api/app-config/public');
     assert.strictEqual(pubAfter.body.default_stream_folder, '');
 });
+// --- per-stream retention override ----------------------------------------
+test('create/update persist retention_hours; null clears; invalid is 400', async () => {
+    const created = await reqJson('POST', '/api/streams', { ...GOOD, retention_hours: 72 });
+    assert.strictEqual(created.status, 201);
+    assert.strictEqual(created.body.retention_hours, 72);
+    const id = created.body.id;
+    const cleared = await reqJson('PUT', `/api/streams/${id}`, { ...GOOD, retention_hours: null });
+    assert.strictEqual(cleared.status, 200);
+    assert.strictEqual(cleared.body.retention_hours, null);
+    const bad = await reqJson('PUT', `/api/streams/${id}`, { ...GOOD, retention_hours: 0 });
+    assert.strictEqual(bad.status, 400);
+    assert.strictEqual(bad.body.field, 'retention_hours');
+    const plain = await reqJson('POST', '/api/streams', { ...GOOD, folder: 'ret_plain' });
+    assert.strictEqual(plain.body.retention_hours, null);
+});

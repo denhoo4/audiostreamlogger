@@ -139,6 +139,26 @@ function validateQuality(stream) {
     return null;
 }
 
+const MAX_RETENTION_HOURS = 8760;
+/**
+ * Validate the optional per-stream retention override (hours). Absent/null
+ * means "use the global log_retention"; otherwise an integer 1..8760.
+ */
+function validateRetention(stream) {
+    const value = stream.retention_hours;
+    if (!isPresent(value)) {
+        return null;
+    }
+    if (
+        typeof value !== 'number' ||
+        !Number.isInteger(value) ||
+        value < 1 ||
+        value > MAX_RETENTION_HOURS
+    ) {
+        return { field: 'retention_hours', error: 'invalid retention' };
+    }
+    return null;
+}
 /**
  * Validate a full stream payload. Returns the first {field, error} found, or
  * null when every field is valid.
@@ -151,6 +171,7 @@ function validateStream(stream) {
         validateFolder(s.folder) ||
         validateUrl(s.url) ||
         validateQuality(s) ||
+        validateRetention(s) ||
         null
     );
 }
@@ -162,6 +183,8 @@ module.exports = {
     validateUrl,
     validateCountry,
     validateQuality,
+    validateRetention,
+    MAX_RETENTION_HOURS,
     CODECS,
     VALID_COUNTRY_CODES,
 };

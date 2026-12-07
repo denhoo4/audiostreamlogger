@@ -103,7 +103,12 @@ function estimateStorage({ streams, measuredByFolder, retentionHours }) {
             name: stream.name,
             bytesPerHour,
             source,
-            projectedBytes: bytesPerHour * hours,
+            projectedBytes:
+                bytesPerHour *
+                (Number.isInteger(stream.retention_hours) &&
+                stream.retention_hours > 0
+                    ? stream.retention_hours
+                    : hours),
         };
     });
 

@@ -51,7 +51,7 @@ function resolveQuality({ codec, bitrate_kbps, bit_depth }) {
 function listStreams() {
     return db
         .prepare(
-            'SELECT id, country, name, folder, url, codec, bitrate_kbps, bit_depth, sort_order, created_at, updated_at FROM streams ORDER BY sort_order IS NULL, sort_order, id'
+            'SELECT id, country, name, folder, url, codec, bitrate_kbps, bit_depth, retention_hours, sort_order, created_at, updated_at FROM streams ORDER BY sort_order IS NULL, sort_order, id'
         )
         .all();
 }
@@ -60,7 +60,7 @@ function listStreams() {
 function getStream(id) {
     return db
         .prepare(
-            'SELECT id, country, name, folder, url, codec, bitrate_kbps, bit_depth, sort_order, created_at, updated_at FROM streams WHERE id = ?'
+            'SELECT id, country, name, folder, url, codec, bitrate_kbps, bit_depth, retention_hours, sort_order, created_at, updated_at FROM streams WHERE id = ?'
         )
         .get(id);
 }
@@ -69,7 +69,7 @@ function getStream(id) {
 function getStreamByFolder(folder) {
     return db
         .prepare(
-            'SELECT id, country, name, folder, url, codec, bitrate_kbps, bit_depth, sort_order, created_at, updated_at FROM streams WHERE folder = ?'
+            'SELECT id, country, name, folder, url, codec, bitrate_kbps, bit_depth, retention_hours, sort_order, created_at, updated_at FROM streams WHERE folder = ?'
         )
         .get(folder);
 }
@@ -79,7 +79,7 @@ function getStreamByFolder(folder) {
  * DuplicateFolderError if one exists. Returns the created row. Quality fields
  * default to the behaviour-preserving mp3 encoding when omitted (design §7).
  */
-function createStream({ country, name, folder, url, codec, bitrate_kbps, bit_depth }) {
+function createStream({ country, name, folder, url, codec, bitrate_kbps, bit_depth, retention_hours }) {
     const clash = db
         .prepare('SELECT id FROM streams WHERE folder = ?')
         .get(folder);
@@ -91,8 +91,8 @@ function createStream({ country, name, folder, url, codec, bitrate_kbps, bit_dep
 
     const result = db
         .prepare(
-            `INSERT INTO streams (country, name, folder, url, codec, bitrate_kbps, bit_depth, sort_order)
-             VALUES (?, ?, ?, ?, ?, ?, ?, (SELECT COALESCE(MAX(sort_order), 0) + 1 FROM streams))`
+            `INSERT INTO streams (country, name, folder, url, codec, bitrate_kbps, bit_depth, retention_hours, sort_order)
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?, (SELECT COALESCE(MAX(sort_order), 0) + 1 FROM streams))`
         )
         .run(
             country,
@@ -101,7 +101,8 @@ function createStream({ country, name, folder, url, codec, bitrate_kbps, bit_dep
             url,
             quality.codec,
             quality.bitrate_kbps,
-            quality.bit_depth
+            quality.bit_depth,
+            retention_hours ?? null
         );
     return getStream(Number(result.lastInsertRowid));
 }
@@ -112,7 +113,7 @@ function createStream({ country, name, folder, url, codec, bitrate_kbps, bit_dep
  * folder collides with a different row. Quality fields default to the mp3
  * encoding when omitted (design §7).
  */
-function updateStream(id, { country, name, folder, url, codec, bitrate_kbps, bit_depth }) {
+function updateStream(id, { country, name, folder, url, codec, bitrate_kbps, bit_depth, retention_hours }) {
     const existing = getStream(id);
     if (!existing) {
         return null;
@@ -128,7 +129,7 @@ function updateStream(id, { country, name, folder, url, codec, bitrate_kbps, bit
     const quality = resolveQuality({ codec, bitrate_kbps, bit_depth });
 
     db.prepare(
-        "UPDATE streams SET country = ?, name = ?, folder = ?, url = ?, codec = ?, bitrate_kbps = ?, bit_depth = ?, updated_at = datetime('now') WHERE id = ?"
+        "UPDATE streams SET country = ?, name = ?, folder = ?, url = ?, codec = ?, bitrate_kbps = ?, bit_depth = ?, retention_hours = ?, updated_at = datetime('now') WHERE id = ?"
     ).run(
         country,
         name,
@@ -137,6 +138,8 @@ function updateStream(id, { country, name, folder, url, codec, bitrate_kbps, bit
         quality.codec,
         quality.bitrate_kbps,
         quality.bit_depth,
+        // undefined = keep the existing override; explicit null clears it.
+        retention_hours === undefined ? existing.retention_hours : retention_hours,
         id
     );
     return getStream(id);

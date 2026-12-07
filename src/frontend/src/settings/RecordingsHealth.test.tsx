@@ -131,6 +131,7 @@ function stream(
     codec: "mp3",
     bitrate_kbps: 160,
     bit_depth: null,
+    retention_hours: null,
     sort_order,
     created_at: "",
     updated_at: "",

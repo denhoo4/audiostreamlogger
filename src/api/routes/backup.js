@@ -119,6 +119,7 @@ router.post('/import', requireAuth, express.json({ limit: '5mb' }), (req, res) =
             codec: stream.codec,
             bitrate_kbps: stream.bitrate_kbps,
             bit_depth: stream.bit_depth,
+            retention_hours: stream.retention_hours,
         };
 
         try {

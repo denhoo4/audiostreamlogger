@@ -136,7 +136,7 @@ test('authenticated export returns streams + safe config only (no users/sessions
     // Stream carries the public fields incl. the per-stream quality fields.
     assert.deepStrictEqual(
         Object.keys(backup.streams[0]).sort(),
-        ['bit_depth', 'bitrate_kbps', 'codec', 'country', 'folder', 'name', 'url']
+        ['bit_depth', 'bitrate_kbps', 'codec', 'country', 'folder', 'name', 'retention_hours', 'url']
     );
     assert.strictEqual(backup.streams[0].codec, 'opus');
     assert.strictEqual(backup.streams[0].bitrate_kbps, 128);

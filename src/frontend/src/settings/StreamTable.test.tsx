@@ -77,6 +77,7 @@ const ROWS: StreamRecord[] = [
     codec: "mp3",
     bitrate_kbps: 160,
     bit_depth: null,
+    retention_hours: null,
     sort_order: 0,
     created_at: "2026-10-23 10:00:00",
     updated_at: "2026-10-23 10:00:00",
@@ -90,6 +91,7 @@ const ROWS: StreamRecord[] = [
     codec: "mp3",
     bitrate_kbps: 160,
     bit_depth: null,
+    retention_hours: null,
     sort_order: 1,
     created_at: "2026-10-23 10:00:00",
     updated_at: "2026-10-23 10:00:00",
@@ -342,6 +344,7 @@ describe("StreamTable", () => {
       codec: "mp3",
       bitrate_kbps: 160,
       bit_depth: null,
+      retention_hours: null,
     });
   });
 
@@ -445,6 +448,7 @@ describe("StreamTable", () => {
       codec: "flac",
       bitrate_kbps: null,
       bit_depth: 24,
+      retention_hours: null,
     });
   });
 
@@ -496,9 +500,40 @@ describe("StreamTable", () => {
       codec: "mp3",
       bitrate_kbps: 160,
       bit_depth: null,
+      retention_hours: null,
     });
   });
 
+  it("shows each row's retention override or 'global' in the table", async () => {
+    getStreams.mockResolvedValue([
+      { ...ROWS[0], retention_hours: 48 },
+      ROWS[1],
+    ]);
+    renderWithMantine(<StreamTable />);
+    await screen.findByText("Radio One");
+    expect(screen.getByText("Retention: 48 h")).toBeInTheDocument();
+    expect(screen.getByText("Retention: global")).toBeInTheDocument();
+  });
+  it("editing the retention field sends retention_hours; clearing sends null", async () => {
+    getStreams.mockResolvedValue([{ ...ROWS[0], retention_hours: 48 }]);
+    updateStream.mockResolvedValue(ROWS[0]);
+    renderWithMantine(<StreamTable />);
+    await screen.findByText("Radio One");
+    fireEvent.click(screen.getByRole("button", { name: "Edit Radio One" }));
+    const input = screen.getByRole("textbox", { name: "Retention (hours)" });
+    expect(input).toHaveValue("48");
+    fireEvent.change(input, { target: { value: "72" } });
+    fireEvent.click(screen.getByRole("button", { name: "Save Radio One" }));
+    await waitFor(() => expect(updateStream).toHaveBeenCalledTimes(1));
+    expect(updateStream.mock.calls[0][1].retention_hours).toBe(72);
+    fireEvent.click(screen.getByRole("button", { name: "Edit Radio One" }));
+    fireEvent.change(screen.getByRole("textbox", { name: "Retention (hours)" }), {
+      target: { value: "" },
+    });
+    fireEvent.click(screen.getByRole("button", { name: "Save Radio One" }));
+    await waitFor(() => expect(updateStream).toHaveBeenCalledTimes(2));
+    expect(updateStream.mock.calls[1][1].retention_hours).toBeNull();
+  });
   it("Cancel on an edit reverts without calling updateStream", async () => {
     getStreams.mockResolvedValue(ROWS);
     renderWithMantine(<StreamTable />);

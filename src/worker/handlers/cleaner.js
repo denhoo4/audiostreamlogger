@@ -42,6 +42,53 @@ function resolveRetentionHours(db) {
 }
 
 /**
+ * Read the per-stream retention overrides (streams.retention_hours, NULL = use
+ * the global value) as a Map folder -> hours. Tolerates an older schema that
+ * has no such column (returns an empty Map -> global behaviour everywhere).
+ */
+function resolveStreamOverrides(db) {
+    const overrides = new Map();
+    try {
+        const rows = db
+            .prepare(
+                'SELECT folder, retention_hours FROM streams WHERE retention_hours IS NOT NULL'
+            )
+            .all();
+        for (const row of rows) {
+            if (validateRetentionHours(row.retention_hours).ok) {
+                overrides.set(row.folder, row.retention_hours);
+            }
+        }
+    } catch {
+        /* older schema without the column: global retention applies */
+    }
+    return overrides;
+}
+/**
+ * Delete old files under AUDIO_DIR. Each top-level folder (= stream folder) uses
+ * its own override threshold when one exists, otherwise the global one. Files
+ * directly in AUDIO_DIR use the global threshold.
+ */
+function deleteOldFilesPerStream(db, rootDir, globalThreshold, overrideThresholds, log, counters) {
+    const entries = fs.readdirSync(rootDir, { withFileTypes: true });
+    for (const entry of entries) {
+        if (isIgnoredEntry(entry.name)) {
+            continue;
+        }
+        const entryPath = path.join(rootDir, entry.name);
+        const threshold = overrideThresholds.get(entry.name) ?? globalThreshold;
+        if (entry.isDirectory()) {
+            try {
+                deleteOldFiles(db, entryPath, threshold, log, counters);
+            } catch (err) {
+                log.push(`Error reading directory ${entryPath}: ${err.message}`);
+            }
+        } else {
+            deleteIfOld(db, rootDir, entry.name, threshold, log, counters);
+        }
+    }
+}
+/**
  * Recursively delete files older than `thresholdTime` under `dir` using
  * synchronous fs. Per-file errors are pushed into `log`; a readdir failure on a
  * subdirectory is pushed and that subtree is skipped. A failure to read the
@@ -64,19 +111,23 @@ function deleteOldFiles(db, dir, thresholdTime, log, counters) {
                 log.push(`Error reading directory ${filePath}: ${err.message}`);
             }
         } else {
-            try {
-                const stats = fs.statSync(filePath);
-                if (stats.mtime < thresholdTime) {
-                    fs.unlinkSync(filePath);
-                    log.push(`Deleting: ${filePath}`);
-                    counters.deleted += 1;
-                    removeRecordingRow(db, dir, entry.name, log, counters);
-                }
-            } catch (err) {
-                log.push(`Error processing file ${filePath}: ${err.message}`);
-                counters.errors += 1;
-            }
+            deleteIfOld(db, dir, entry.name, thresholdTime, log, counters);
         }
+    }
+}
+function deleteIfOld(db, dir, name, thresholdTime, log, counters) {
+    const filePath = path.join(dir, name);
+    try {
+        const stats = fs.statSync(filePath);
+        if (stats.mtime < thresholdTime) {
+            fs.unlinkSync(filePath);
+            log.push(`Deleting: ${filePath}`);
+            counters.deleted += 1;
+            removeRecordingRow(db, dir, name, log, counters);
+        }
+    } catch (err) {
+        log.push(`Error processing file ${filePath}: ${err.message}`);
+        counters.errors += 1;
     }
 }
 
@@ -119,6 +170,11 @@ function runCleaner(db) {
         `Cleaner run at ${new Date().toISOString()}: deleting files older than ${hours} hour(s) under ${AUDIO_DIR}.`
     );
 
+    const overrideThresholds = new Map();
+    for (const [folder, h] of resolveStreamOverrides(db)) {
+        overrideThresholds.set(folder, new Date(now - h * 60 * 60 * 1000));
+        log.push(`Retention override: ${folder} keeps ${h} hour(s).`);
+    }
     const counters = {
         deleted: 0,
         errors: 0,
@@ -126,7 +182,14 @@ function runCleaner(db) {
         rowErrors: 0,
     };
     // A top-level unreadable audio dir throws -> the job fails.
-    deleteOldFiles(db, AUDIO_DIR, thresholdTime, log, counters);
+    deleteOldFilesPerStream(
+        db,
+        AUDIO_DIR,
+        thresholdTime,
+        overrideThresholds,
+        log,
+        counters
+    );
 
     log.push(
         `Cleaner done: ${counters.deleted} file(s) deleted, ${counters.errors} per-file error(s); ${counters.rowsRemoved} recordings row(s) removed, ${counters.rowErrors} row error(s).`

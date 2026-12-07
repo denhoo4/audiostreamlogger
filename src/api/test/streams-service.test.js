@@ -192,3 +192,22 @@ test('updateStream persists a changed quality combo and reads it back', () => {
     assert.strictEqual(readBack.codec, 'flac');
     assert.strictEqual(readBack.bit_depth, 16);
 });
+test('retention_hours defaults to NULL, persists, is kept on undefined and cleared on null', () => {
+    const base = {
+        country: 'NL',
+        name: 'Ret',
+        folder: 'ret_one',
+        url: 'https://example.com/ret',
+    };
+    const created = streams.createStream(base);
+    assert.strictEqual(created.retention_hours, null);
+    const set = streams.updateStream(created.id, { ...base, retention_hours: 48 });
+    assert.strictEqual(set.retention_hours, 48);
+    const kept = streams.updateStream(created.id, { ...base });
+    assert.strictEqual(kept.retention_hours, 48);
+    const cleared = streams.updateStream(created.id, { ...base, retention_hours: null });
+    assert.strictEqual(cleared.retention_hours, null);
+    const withValue = streams.createStream({ ...base, folder: 'ret_two', retention_hours: 6 });
+    assert.strictEqual(streams.getStreamByFolder('ret_two').retention_hours, 6);
+    assert.strictEqual(withValue.retention_hours, 6);
+});

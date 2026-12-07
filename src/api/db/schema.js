@@ -202,10 +202,22 @@ function migrateRecordingsGapFlag(db) {
     }
 }
 
+/**
+ * Guarded in-place migration for the additive per-stream retention override
+ * `streams.retention_hours` (nullable INTEGER, NULL = use the global
+ * `log_retention`). No default, no backfill, no destructive change.
+ */
+function migrateStreamsRetention(db) {
+    const cols = db.prepare('PRAGMA table_info(streams)').all();
+    if (!cols.some((c) => c.name === 'retention_hours')) {
+        db.exec('ALTER TABLE streams ADD COLUMN retention_hours INTEGER');
+    }
+}
 function applySchema(db) {
     db.exec(STREAMS_TABLE);
     migrateStreamsSortOrder(db);
     migrateStreamsQuality(db);
+    migrateStreamsRetention(db);
     db.exec(USERS_TABLE);
     db.exec(JOBS_TABLE);
     db.exec(JOBS_STATUS_CREATED_INDEX);
@@ -222,5 +234,6 @@ module.exports = {
     applySchema,
     migrateStreamsSortOrder,
     migrateStreamsQuality,
+    migrateStreamsRetention,
     migrateRecordingsGapFlag,
 };

@@ -29,6 +29,8 @@ export interface StreamRecord {
   codec: Codec;
   bitrate_kbps: number | null;
   bit_depth: number | null;
+  /** Per-stream retention override in hours; null = use the global log_retention. */
+  retention_hours: number | null;
   sort_order: number;
   created_at: string;
   updated_at: string;
@@ -37,7 +39,14 @@ export interface StreamRecord {
 /** Writable stream fields for create/update (no id/timestamps). */
 export type StreamInput = Pick<
   StreamRecord,
-  "country" | "name" | "folder" | "url" | "codec" | "bitrate_kbps" | "bit_depth"
+  | "country"
+  | "name"
+  | "folder"
+  | "url"
+  | "codec"
+  | "bitrate_kbps"
+  | "bit_depth"
+  | "retention_hours"
 >;
 
 /** Shape of GET /auth/me. */

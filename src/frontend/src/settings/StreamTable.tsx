@@ -6,6 +6,7 @@ import {
   Group,
   Modal,
   NativeSelect,
+  NumberInput,
   Stack,
   Table,
   Text,
@@ -111,6 +112,10 @@ function qualityLabel(row: {
   return row.codec;
 }
 
+/** Read-view label for a row's retention override, 'global' when unset. */
+function retentionLabel(hours: number | null): string {
+  return hours == null ? "global" : `${hours} h`;
+}
 /**
  * Bucket the (already sort_order-ordered) rows by country, preserving each
  * country's first-appearance order and the row order within it. Returns a flat
@@ -156,6 +161,7 @@ const EMPTY_FORM: StreamInput = {
   codec: "mp3",
   bitrate_kbps: 160,
   bit_depth: null,
+  retention_hours: null,
 };
 
 /**
@@ -326,6 +332,7 @@ export default function StreamTable() {
         codec: stream.codec,
         bitrate_kbps: stream.bitrate_kbps,
         bit_depth: stream.bit_depth,
+        retention_hours: stream.retention_hours,
       },
     });
     setFormError(null);
@@ -634,6 +641,21 @@ export default function StreamTable() {
                 }))}
               />
             )}
+            <NumberInput
+              aria-label="Retention (hours)"
+              placeholder="Global"
+              description="Retention (hours); empty = global"
+              min={1}
+              max={8760}
+              allowDecimal={false}
+              allowNegative={false}
+              value={draft.retention_hours ?? ""}
+              onChange={(v) =>
+                patchDraft({
+                  retention_hours: typeof v === "number" ? v : null,
+                })
+              }
+            />
           </Stack>
         </Table.Td>
         <Table.Td>
@@ -708,7 +730,7 @@ export default function StreamTable() {
                   <Table.Th>Name</Table.Th>
                   <Table.Th style={{ width: 160 }}>Country</Table.Th>
                   <Table.Th>URL</Table.Th>
-                  <Table.Th style={{ width: 150 }}>Quality</Table.Th>
+                  <Table.Th style={{ width: 170 }}>Quality</Table.Th>
                   <Table.Th style={{ width: 120 }}>Actions</Table.Th>
                 </Table.Tr>
               </Table.Thead>
@@ -852,6 +874,9 @@ export default function StreamTable() {
                         </Table.Td>
                         <Table.Td>
                           <Text size="sm">{qualityLabel(s)}</Text>
+                          <Text size="xs" c="dimmed">
+                            Retention: {retentionLabel(s.retention_hours)}
+                          </Text>
                         </Table.Td>
                         <Table.Td>
                           <Group gap="xs" wrap="nowrap" align="center">

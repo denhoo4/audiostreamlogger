@@ -30,6 +30,7 @@ test('buildBackup shapes version, exported_at, streams and filtered config', () 
                 codec: 'opus',
                 bitrate_kbps: 128,
                 bit_depth: null,
+                retention_hours: 36,
                 id: 7,
                 sort_order: 1,
                 created_at: 'x',
@@ -49,7 +50,13 @@ test('buildBackup shapes version, exported_at, streams and filtered config', () 
     assert.strictEqual(backup.exported_at, '2026-10-23T00:00:00.000Z');
     // Public stream fields incl. quality, dropping id/sort_order/timestamps.
     assert.deepStrictEqual(backup.streams, [
-        { ...GOOD_STREAM, codec: 'opus', bitrate_kbps: 128, bit_depth: null },
+        {
+            ...GOOD_STREAM,
+            codec: 'opus',
+            bitrate_kbps: 128,
+            bit_depth: null,
+            retention_hours: 36,
+        },
     ]);
     // Safe keys kept; favicon_path + unknown secret dropped.
     assert.deepStrictEqual(backup.app_config, {
@@ -320,4 +327,24 @@ test('a backup round-trips explicit per-stream quality through build + validate'
     const { ok, streams } = validateBackup(built);
     assert.strictEqual(ok, true);
     assert.strictEqual(streams[0].valid, true);
+});
+test('a backup round-trips the per-stream retention_hours; absent stays valid', () => {
+    streamsSvc.createStream({
+        country: 'NL',
+        name: 'Ret RT',
+        folder: 'ret_rt',
+        url: 'https://ret.example.com',
+        retention_hours: 24,
+    });
+    const built = buildBackup({
+        streams: [streamsSvc.getStreamByFolder('ret_rt')],
+        config: {},
+        exported_at: '2026-10-23T00:00:00.000Z',
+    });
+    assert.strictEqual(built.streams[0].retention_hours, 24);
+    const { ok, streams } = validateBackup(built);
+    assert.strictEqual(ok, true);
+    assert.strictEqual(streams[0].valid, true);
+    const legacy = { ...built, streams: [{ ...built.streams[0], retention_hours: undefined }] };
+    assert.strictEqual(validateBackup(legacy).streams[0].valid, true);
 });

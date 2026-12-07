@@ -78,6 +78,19 @@ const StreamInput = z
                     'PCM sample bit depth (16 or 24) for flac; null/omitted ' +
                     'for lossy codecs.',
             }),
+        retention_hours: z
+            .number()
+            .int()
+            .min(1)
+            .max(8760)
+            .nullable()
+            .optional()
+            .openapi({
+                example: 48,
+                description:
+                    'Per-stream retention override in hours (1..8760); ' +
+                    'null/omitted uses the global log_retention.',
+            }),
     })
     .openapi('StreamInput');
 

@@ -38,6 +38,7 @@ function pickStreamFields(stream) {
         codec: s.codec,
         bitrate_kbps: s.bitrate_kbps,
         bit_depth: s.bit_depth,
+        retention_hours: s.retention_hours,
     };
 }
 

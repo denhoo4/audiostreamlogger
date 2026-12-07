@@ -179,3 +179,16 @@ test('empty streams → empty perStream, total 0', () => {
     assert.strictEqual(result.totalProjectedBytes, 0);
     assert.strictEqual(result.retentionHours, 24);
 });
+test('a per-stream retention_hours overrides the global window for that stream only', () => {
+    const result = estimateStorage({
+        streams: [
+            { folder: 'a', name: 'A', codec: 'mp3', bitrate_kbps: 160, retention_hours: 10 },
+            { folder: 'b', name: 'B', codec: 'mp3', bitrate_kbps: 160, retention_hours: null },
+        ],
+        measuredByFolder: { a: 1000, b: 1000 },
+        retentionHours: 2,
+    });
+    assert.strictEqual(result.perStream[0].projectedBytes, 10000);
+    assert.strictEqual(result.perStream[1].projectedBytes, 2000);
+    assert.strictEqual(result.totalProjectedBytes, 12000);
+});

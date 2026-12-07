@@ -230,3 +230,26 @@ test('validateStream accepts a full aac payload', () => {
         null
     );
 });
+test('validateRetention accepts absent, null and 1..8760 integers', () => {
+    const { validateRetention } = require('../lib/validate-stream');
+    assert.strictEqual(validateRetention({}), null);
+    assert.strictEqual(validateRetention({ retention_hours: null }), null);
+    assert.strictEqual(validateRetention({ retention_hours: 1 }), null);
+    assert.strictEqual(validateRetention({ retention_hours: 8760 }), null);
+});
+test('validateRetention rejects 0, negative, fractional, too large and non-numbers', () => {
+    const { validateRetention } = require('../lib/validate-stream');
+    for (const bad of [0, -5, 1.5, 8761, '48', NaN]) {
+        assert.deepStrictEqual(validateRetention({ retention_hours: bad }), {
+            field: 'retention_hours',
+            error: 'invalid retention',
+        });
+    }
+});
+test('validateStream surfaces an invalid retention_hours', () => {
+    assert.strictEqual(validateStream({ ...BASE, retention_hours: 48 }), null);
+    assert.strictEqual(
+        validateStream({ ...BASE, retention_hours: 0 }).field,
+        'retention_hours'
+    );
+});
