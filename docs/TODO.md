@@ -6,7 +6,7 @@ what was built and why, see [HISTORY.md](HISTORY.md); for how the system fits
 together see [ARCHITECTURE.md](ARCHITECTURE.md); for working style and preferences
 see [HANDOVER.md](HANDOVER.md).
 
-Last updated: 2026-10-23 (simple recorder merged to main: hourly start + 60 s supervision loop writing `.partN` on a drop, codec-aware merge of past-hour parts before waveforms, fragment model removed, HE-AAC duration fix. Backlog decisions: per-stream retention field agreed, schedulable period dropped, Telegram notifications configured in Settings, auth deferred, DB optimisations measure-only. Push policy: the simple recorder goes to origin; every later update stays local until the user tests it.)
+Last updated: 2026-10-23 (local-batch: merge cap, async worker probes, station-arrow clamp, Dependabot batch, per-stream retention, Recordings & Health ordering and Telegram notifier done; DB optimisation checked, no action needed; schedulable recording dropped; frontend login/user management stays open, not part of this run. Nothing pushed.)
 
 ## Current state
 
@@ -124,7 +124,7 @@ are superseded). Measured on localhost:9703 for hour 13 (on-time start): mp3
 copy/transcode 3599-3600 s, AAC copy LC + HE-AAC 3598-3600 s; recorder CPU ~13%
 (was ~255%), host load ~2 (was ~40).
 Follow-ups found while verifying (open):
-- [ ] **Merged hour can exceed 60 min.** m2o hour 13 (primary + `.part2`, AAC
+- [x] **Merged hour can exceed 60 min.** DONE on `local-batch` (5f8fa1c): merged output is capped at 3600 s. m2o hour 13 (primary + `.part2`, AAC
       copy) merged to 3630 s. Likely cause (not proven): the source's
       burst-on-connect buffer re-sends ~30 s that the primary already captured, so
       the parts overlap at the join. Fix idea: cap the merged output at 3600 s.
@@ -595,14 +595,14 @@ peak-file model revert, the Refresh-button removal) lives in [HISTORY.md](HISTOR
       OK!" with no MODULE_NOT_FOUND (proving the new COPY line), and a coexistence
       smoke in the recorder image produced a ~1500s `.live` preview and exactly one
       ~3600s canonical primary with distinct names side by side.
-- [ ] **"Move station up" must not cross the country boundary.** In the admin
+- [x] **"Move station up" must not cross the country boundary.** DONE on `local-batch` (5498bc4): arrows clamp within the country group. In the admin
       streams list, the up/down arrows for a STATION should clamp at the top/bottom
       position WITHIN its country group (not jump into the adjacent country). The
       COUNTRY up/down buttons already clamp correctly — mirror that behavior for the
       per-station reorder. Frontend (StreamTable reorder) + the reorder persistence.
 
 ### Dependencies (Dependabot, all CI-green on GitHub)
-- [ ] **Dependabot batch.** #26 cross-spawn 7.0.6 -> 7.1.2 (api), #25 frontend
+- [x] **Dependabot batch.** DONE on `local-batch` (448e9d1), pinned versions, kept local for testing before production; not pushed. #26 cross-spawn 7.0.6 -> 7.1.2 (api), #25 frontend
       minor/patch group (11 updates), #22 @testing-library/jest-dom 6.9.1 -> 7.0.1
       (major, dev), #21 jsdom 30.1.3 -> 31.0.0 (major, dev). Plan: apply all four
       together on a local branch on top of the simple recorder, verify suites +
@@ -624,7 +624,7 @@ peak-file model revert, the Refresh-button removal) lives in [HISTORY.md](HISTOR
       be built.
 
 ### DB
-- [ ] **DB optimizations.** Review the SQLite schema/queries for indexes and query
+- [x] **DB optimizations.** CLOSED, no action needed (2026-10-23): EXPLAIN QUERY PLAN on a copy of the live db (753 recordings, 100 jobs) shows every hot query under 1.1 ms and every filtered query using an index; only whole-table aggregates scan. No index added. Review the SQLite schema/queries for indexes and query
       shape (e.g. the recordings/analysis/health/storage queries, the jobs/schedules
       polling). Add missing indexes, tighten hot queries. Use Graphify + EXPLAIN
       QUERY PLAN to target the real hot paths; additive/index-only, no destructive
@@ -633,7 +633,7 @@ peak-file model revert, the Refresh-button removal) lives in [HISTORY.md](HISTOR
       close as "no action needed".
 
 ### Admin UI structure
-- [ ] **Recordings & Health in the same order/structure as the Streams tab.** The
+- [x] **Recordings & Health in the same order/structure as the Streams tab.** DONE on `local-batch` (04439bb): follows sort_order and country headers. The
       merged Recordings & Health table should present streams in the SAME order as
       the Streams tab (i.e. honor the manual stream `sort_order` + `country_order`
       grouping), so the two tabs line up. Frontend-only (ordering/grouping of the

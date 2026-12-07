@@ -113,8 +113,19 @@ Why this matters:
 
 The user is kept in the loop via a **Telegram bot** (token + chat id live in `.env`,
 never committed). Convention: send a short message at **workflow START and
-COMPLETION only** — not a running commentary. Read the user's Telegram replies at
-the start of each turn.
+COMPLETION only** — not a running commentary.
+
+**Telegram setup for the app itself.** In Settings -> System -> Notifications enter
+the bot token (write-only, shown masked), the chat id, switch it on and use the
+test button. Create the bot with @BotFather and get the chat id by messaging the bot
+once. Events: stream down >10 min (+ recovery), missing hour, disk >85%, failed
+worker job, stale recorder heartbeat.
+
+**Never call `getUpdates` (or set a webhook) with this token.** The app is
+send-only (`sendMessage`), because the same token is shared with another bot
+program and a second poller would steal its updates (HTTP 409). This is enforced
+by `src/api/test/telegram-no-polling.test.js`. So do not read the user's replies
+through the API either; the user answers in the Kiro chat.
 
 ## Docs hook
 

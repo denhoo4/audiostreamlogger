@@ -40,10 +40,12 @@ A generic job runner. It polls the `jobs` table and executes **one job at a time
 across all types:
 
 - **cleaner** — deletes recordings past the retention window and removes the
-  matching `recordings` row.
+  matching `recordings` row. Retention is **per stream**: `streams.retention_hours`
+  (set in the stream editor) wins; when empty the global `log_retention` applies.
 - **peakfilegenerator** — first merges the previous hour's `.partN` files into the
   single primary file (concat; re-encode to the stream's DB codec only when the
-  parts' codecs differ), then generates `audiowaveform` peak files for the player. It
+  parts' codecs differ; the merged hour is capped at 3600 s because a source's
+  burst-on-connect buffer can overlap the join), then generates `audiowaveform` peak files for the player. It
   peaks **only completed hours without parts** and skips the current in-progress
   hour: the browser decodes the live hour's waveform client-side (see the peak-file
   model below).
@@ -51,6 +53,10 @@ across all types:
   orphans, and fixes drifted status/segment counts. Schedulable like the others, with
   a Run-now control in the admin Jobs tab.
 
+Probing is async (`async-exec.js`, concurrency 2) and **probe-only-changed**: a
+`recordings` row is ffprobed only when its duration/size is missing or the file's
+size/mtime changed, and metadata is written in batches of 25 short transactions,
+so the hourly job takes about a second instead of minutes.
 It replaces the old standalone `cleaner` + `peakfilegenerator` containers. It
 also fills each `recordings` row's duration/size (ffprobe) after processing a
 file. A job that would overlap a running one is skipped ("skipped, busy").
@@ -90,6 +96,11 @@ The Express service and **owner of the database**. It:
 - exposes backup export/import (`/api/backup/*`, `requireAuth`);
 - streams a live job feed over Server-Sent Events;
 - hosts the DB-driven **scheduler** that enqueues jobs on each type's schedule;
+- runs the **notifier** (`src/api/notify/`): a 60 s timer that evaluates stream
+  down, missing hour, disk usage, failed jobs and the recorder heartbeat, and sends
+  Telegram `sendMessage` alerts. Incident state lives in `notification_incidents`
+  so a restart never re-sends; many simultaneous failures are grouped into one
+  message. It never polls Telegram (`getUpdates`/webhook), see HANDOVER;
 - runs a one-time startup backfill that reconciles existing audio files into
   `recordings` rows.
 
