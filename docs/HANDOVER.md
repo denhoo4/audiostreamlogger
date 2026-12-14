@@ -142,6 +142,7 @@ the docs moved into `docs/`; `README.md` stays at the root.)
 - **Never force-push. Never modify git config.**
 
 ## Known failure modes
+- **A silent source used to block a stream forever (fixed 2026-12-14).** ffmpeg `-t` only counts media time, so a stalled input never ended and `running` kept the stream blocked. Inputs now carry `-rw_timeout` (20 s) and a previous-hour ffmpeg is killed at the next start.
 - **The fragment model is gone (2026-10-23, branch `simple-recorder`).** The notes
   below about `.inprogress` fragments, `buildTimeline`, `finalize-*`, `.live` previews
   and silence padding describe a design that was replaced by an hourly start, a 60 s

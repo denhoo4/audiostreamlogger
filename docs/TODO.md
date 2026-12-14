@@ -6,7 +6,7 @@ what was built and why, see [HISTORY.md](HISTORY.md); for how the system fits
 together see [ARCHITECTURE.md](ARCHITECTURE.md); for working style and preferences
 see [HANDOVER.md](HANDOVER.md).
 
-Last updated: 2026-10-23 (local-batch: merge cap, async worker probes, station-arrow clamp, Dependabot batch, per-stream retention, Recordings & Health ordering and Telegram notifier done; DB optimisation checked, no action needed; schedulable recording dropped; frontend login/user management stays open, not part of this run. Nothing pushed.)
+Last updated: 2026-10-23 (hang pattern traced to the 3 restarts in 7 minutes on 2026-12-13, fix scoped down to one ffmpeg timeout option plus an hourly kill of a stale process; log review after a week of running: confirmed that a stalled ffmpeg is never killed and blocks its stream forever (7 of 25 streams silent for 33 h locally), stale `recording` rows for a failing stream, StuBru ~190 s late start — see the three new open follow-ups under the simple-recorder section. Earlier: local-batch: merge cap, async worker probes, station-arrow clamp, Dependabot batch, per-stream retention, Recordings & Health ordering and Telegram notifier done; DB optimisation checked, no action needed; schedulable recording dropped; frontend login/user management stays open, not part of this run. Nothing pushed.)
 
 ## Current state
 
@@ -138,13 +138,66 @@ Follow-ups found while verifying (open):
       the recording"). Fixed locally (71c408d, not pushed): nginx sends
       `Cache-Control: no-cache` for index.html and long immutable caching for the
       hashed `/assets/`. An already-open tab still needs one reload.
-- [ ] WATCH: `stubru-2026-12-07-14.part2.mp3` (HLS source, started 13:57:44Z with
-      ~136 s left) has mtime 14:06:53Z, i.e. it was still written after its hour
-      ended. Not explained yet (the stack was also recreated around 14:07Z, which
-      hides the old container's logs). If an ffmpeg can outlive its hour, the
-      supervision loop treats the stream as "running" and the next hour starts
-      late. Possible fix: a hard wall-clock deadline per ffmpeg (kill at hour end
-      + grace) and the hourly start ignoring/killing a previous-hour process.
+- [x] **HUNG ffmpeg blocks a stream forever (CONFIRMED 2026-12-14, severe). DONE 2026-12-14, commit 246323c.** After
+      a recorder restart on 2026-12-13 ~01:21Z, 7 of 25 streams (npo_radio_1/2/5,
+      npo_3fm, radio538, rtv_connect, nrk_mp3) each got an ffmpeg
+      (`-t 2320 ... -02.part2.<ext>`) that is STILL alive 33 h later: state S in
+      poll(), no bytes written in a 20 s window (two never wrote a byte), output
+      file long gone. `-t` counts output timestamps, so a stalled input never
+      ends it, and there is no `-rw_timeout`/watchdog anywhere. The 60 s loop
+      guards with `running.has(folder)` (recorder.js ~L131; entries are deleted
+      only when the process ends), so it never restarts these streams: they
+      recorded nothing for 33 h and the hourly start skips them too. The WATCH
+      item about the stubru part2 written past its hour was the same cause.
+      Production shows the same shape (direct-HTTP streams have 7-35 hours total
+      with the last at 2026-12-07-18, the deploy time, while HLS streams
+      stubru/m2o/nrk_mp3/1live/latvijas keep recording) - consistent with this,
+      not proven.
+      PATTERN (from the 2026-12-13 log): the container was restarted three times
+      in 7 minutes by the 10-minute deploy cronjob (shutdowns at 01:14:43Z and
+      01:20:38Z, boot at 01:21:20Z). The 01:14:50Z boot started all 25 streams
+      and every one received data. The 01:21:20Z boot started all 25 again, 49 s
+      after the previous connections were killed, and 7 of 25 never received data
+      (NPO Radio 1/2/3FM/5 on icecast.omroep.nl, Radio538, RTV Connect, NRK mP3);
+      the other 18 ended at 02:00Z and restarted normally. Since then ~430
+      ordinary hourly starts produced no hang, so the stall only shows up right
+      after a restart burst. It is NOT tied to source type or host (Radio538
+      hung while its five streamtheworld siblings did not). WHY the server stays
+      silent is unknown (suspects: per-IP reconnect limiting by the source, or a
+      half-open previous connection); the recorder cannot tell it apart from a
+      slow source because nothing ever times out.
+      MINIMAL FIX (user is wary of added complexity, keep it to this): (1) one
+      input option, `-rw_timeout` (microseconds, ~15 s), so a silent source makes
+      ffmpeg exit with an error and the EXISTING restart/loop logic starts it
+      again; verify with a local TCP server that accepts and sends nothing, and
+      check it also works for the HLS inputs; (2) at the hourly start, if a stream
+      still has an ffmpeg from the previous hour, kill it and start the new one
+      (a few lines in the existing start path). No new modules, no watchdog
+      timer. Optional and separate: the stale-row and StuBru items below.
+      DONE: every input gets `-rw_timeout 20000000` (INPUT_STALL_TIMEOUT_US in
+      recorder.js). Measured in the recorder image (ffmpeg 5.1.9): silent TCP
+      source exits after 20 s, icecast-like source silent after some bytes 20 s,
+      HLS with a hanging segment 40 s (two attempts); a live source flowing at
+      real-time rate kept running past 40 s. The http `-timeout` option was
+      rejected: it works for direct HTTP but not for HLS segment fetches. A
+      previous-hour entry in `running` (stamp stored on the entry,
+      `isStaleEntry` in supervise.js) is SIGTERMed (SIGKILL after 5 s) and
+      replaced at the next start; the old handlers only delete their own entry.
+      Local deploy 2026-12-14 11:46:57 CET: 23 ffmpegs running, all with the option.
+      Earlier workaround: `docker compose restart recorder`.
+- [ ] **Stale `recording` rows for a stream that never produces audio.** z100's
+      source returns HTTP 502; each attempt inserts a `recording` row, then the
+      attempt is removed ("left no usable audio") but the row stays: 443 rows, no
+      size, locally; production shows Z100 as 261 hours / 0 B. Fix: delete (or
+      never insert) the row when an attempt is discarded, and have the cleaner /
+      reconcile drop `recording` rows without a file once their hour is past.
+      Also: back off hard for a persistently failing stream (now ~1 attempt per
+      minute = ~1460 log lines in 8 h).
+- [ ] **StuBru starts ~190 s late every hour** (HLS: `+187..+194 s` after xx:00 in
+      all 8 hours checked; others +0..2 s), so every StuBru hour is ~57 min
+      (avg 3410 s). Likely the source detection/probe of the HLS playlist.
+      Fix: start the recording first and detect asynchronously, or cap/skip the
+      probe for `.m3u8` sources.
 - [ ] Stray `.partN` after a recorder restart mid-hour is expected (merged at the
       next hourly job). Restarting the worker mid-job fails that job ("worker
       restarted mid-job"); the next hourly run catches up.
