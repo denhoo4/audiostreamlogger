@@ -6,7 +6,7 @@ what was built and why, see [HISTORY.md](HISTORY.md); for how the system fits
 together see [ARCHITECTURE.md](ARCHITECTURE.md); for working style and preferences
 see [HANDOVER.md](HANDOVER.md).
 
-Last updated: 2026-10-23 (Radio538 URL replaced by the user, all 24 local streams verified writing (2026-12-14); stall timeout + previous-hour kill deployed locally (246323c), Radio538 source found dead (HTTP 503); hang pattern traced to the 3 restarts in 7 minutes on 2026-12-13, fix scoped down to one ffmpeg timeout option plus an hourly kill of a stale process; log review after a week of running: confirmed that a stalled ffmpeg is never killed and blocks its stream forever (7 of 25 streams silent for 33 h locally), stale `recording` rows for a failing stream, StuBru ~190 s late start — see the three new open follow-ups under the simple-recorder section. Earlier: local-batch: merge cap, async worker probes, station-arrow clamp, Dependabot batch, per-stream retention, Recordings & Health ordering and Telegram notifier done; DB optimisation checked, no action needed; schedulable recording dropped; frontend login/user management stays open, not part of this run. Nothing pushed.)
+Last updated: 2026-10-23 (everything on local main pushed to origin on 2026-12-14, production now pulls it; production verification pending; Radio538 URL replaced by the user, all 24 local streams verified writing (2026-12-14); stall timeout + previous-hour kill deployed locally (246323c), Radio538 source found dead (HTTP 503); hang pattern traced to the 3 restarts in 7 minutes on 2026-12-13, fix scoped down to one ffmpeg timeout option plus an hourly kill of a stale process; log review after a week of running: confirmed that a stalled ffmpeg is never killed and blocks its stream forever (7 of 25 streams silent for 33 h locally), stale `recording` rows for a failing stream, StuBru ~190 s late start — see the three new open follow-ups under the simple-recorder section. Earlier: local-batch: merge cap, async worker probes, station-arrow clamp, Dependabot batch, per-stream retention, Recordings & Health ordering and Telegram notifier done; DB optimisation checked, no action needed; schedulable recording dropped; frontend login/user management stays open, not part of this run. Nothing pushed.)
 
 ## Current state
 
@@ -129,13 +129,13 @@ Follow-ups found while verifying (open):
       burst-on-connect buffer re-sends ~30 s that the primary already captured, so
       the parts overlap at the join. Fix idea: cap the merged output at 3600 s.
 - [x] **Worker blocks for minutes in the hourly waveform job** (fixed on
-      `local-batch`, not pushed). Handlers are async (`async-exec.js`, concurrency 2),
+      `local-batch`, pushed to origin 2026-12-14). Handlers are async (`async-exec.js`, concurrency 2),
       rows are only probed when missing, NULL or changed (size/mtime), metadata is
       written in batches of 25 short transactions, and shutdown waits for the
       running job. Local run: ~1 s instead of 3-4 min, worker stays healthy.
 - [x] Browser kept running a stale frontend bundle after a rebuild (the current
       hour then requested the removed `.live/` preview -> 404 -> "Failed to load
-      the recording"). Fixed locally (71c408d, not pushed): nginx sends
+      the recording"). Fixed (71c408d, pushed to origin): nginx sends
       `Cache-Control: no-cache` for index.html and long immutable caching for the
       hashed `/assets/`. An already-open tab still needs one reload.
 - [x] **HUNG ffmpeg blocks a stream forever (CONFIRMED 2026-12-14, severe). DONE 2026-12-14, commit 246323c.** After
@@ -185,6 +185,13 @@ Follow-ups found while verifying (open):
       replaced at the next start; the old handlers only delete their own entry.
       Local deploy 2026-12-14 11:46:57 CET: 23 ffmpegs running, all with the option.
       Earlier workaround: `docker compose restart recorder`.
+- [ ] **VERIFY ON PRODUCTION after the 2026-12-14 push** (stall timeout, hourly kill,
+      worker async probes, merge cap, reconcile migration): `docker compose exec
+      recorder ps -eo etimes,args | grep ffmpeg` shows every ffmpeg younger than
+      the current hour and with `-rw_timeout 20000000`; worker `healthy` during
+      the :05 job; `.part2` files from the deploy are merged at :05 (one file per
+      hour, <= 3600 s, waveform after the merge); the Streams table in Settings
+      shows hours growing again for the streams that stopped on 2026-12-07.
 - [ ] **Stale `recording` rows for a stream that never produces audio.** z100's
       source returns HTTP 502; each attempt inserts a `recording` row, then the
       attempt is removed ("left no usable audio") but the row stays: 443 rows, no
@@ -677,7 +684,7 @@ peak-file model revert, the Refresh-button removal) lives in [HISTORY.md](HISTOR
       per-station reorder. Frontend (StreamTable reorder) + the reorder persistence.
 
 ### Dependencies (Dependabot, all CI-green on GitHub)
-- [x] **Dependabot batch.** DONE on `local-batch` (448e9d1), pinned versions, kept local for testing before production; not pushed. #26 cross-spawn 7.0.6 -> 7.1.2 (api), #25 frontend
+- [x] **Dependabot batch.** DONE on `local-batch` (448e9d1), pinned versions, tested locally first, then pushed to origin on 2026-12-14. #26 cross-spawn 7.0.6 -> 7.1.2 (api), #25 frontend
       minor/patch group (11 updates), #22 @testing-library/jest-dom 6.9.1 -> 7.0.1
       (major, dev), #21 jsdom 30.1.3 -> 31.0.0 (major, dev). Plan: apply all four
       together on a local branch on top of the simple recorder, verify suites +
@@ -686,7 +693,7 @@ peak-file model revert, the Refresh-button removal) lives in [HISTORY.md](HISTOR
 
 ### Config / recording features
 - [x] **Per-stream retention instead of one global retention.** Each stream gets
-      DONE on `local-batch` (not pushed): `streams.retention_hours`, per-folder cleaner
+      DONE on `local-batch` (pushed to origin 2026-12-14): `streams.retention_hours`, per-folder cleaner
       window, editor field, backup export/import.
       its own log-retention window; the cleaner uses the per-stream value instead of
       the single global `log_retention`. Additive schema (a retention column on
@@ -715,7 +722,7 @@ peak-file model revert, the Refresh-button removal) lives in [HISTORY.md](HISTOR
       RecordingsHealth rows, reusing the country-order + sort_order helpers).
 
 ### Notifications
-- [x] **Build in notifications.** DONE on `local-batch` (not pushed): Telegram,
+- [x] **Build in notifications.** DONE on `local-batch` (pushed to origin 2026-12-14): Telegram,
       send-only (`sendMessage` over HTTPS; the app never polls the bot or sets a
       webhook, enforced by `telegram-no-polling.test.js`, so the same token can be
       shared with another bot program). Events: stream not recording >10 min (+
