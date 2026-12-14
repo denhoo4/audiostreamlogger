@@ -9,7 +9,7 @@ const { isValidFolder, isContainedPath } = require('./folder-utils');
 const recordingsDb = require('./recordings-db');
 const { resolveEncoding, outputOptionsFor, copyOutputOptions } = require('./encoding');
 const { detectSource, isCopyEligible } = require('./detect-source');
-const { decideStart, scanHour } = require('./supervise');
+const { decideStart, scanHour, isStaleEntry } = require('./supervise');
 const { cleanupEmptyAttempt } = require('./cleanup-attempt');
 const { bootCleanup } = require('./boot-cleanup');
 
@@ -63,6 +63,12 @@ const SUPERVISE_INTERVAL_MS = 60 * 1000;
 // (so the hour rollover has no ~60s gap); shorter runs wait for the 60s loop so
 // a source that closes instantly can never spin hot.
 const IMMEDIATE_RESTART_MIN_RUN_MS = 60 * 1000;
+// ffmpeg's -t only counts media time, so a source that goes silent would hang
+// ffmpeg forever. -rw_timeout (microseconds) makes any stalled read, including
+// HLS playlist/segment fetches, fail so the normal restart logic takes over.
+const INPUT_STALL_TIMEOUT_US = 20 * 1000 * 1000;
+// A stale previous-hour ffmpeg gets SIGKILL when SIGTERM did not end it by then.
+const STALE_KILL_GRACE_MS = 5000;
 
 // Streams with an ffmpeg in flight, keyed by folder. A folder is added
 // synchronously BEFORE any await/spawn and removed only after the attempt is
@@ -86,6 +92,7 @@ function spawnFfmpeg(item, outPath, durationSeconds, detected) {
     }
     let command = ffmpeg()
         .input(url)
+        .inputOptions('-rw_timeout', String(INPUT_STALL_TIMEOUT_US))
         .inputOptions('-user_agent', `'${name} Logger'`)
         .duration(durationSeconds);
     if (!copy) {
@@ -117,6 +124,23 @@ function syncRow(folder, stamp) {
     dbWrite('complete', (db) => recordingsDb.markComplete(db, { folder, stamp, sizeBytes: size }));
 }
 
+// SIGTERM a stale ffmpeg, SIGKILL if it is still alive after the grace period.
+function killStale(command) {
+    if (!command) {
+        return;
+    }
+    try {
+        command.kill('SIGTERM');
+    } catch (err) {
+        log.error('recorder: SIGTERM of stale ffmpeg failed:', err);
+    }
+    setTimeout(() => {
+        try {
+            command.kill('SIGKILL');
+        } catch { /* already gone */ }
+    }, STALE_KILL_GRACE_MS).unref();
+}
+
 // Start one recording for `item` if none is running and the hour has time left.
 // Shared by the hourly cron tick and the 60s loop.
 async function startIfIdle(item) {
@@ -128,11 +152,19 @@ async function startIfIdle(item) {
         log.error(`recorder: skipping stream ${item.name}: invalid folder ${JSON.stringify(folder)}`);
         return;
     }
-    if (running.has(folder)) {
-        return;
+    const existing = running.get(folder);
+    if (existing) {
+        if (!isStaleEntry(existing, currentHourStamp(new Date()))) {
+            return;
+        }
+        // A previous-hour ffmpeg is still alive (hung source): kill it and start fresh.
+        log.error(`recorder: ${item.name} (folder ${folder}) had a previous-hour ffmpeg still running; killed it.`);
+        running.delete(folder);
+        existing.intentionalStop = true;
+        killStale(existing.command);
     }
     // Mark running synchronously, before the first await.
-    const entry = { command: null, intentionalStop: false };
+    const entry = { command: null, intentionalStop: false, stamp: currentHourStamp(new Date()) };
     running.set(folder, entry);
     let spawned = false;
     try {
@@ -141,11 +173,15 @@ async function startIfIdle(item) {
         if (shuttingDown) {
             return;
         }
+        if (running.get(folder) !== entry) {
+            return; // replaced as stale while probing
+        }
         // Hour, time left and output name are all decided here, after the probe,
         // from one clock reading, so the file name always matches the hour.
         const now = new Date();
         const stamp = currentHourStamp(now);
         const secondsLeft = secondsUntilNextHour(now);
+        entry.stamp = stamp;
         const enc = resolveEncoding(item);
         const dir = path.join(AUDIO_BASE, folder);
         const found = scanHour(dir, folder, stamp);
@@ -186,7 +222,10 @@ async function startIfIdle(item) {
             } catch (err) {
                 log.error(`recorder: post-exit handling for ${folder} failed:`, err);
             }
-            running.delete(folder);
+            // Only remove our own entry: a stale-kill may have replaced it.
+            if (running.get(folder) === entry) {
+                running.delete(folder);
+            }
             if (entry.intentionalStop || shuttingDown) {
                 log.info(`recorder: ffmpeg for ${item.name} (folder ${folder}) stopped (${reason}).`);
                 return;
@@ -208,7 +247,7 @@ async function startIfIdle(item) {
     } catch (err) {
         log.error(`recorder: start for ${folder} failed:`, err);
     } finally {
-        if (!spawned) {
+        if (!spawned && running.get(folder) === entry) {
             running.delete(folder);
         }
     }

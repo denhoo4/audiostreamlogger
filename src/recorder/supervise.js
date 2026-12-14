@@ -65,4 +65,10 @@ function scanHour(dir, folder, stamp) {
     return { primary, parts };
 }
 
-module.exports = { decideStart, scanHour, MIN_REMAINING_SECONDS };
+// A running entry is stale when it belongs to an hour other than the current one
+// (its ffmpeg should have ended at the hour boundary). Entries without a stamp are never stale.
+function isStaleEntry(entry, currentStamp) {
+    return Boolean(entry && entry.stamp && entry.stamp !== currentStamp);
+}
+
+module.exports = { decideStart, scanHour, isStaleEntry, MIN_REMAINING_SECONDS };

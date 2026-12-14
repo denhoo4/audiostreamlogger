@@ -60,3 +60,23 @@ test('scanHour: finds primary and parts of this hour only', () => {
 test('scanHour: missing dir -> empty', () => {
     assert.deepStrictEqual(scanHour('/nonexistent-dir-xyz', 'a', '2026-10-23-14'), { primary: [], parts: [] });
 });
+const { isStaleEntry } = require('./supervise');
+test('isStaleEntry: same hour is not stale, previous hour is', () => {
+    assert.strictEqual(isStaleEntry({ stamp: '2026-10-23-14' }, '2026-10-23-14'), false);
+    assert.strictEqual(isStaleEntry({ stamp: '2026-10-23-13' }, '2026-10-23-14'), true);
+});
+test('isStaleEntry: missing entry or stamp is never stale', () => {
+    assert.strictEqual(isStaleEntry(undefined, '2026-10-23-14'), false);
+    assert.strictEqual(isStaleEntry({ command: null }, '2026-10-23-14'), false);
+});
+test('entry ownership guard: old handler leaves the new entry in place', () => {
+    const running = new Map();
+    const oldEntry = { stamp: 'a' };
+    const newEntry = { stamp: 'b' };
+    running.set('f', newEntry);
+    // same guard recorder.js uses in its end/error handler
+    if (running.get('f') === oldEntry) {
+        running.delete('f');
+    }
+    assert.strictEqual(running.get('f'), newEntry);
+});
