@@ -6,7 +6,7 @@ what was built and why, see [HISTORY.md](HISTORY.md); for how the system fits
 together see [ARCHITECTURE.md](ARCHITECTURE.md); for working style and preferences
 see [HANDOVER.md](HANDOVER.md).
 
-Last updated: 2026-10-23 (SLAM/100% NL/Radio 538 moved to the streamtheworld redirect URLs locally; login/user-management feature kicked off (questions pending); streamtheworld 503 resolved locally and in production via the redirect URLs; log check on 2026-12-15: 19 of 20 recording streams have 3598-3600 s hours, four streamtheworld mounts return 503 (config), StuBru hours are ~190 s short; everything on local main pushed to origin on 2026-12-14, production now pulls it; production confirmed working by the user; Radio538 URL replaced by the user, all 24 local streams verified writing (2026-12-14); stall timeout + previous-hour kill deployed locally (246323c), Radio538 source found dead (HTTP 503); hang pattern traced to the 3 restarts in 7 minutes on 2026-12-13, fix scoped down to one ffmpeg timeout option plus an hourly kill of a stale process; log review after a week of running: confirmed that a stalled ffmpeg is never killed and blocks its stream forever (7 of 25 streams silent for 33 h locally), stale `recording` rows for a failing stream, StuBru ~190 s late start — see the three new open follow-ups under the simple-recorder section. Earlier: local-batch: merge cap, async worker probes, station-arrow clamp, Dependabot batch, per-stream retention, Recordings & Health ordering and Telegram notifier done; DB optimisation checked, no action needed; schedulable recording dropped; frontend login/user management stays open, not part of this run. Nothing pushed.)
+Last updated: 2026-10-23 (login feature building on branch `user-login` with the decisions listed under the big-feature item; SLAM/100% NL/Radio 538 moved to the streamtheworld redirect URLs locally; login/user-management feature kicked off (questions pending); streamtheworld 503 resolved locally and in production via the redirect URLs; log check on 2026-12-15: 19 of 20 recording streams have 3598-3600 s hours, four streamtheworld mounts return 503 (config), StuBru hours are ~190 s short; everything on local main pushed to origin on 2026-12-14, production now pulls it; production confirmed working by the user; Radio538 URL replaced by the user, all 24 local streams verified writing (2026-12-14); stall timeout + previous-hour kill deployed locally (246323c), Radio538 source found dead (HTTP 503); hang pattern traced to the 3 restarts in 7 minutes on 2026-12-13, fix scoped down to one ffmpeg timeout option plus an hourly kill of a stale process; log review after a week of running: confirmed that a stalled ffmpeg is never killed and blocks its stream forever (7 of 25 streams silent for 33 h locally), stale `recording` rows for a failing stream, StuBru ~190 s late start — see the three new open follow-ups under the simple-recorder section. Earlier: local-batch: merge cap, async worker probes, station-arrow clamp, Dependabot batch, per-stream retention, Recordings & Health ordering and Telegram notifier done; DB optimisation checked, no action needed; schedulable recording dropped; frontend login/user management stays open, not part of this run. Nothing pushed.)
 
 ## Current state
 
@@ -789,14 +789,23 @@ peak-file model revert, the Refresh-button removal) lives in [HISTORY.md](HISTOR
       interaction. This is big enough for its own design-first workflow (likely split
       into: auth/OAuth + user model, then per-user starred-hours + cleaner exemption,
       then the frontend login + star UI). Do NOT start without a design pass.
-      STARTED (user, 2026-12-15): wants a login for the FRONTEND. Users can be
-      added manually (local accounts) or sign in with Google (Gmail) or Microsoft
-      (Outlook); the providers and the user list are configured in the admin
-      Settings screen. The Settings screen itself keeps working the old way: the
-      seeded admin user in the DB. Open questions sent to the user (allowed
-      accounts, what is protected incl. /audio via nginx auth_request, local
-      password handling, public URL/HTTPS for redirect URIs, whether starred
-      hours are in this round); design-first workflow comes before building.
+      IN PROGRESS (user, 2026-12-15) on branch `user-login` (worktree; local merge
+      only, not pushed). DECIDED: (1) frontend users are a separate concept from
+      the admin (separate table, cookie and middleware); the admin Settings screen
+      and its login stay exactly as they are and are NOT behind the new wall; an
+      admin session does not grant player access. (2) Everything else goes behind
+      the login: player data endpoints and `/audio/` (nginx `auth_request` to the
+      api). (3) Sign-in: local accounts (admin sets the password, user can change
+      it, no email/reset flow), Google, Microsoft. (4) Allow-list: the admin can
+      add email addresses in advance and allow whole domains; unknown accounts
+      that try to log in become "pending approval" for the admin to approve or
+      block. (5) Configured in Settings (providers, public base URL, domains,
+      session length, master switch "Require login for the player", default OFF
+      on upgrade so a deploy cannot lock everyone out). Production URL:
+      https://logger.dennisflix.nl (HTTPS). NOT in this round: starred/long-term
+      saved hours (stays below as the open part of this item), email sending,
+      self-registration. The user must create the Google and Microsoft apps
+      himself (docs/AUTH-SETUP.md will explain how).
 
 ## Remaining tech debt (lower priority)
 - HE-AAC (SBR) ADTS duration is measured with 2048 samples/frame (profile from ffprobe); verified on the 9703 stack. Open: hour-13 `.part2` merge and a `file_path` convention mismatch (`folder/file` from the worker vs bare name from the recorder) are cosmetic and unresolved.
