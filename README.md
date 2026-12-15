@@ -16,10 +16,10 @@ the tests see [docs/TESTING.md](docs/TESTING.md).
 
 | Service | Role |
 | --- | --- |
-| `recorder` | Records every stream with ffmpeg: one capture per stream starts at the top of the hour and a 60 s supervision loop restarts any stream that stopped. A restart writes `<folder>-<stamp>.part2`, `.part3`, ... which the worker merges back into the single hour file. |
-| `worker` | Runs one job at a time: cleaner (prune old recordings), peakfilegenerator (merges the previous hour's parts, then generates waveforms), reconcile (sync disk ↔ DB). |
-| `api` | Express backend; owns the SQLite database, auth, the admin screen's endpoints, the scheduler, and OpenAPI docs. Internal only. |
-| `frontend` | React + Vite SPA served by nginx, which also serves `/audio` and proxies the api (same-origin, no CORS). |
+| `recorder` | Records every stream with ffmpeg. At the hourly tick (minute `recorder_minute`, default `:00`) it starts one ffmpeg per stream that records until the end of the hour into `<folder>-<YYYY-MM-DD-HH>.<ext>`. A 60 s supervision loop starts any stream that is not running; when the hour's primary file already exists the restart goes into `<folder>-<stamp>.part2.<ext>`, `.part3`, ... which the worker merges back into one hour file. An attempt that captures no audio leaves no file. |
+| `worker` | Runs one job at a time: **cleaner** (prune old recordings), **peakfilegenerator** (merges the parts of past hours, then generates waveforms), **reconcile** (sync disk ↔ DB). |
+| `api` | Express backend; owns the SQLite database, admin and player auth, the admin screen's endpoints, the job scheduler, the Telegram monitor, and OpenAPI docs. Internal only (not published). |
+| `frontend` | React + Vite SPA served by nginx, which also serves `/audio` (behind an `auth_request` check) and proxies the api (same-origin, no CORS). |
 
 All configuration lives in a SQLite database at `./data/app.db`. There is no
 `settings.json` — it went to a better place, which is to say the database.
@@ -30,7 +30,8 @@ All configuration lives in a SQLite database at `./data/app.db`. There is no
 - Docker Compose v2 (the `docker compose` subcommand)
 
 That's the whole list. No Node, no ffmpeg, no audiowaveform on the host — the
-images bring their own.
+images bring their own (Node 26 on Debian bookworm; the frontend is served by
+nginx 1.29).
 
 ## Install and run
 
@@ -47,28 +48,75 @@ images bring their own.
    cp .env.example .env
    ```
 
-   These keys matter:
+   Variables read by Docker Compose (`.env` is gitignored):
 
-   - `PORT` — host port the web UI is published on (default `9703`).
-   - `SESSION_SECRET` — signs session cookies. Set a real value; if you leave it
-     empty the api falls back to an insecure dev secret and tells you so, loudly.
-   - `COOKIE_SECURE` — set to `true` only once you serve over HTTPS; leave `false`
-     for plain-http development (admin cookie only).
-   - `TRUST_PROXY_HOPS` — how many reverse proxies sit in front of the api:
-     `1` (default, just the bundled nginx) or `2` behind a TLS proxy such as
-     Nginx Proxy Manager. Needed for the player login, see below.
+   | Variable | Default | Meaning |
+   | --- | --- | --- |
+   | `PORT` | `9703` | Host port the web UI is published on. |
+   | `SESSION_SECRET` | insecure dev secret | Signs the admin session cookie. Set a real value; if it is empty the api falls back to a dev secret and logs a warning. |
+   | `COOKIE_SECURE` | `false` | Set to `true` once you serve over HTTPS (admin cookie only; the player cookie follows the configured public base URL). |
+   | `TRUST_PROXY_HOPS` | `1` | Reverse proxies in front of the api: `1` = just the bundled nginx, `2` = behind a TLS proxy such as Nginx Proxy Manager. Needed for correct client IPs (rate limits) with the player login. |
+
+   `AUTH_ALLOW_DISCOVERY_OVERRIDE` exists for the automated login e2e test only
+   (`docker-compose.e2e.yml`). It is **off by default and must never be set in
+   production**.
 
 3. Build and start the stack:
 
    ```sh
-   docker compose up --build
+   docker compose up -d --build
    ```
+
+   (Drop `-d` to follow the logs in the foreground; `Ctrl+C` then stops it.)
+   After pulling new code, run the same command again: it rebuilds and recreates
+   what changed. Always rebuild the whole stack after a frontend or api change.
 
 4. Open the web UI at `http://localhost:9703` (or whatever `PORT` you set).
 
 5. The admin screen is at `/settings`. On a fresh database it is seeded with a
    single admin account — username `admin`, password `admin`. Change that password
    immediately, before someone with better taste in passwords does it for you.
+
+Stop the stack with `docker compose down` (add nothing else; recordings and the
+database live in bind mounts and stay put).
+
+### Running on a server
+
+The same compose file runs on a server. Put a TLS-terminating reverse proxy in
+front of the `frontend` port, set `COOKIE_SECURE=true`, and set
+`TRUST_PROXY_HOPS=2` when that proxy is one extra hop (for example Nginx Proxy
+Manager). Keep proxy caching of assets off: the audio is login-gated. Disk use
+depends on the number of streams, their codecs and the retention window;
+Settings -> Recordings & health shows a storage estimate. Recreating the
+recorder container cuts the current hour, so redeploy it only when its source
+changed: see the selective-restart cronjob in [docs/HANDOVER.md](docs/HANDOVER.md).
+
+## Adding streams
+
+In `/settings` -> **Streams** add a stream: country, display name, stream URL,
+and the recording codec (`mp3`, `opus`, `aac`, `flac`, with a bitrate or bit
+depth). The folder name is derived from the display name for new streams. Use the
+**Test** button first: it checks that the URL answers like audio and, when it
+can, detects the source codec and suggests a matching setting. Optionally give
+the stream its own retention in hours (empty = the global retention). The
+recorder picks the stream up within a minute.
+
+Tips:
+
+- **DASH (`.mpd`) URLs are not supported.** Use the provider's HLS (`.m3u8`)
+  variant instead.
+- Prefer a provider's stable redirect URL over a resolved server URL, for
+  example `https://playerservices.streamtheworld.com/api/livestream-redirect/<MOUNT>`
+  or iHeart's `https://stream.revma.ihrhls.com/zc<id>`.
+- When the source codec equals the chosen codec the recorder stores the source
+  bytes unchanged (no re-encode); otherwise it transcodes.
+
+## Retention
+
+The cleaner deletes recordings older than the retention window. The default
+global window is **2 hours** (a fresh install does not keep much), changeable in
+`/settings` -> Jobs (hours, 1 to 8760). Each stream can override it with its own
+"retention (hours)" field. Raise it before you rely on recordings overnight.
 
 ## Player login (optional)
 
@@ -77,27 +125,32 @@ email + password accounts that the admin creates, Google, and Microsoft
 (personal and allowed work/school accounts). The admin adds email addresses or
 whole domains in advance, approves people who are waiting, and can block
 someone at any time. It is configured in `/settings` -> **Users & login** and is
-**off** until you switch on "Require login for the player". Step-by-step setup
-(Google Cloud, Microsoft Entra, redirect URIs, rollout order):
-[docs/AUTH-SETUP.md](docs/AUTH-SETUP.md).
-
-## Stopping
-
-`Ctrl+C` in the terminal running `docker compose up`, or:
-
-```sh
-docker compose down
-```
+**off** until you switch on "Require login for the player". The admin screen is
+never behind this wall. Step-by-step setup (Google Cloud, Microsoft Entra,
+redirect URIs, rollout order): [docs/AUTH-SETUP.md](docs/AUTH-SETUP.md).
 
 ## What you can do from `/settings`
 
-Add/edit/remove streams (with per-stream codec and retention, manual stream and country
-ordering, and a default stream), set branding, schedule and run jobs, watch a
-live job feed, review recording analysis and stream health, see a storage
-estimate, export/import a backup, and set up Telegram notifications (stream down,
-missing hour, full disk, failed job, unhealthy recorder), and manage who may
-open the player (Users & login).
-Full detail lives in [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md).
+Five tabs: **Streams** (add/edit/remove streams with per-stream codec and
+retention, manual stream and country ordering, a default stream), **Recordings &
+health** (per-stream analysis, stream health, storage estimate), **Jobs**
+(schedules, run now, live job feed, retention, worker status), **Users & login** (who may open
+the player), and **System** (title and favicon, JSON/DB backup and import,
+Telegram notifications for stream down, missing hour, full disk, failed job and
+unhealthy recorder, admin password). Full detail lives in
+[docs/ARCHITECTURE.md](docs/ARCHITECTURE.md).
+
+## Data on disk
+
+- `./audio/<folder>/<folder>-YYYY-MM-DD-HH.<ext>` — recordings (timezone
+  `Europe/Amsterdam`), each completed hour with a `.json` peak file. `<ext>` is the
+  stream's codec (`mp3`/`opus`/`aac`/`flac`). The recorder writes straight into
+  this file; if a capture drops mid-hour the next one goes into
+  `<folder>-<stamp>.partN.<ext>`, and the worker merges the parts into the single
+  file (hourly, before the waveform is made, capped at 3600 s). An hour is
+  therefore about 60 minutes minus a few start-up seconds; a gap is not padded.
+- `./data/app.db` — the one SQLite database. Bind-mounted, so it survives rebuilds.
+  Only `data/.gitkeep` is tracked in git.
 
 ## Documentation
 
@@ -105,26 +158,15 @@ The longer-form docs live in [`docs/`](docs/):
 
 - [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) — how the four services fit
   together, where configuration lives, and how to run it.
-- [docs/HISTORY.md](docs/HISTORY.md) — the story of what was built and why the
-  big decisions went the way they did.
-- [docs/TODO.md](docs/TODO.md) — what is still open right now.
-- [docs/HANDOVER.md](docs/HANDOVER.md) — working style, preferences, and
-  environment gotchas for the next developer.
-- [docs/TESTING.md](docs/TESTING.md) — the testing strategy and the exact
-  commands CI runs.
 - [docs/AUTH-SETUP.md](docs/AUTH-SETUP.md) — setting up the player login
   (Google, Microsoft, local accounts).
-
-## Data on disk
-
-- `./audio/<folder>/<folder>-YYYY-MM-DD-HH.<ext>` — recordings (timezone
-  `Europe/Amsterdam`), each with a `.json` peak file. `<ext>` is the stream's codec
-  (`mp3`/`opus`/`aac`/`flac`). The recorder writes straight into this file; if a
-  stream drops mid-hour the next capture goes into `<folder>-<stamp>.partN`, and the
-  worker merges the parts into the single file (hourly, before the waveform is made).
-  An hour with an unrecoverable gap is simply shorter.
-- `./data/app.db` — the one SQLite database. Bind-mounted, so it survives rebuilds.
-  Only `data/.gitkeep` is tracked in git.
+- [docs/TESTING.md](docs/TESTING.md) — the testing strategy and the exact
+  commands CI runs.
+- [docs/HANDOVER.md](docs/HANDOVER.md) — working style, preferences, deploy and
+  environment gotchas for the next developer.
+- [docs/TODO.md](docs/TODO.md) — what is open right now and known failure modes.
+- [docs/HISTORY.md](docs/HISTORY.md) — the story of what was built and why the
+  big decisions went the way they did.
 
 ## Development & tests
 
