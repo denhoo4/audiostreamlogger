@@ -8,13 +8,16 @@ system design lives in [ARCHITECTURE.md](ARCHITECTURE.md).
 
 ## Current state
 
-The modernization roadmap **and** the full frontend UI/UX overhaul (the Mantine
-house style, auto light/dark, the admin content reworks, the player restyle and
-fixes, manual country ordering, the peak-file model revert) are complete and merged
-to `origin/main`. Working tree clean, no dangling worktrees/branches of ours. The
-docs now live under `docs/` (this file, `HISTORY.md`, `ARCHITECTURE.md`, `TODO.md`,
-`TESTING.md`); only `README.md` stays in the repo root by GitHub convention. For
-what is still open, defer to [TODO.md](TODO.md) — don't track it here.
+The modernization roadmap, the frontend UI/UX overhaul, the simple recorder with
+part merge, per-stream retention, the Telegram monitor and the frontend login wall
+(local accounts, Google, Microsoft) are all merged to `origin/main`. Production
+(https://logger.dennisflix.nl, behind Nginx Proxy Manager) pulls from it. The login
+master switch is OFF after a deploy; the user still has to finish the Google and
+Microsoft app setup and switch it on (see [AUTH-SETUP.md](AUTH-SETUP.md)). The docs
+live under `docs/` (this file, `HISTORY.md`, `ARCHITECTURE.md`, `TODO.md`,
+`TESTING.md`, `AUTH-SETUP.md`); only `README.md` stays in the repo root by GitHub
+convention. For what is still open, defer to [TODO.md](TODO.md); don't track it
+here.
 
 ## Language
 
@@ -52,19 +55,24 @@ what is still open, defer to [TODO.md](TODO.md) — don't track it here.
   docker run --rm -v "$PWD/src/api":/app -w /app node:26-bookworm sh -c "npm ci && npm test"
   ```
 
-- **A live production stack runs on host port 9703.** Never bind 9703, and never
-  touch repo-root `./audio` or `./data`. Smoke tests use a throwaway temp dir, an
-  alternate port, and `-p <project>`, and tear down with `docker compose down`
-  (no `-v`).
+- **The user's own stack runs from the repo root on host port 9703** (the local
+  test stack, with its own `./audio` and `./data`; production is a separate remote
+  server, never touched from here). Never bind 9703, never restart or rebuild that
+  stack unasked, and never touch repo-root `./audio` or `./data`. Smoke tests use
+  a throwaway temp dir, an alternate port, and `-p <project>`, and tear down with
+  `docker compose down` (no `-v`).
 - `.env` is gitignored; `.env.example` is the committed template. The running stack
   needs a real `SESSION_SECRET` or it falls back to a dev secret with a warning.
+  Never print or paste `.env` contents or client secrets; refer to key names.
 
 ## Docker gotchas
 
-- The **recorder and worker images COPY source files individually**, so *any* new
-  `src/recorder` or `src/worker` module needs a matching `COPY` line in its
-  Dockerfile. Verify with a real `docker build`, not just `node --test` — a missing
-  `COPY folder-utils.js` once crashed the recorder at boot in production.
+- The **recorder image COPYs its source files individually** (`Dockerfile.recorder`
+  lists them one by one), so *any* new `src/recorder` module needs a matching
+  `COPY` line there. (`Dockerfile.worker` and `Dockerfile.api` copy the whole
+  service directory.) Verify with a real `docker build -f Dockerfile.recorder`
+  to a throwaway tag, not just `node --test` — a missing `COPY folder-utils.js`
+  once crashed the recorder at boot in production.
 - After a frontend or api change, **rebuild the whole stack**
   (`docker compose up -d --build`), not a single service. A stale image once
   rendered an "undefined" Stream Health panel.
@@ -78,8 +86,8 @@ the recorder, which means each unrelated frontend/api/worker deploy needlessly
 bounces the capture process and punches a hole in the current hour.
 
 To avoid that, the cronjob should only recreate services whose source actually
-changed, and bounce the recorder **only** when recorder source changed. Document
-the snippet below is the one the user keeps in their crontab; it is **not** applied
+changed, and bounce the recorder **only** when recorder source changed. The snippet
+below is the one the user keeps in their crontab; it is **not** applied
 automatically by this repo:
 
 ```sh
@@ -102,24 +110,28 @@ Why this matters:
 
 - A **frontend/api/worker-only deploy never touches the recorder** — the capture
   process keeps running across the deploy, so no hour is interrupted.
-- When the recorder *does* have to be recreated, `stop_grace_period: 15s` (above)
-  plus the 60 s supervision loop means a recreate loses only the **brief down-window**
-  (the next capture goes into a `.partN`), not the whole hour — you still get one
-  60-minute file with a short gap rather than a split recording (any `.partN` is merged by the worker).
+- When the recorder *does* have to be recreated, `stop_grace_period: 15s` (set on
+  the recorder service in `docker-compose.yml`, above the recorder's 8 s shutdown
+  grace) lets ffmpeg close its file cleanly, and the 60 s supervision loop restarts
+  the streams, so a recreate loses only the **brief down-window**: the next capture
+  goes into a `.partN` and the worker merges it back into one file for the hour
+  (the gap itself is not padded).
 - Keep this snippet in the crontab, not in the repo. The repo documents the intent;
   the host owns the schedule.
 
 ## Notifications
 
-The user is kept in the loop via a **Telegram bot** (token + chat id live in `.env`,
-never committed). Convention: send a short message at **workflow START and
-COMPLETION only** — not a running commentary.
+**Workflow status messages.** The user is kept in the loop via a **Telegram bot**
+(`TELEGRAM_BOT_TOKEN` and `TELEGRAM_CHAT_ID` in `.env`, never committed; the app
+itself does not read these two variables). Convention: send a short message at
+**workflow START and COMPLETION only** — not a running commentary.
 
 **Telegram setup for the app itself.** In Settings -> System -> Notifications enter
 the bot token (write-only, shown masked), the chat id, switch it on and use the
 test button. Create the bot with @BotFather and get the chat id by messaging the bot
 once. Events: stream down >10 min (+ recovery), missing hour, disk >85%, failed
-worker job, stale recorder heartbeat.
+worker job, stale recorder heartbeat. The monitor runs in the api and keeps its
+incident state in `notification_incidents`.
 
 **Never call `getUpdates` (or set a webhook) with this token.** The app is
 send-only (`sendMessage`), because the same token is shared with another bot
@@ -127,7 +139,16 @@ program and a second poller would steal its updates (HTTP 409). This is enforced
 by `src/api/test/telegram-no-polling.test.js`. So do not read the user's replies
 through the API either; the user answers in the Kiro chat.
 
-## Frontend login wall (branch `user-login`)
+## Dependency updates (Dependabot)
+
+Dependabot opens weekly PRs (`.github/dependabot.yml`). The working practice:
+apply the bumps locally on a branch with **pinned versions**, run the Docker test
+and build commands from [TESTING.md](TESTING.md) (and rebuild the images), merge
+to `main` and push; Dependabot then closes its own PRs. Major bumps (Mantine 9,
+TypeScript 7, wavesurfer 8, jsdom 31, jest-dom 7) were done this way. Check
+`gh pr list` for what is still open.
+
+## Frontend login wall
 Setup steps for Google/Microsoft and the rollout order are in
 [AUTH-SETUP.md](AUTH-SETUP.md); the design is in ARCHITECTURE.md ("Frontend login
 wall"). Things to know when touching it:
@@ -144,7 +165,11 @@ wall"). Things to know when touching it:
   override values are ignored and cannot be saved.
 - **`TRUST_PROXY_HOPS`** (compose env, default 1): production needs 2 (Nginx
   Proxy Manager -> frontend nginx -> api), otherwise all visitors share one IP
-  for rate limiting and the `Secure` flag can be wrong without a base URL.
+  for rate limiting and the `Secure` flag can be wrong without a base URL. The
+  production `.env` already has it set.
+- **Secrets**: provider client secrets and the Telegram token live in
+  `app_config`, are write-only in the API and left out of the JSON export and the
+  scrubbed `/api/backup/db` download; re-enter them after restoring a backup.
 - **nginx notes** (`src/frontend/nginx.conf`): `/audio/` uses `auth_request
   /_auth_check` -> api `GET /internal/auth/check` (204/401; api down => 500, so
   audio fails closed even with the switch off). `location /internal/ { return
@@ -171,8 +196,8 @@ wall"). Things to know when touching it:
 
 `.kiro/hooks/keep-docs-updated.json` keeps `docs/TODO.md` / `README.md` current (in
 English) on each prompt — expect `docs/TODO.md` to get touched automatically. Don't
-be surprised by an auto-edit there. (The hook was repointed to `docs/TODO.md` when
-the docs moved into `docs/`; `README.md` stays at the root.)
+be surprised by an auto-edit there. The other docs are not covered by the hook;
+update them with the change that makes them stale.
 
 ## GitHub & git
 
@@ -182,143 +207,25 @@ the docs moved into `docs/`; `README.md` stays at the root.)
 - **Never force-push. Never modify git config.**
 
 ## Known failure modes
-- **A silent source used to block a stream forever (fixed 2026-12-14).** ffmpeg `-t` only counts media time, so a stalled input never ended and `running` kept the stream blocked. Inputs now carry `-rw_timeout` (20 s) and a previous-hour ffmpeg is killed at the next start.
-- **The fragment model is gone (2026-10-23, branch `simple-recorder`).** The notes
-  below about `.inprogress` fragments, `buildTimeline`, `finalize-*`, `.live` previews
-  and silence padding describe a design that was replaced by an hourly start, a 60 s
-  supervision loop writing `.partN`, and a worker-side merge before the waveform. Keep
-  them only as background. Legacy `.partN` files are still read; `gap_seconds` /
-  `has_silence` stay in the DB but are no longer written.
 
-- **Recorder finalise crash-loop (fixed 2026-10-23, branch
-  `recorder-finalise-hotfix`).** After the hour-resilience redesign shipped, the
-  recorder crash-looped on boot: a pile of empty `.finalize.*` temp files, a
-  leftover `.inprogress` dir, and no recordings. Four root causes, all fixed:
-  (1) a floating `run.finally(cleanup)` in `finalizeIfNeeded`'s mutex left the
-  finalise rejection unhandled, which crashed node v26 (default
-  `--unhandled-rejections=throw`); (2) the `state.json` ledger referenced a
-  fragment missing on disk (`956-0.mp3`) and ffmpeg exited 1 on it; (3) each
-  crash leaked one `.finalize.*` temp; (4) the boot resume pass was `await`ed
-  before the current-hour catch-up, so a boot crash also blocked the current
-  hour. The fix: a fail-safe `finalize-sidecar.js` that validates every fragment
-  against the disk and turns a missing/zero-byte one into silence (hour stays
-  3600s), skips cleanly when nothing is usable, and removes its temp on failure;
-  a handled mutex cleanup; process-level `unhandledRejection`/`uncaughtException`
-  guards that log and keep running; a boot sweep of stale `.finalize.*` temps;
-  and a re-ordered boot IIFE (current hour first, past-hour resume best-effort
-  after). **Recovery:** the fixed recorder self-recovers on next boot — it sweeps
-  the stale `.finalize.*` temps and treats the missing fragment as silence (or
-  skips the hour if nothing is usable), no manual action required. If you want to
-  clean up by hand instead, it is SAFE to delete the empty `.finalize.*` temp
-  files under each `audio/<stream>/` folder (they are failed finalise temps,
-  never a finished recording) and to delete a stale
-  `audio/<stream>/.inprogress/<past-hour-stamp>/` dir whose referenced fragments
-  are gone (the hour cannot be reconstructed). Do NOT delete the current hour's
-  `.inprogress/<stamp>/` or any finished `<stream>-<stamp>.<ext>` primary file.
+The current list (with open issues) lives in [TODO.md](TODO.md#known-failure-modes).
+Lessons worth keeping in mind when touching the recorder:
 
-- **Fragment duration MUST be measured from the encoded file, never wall-clock;
-  finalise/preview MUST exclude the open fragment (fixed 2026-10-23, branch
-  `finalise-duration-fix`).** The recorder used to store each fragment's
-  `actualDuration` as `(Date.now()-startedAtMs)/1000` — the WALL-CLOCK time
-  ffmpeg ran. On a STALLING source ffmpeg stays alive far longer than the audio
-  it captured, so that value overshot the real length by a VARIABLE factor
-  (~3x-5.5x measured on the live stack: `joe_nl 40-0.aac` 158s stored vs 28.9s
-  real; a healthy `ehr_fm` hour was 3600 vs 3595, correct — which is how you tell
-  it apart from a bitrate constant). `buildTimeline` tiles each fragment by its
-  stored duration, so an inflated value broke the concat and overran the live
-  preview. **Lesson: the encoded file is the ONLY authority for a fragment's
-  length.** `closeFragment` now calls `measure-duration.js` to probe the file
-  when the fragment closes — ffprobe `format=duration` for mp3/opus/flac, and for
-  raw ADTS `.aac` a frame count (`nb_read_frames*1024/sample_rate`, AAC-LC) since
-  ADTS has no reliable container duration (the same ~16x trap the worker's
-  `probeDurationSeconds` avoids). The probe returns `null` (never throws) on
-  failure so capture falls back to the logged wall-clock estimate rather than
-  crashing. Separately, `buildTimeline` now DROPS any `status:"open"` fragment
-  (a missing `status` counts as closed for legacy sidecars) at the single pure
-  choke point both the canonical finalise AND the live preview go through —
-  feeding a still-growing file to ffmpeg previously hung it >120s. The open
-  fragment's range simply becomes silence; it finalises correctly once ffmpeg
-  closes it at the hour boundary and its measured duration is stored. The guard
-  only fires if the fragment's `status` actually REACHES `buildTimeline`, so
-  `finalize-sidecar.js`'s `rawFragments` projection MUST forward `status: f.status`
-  (it is easy to drop when re-shaping fragments) — without it the canonical
-  finalise silently tiles a crash-orphaned open fragment by its inflated
-  `plannedDuration`, which is the exact regression that reaches a PAST hour the
-  recorder was SIGKILLed on before `closeFragment` ran.
-  **Temp hygiene:** `writeLivePreview` now removes its `.live-tmp.*` on any
-  failure (mirroring `finalize-sidecar.js`'s `.finalize.*` cleanup), and the boot
-  sweep (`sweep-temps.js`) ages out BOTH `.finalize.*` (under the folder) and
-  `.live-tmp.*` (under the folder's `.live/`) backlogs — it only touches
-  configured, contained stream folders, so orphan folders from an old naming
-  scheme keep their stale temps (harmless, out of the sweep's scope). Note the
-  live-preview tick does not guard against overlapping runs for the same stream,
-  so a stream whose elapsed-window re-encode takes longer than the ~2.5min tick
-  can show a few concurrent in-flight `.live-tmp.*` — these are active encodes
-  that rename on completion, not leaks, and any genuine orphan is cleared on the
-  next boot sweep.
-
-- **The CANONICAL finalise must CLOSE+MEASURE the final open fragment, not
-  exclude it — only a crash-orphaned open fragment is dropped (fixed 2026-10-23,
-  branch `finalise-silence-fix`).** The `finalise-duration-fix` above added the
-  `status:"open"` exclusion to `buildTimeline` as the shared choke point. But a
-  HEALTHY stream records the WHOLE hour as ONE fragment that stays `status:"open"`
-  right up until its ffmpeg ends and `closeFragment()` measures the real length —
-  and the canonical hour-boundary / cron-backstop finalise can build its timeline
-  while that final fragment is STILL open. Forwarding `status` into `buildTimeline`
-  on the canonical path (commit `9375e53`) therefore made the exclusion fire on
-  EVERY normal hour: the final fragment was dropped, nothing remained, and the
-  whole hour was silence-padded to 3600 s (proven: `npo_radio_1-2026-11-07-15.mp3`
-  mean/max volume -91.0 dB — pure digital silence — while the live source was fine).
-  **Lesson: `open` does not mean "skip" on the canonical finalise; it means
-  "close + measure it first".** The distinction is MEASURABILITY, not the status
-  flag alone: a normal final fragment has a real, measurable encoded length on
-  disk; a crash-orphaned one (a PAST hour SIGKILLed before `closeFragment` ran)
-  does not. So `finalizeIfNeeded` now, BEFORE building the timeline, (1) stops +
-  awaits this hour's live capture via the bounded `stopLiveCaptureForHour`
-  (SIGTERM marked intentional so its `closeFragment()` runs and measures the real
-  length), then (2) calls `closeOpenFragments(workDir)` (in `inprogress.js`),
-  which measures each still-open fragment via `measureFragmentDuration`: a finite
-  > 0 result flips it to `closed` + real `actualDuration` (→ INCLUDED); a `null`
-  result LEAVES it open (→ still EXCLUDED → its range becomes silence). Both steps
-  are bounded and best-effort (never throw, never hang) so the fail-safe contract
-  holds. `buildTimeline` itself is UNCHANGED. (SUPERSEDED by the live-preview fix
-  below: the LIVE PREVIEW no longer relies on `buildTimeline`'s open-exclusion —
-  it measures-in-place and INCLUDES the open fragment. See the next note.)
-
-- **The LIVE PREVIEW must MEASURE-IN-PLACE and INCLUDE the open fragment — it must
-  NOT reuse `buildTimeline`'s open-exclusion (fixed 2026-10-23, branch
-  `live-preview-silence-fix`).** The exact same healthy-stream shape that broke the
-  canonical finalise ALSO broke the live preview, but it needs the OPPOSITE fix.
-  Mid-hour a healthy stream's ONLY fragment is `status:"open"` (the one unbroken
-  capture of the hour). `writeLivePreview` routed `state.fragments` straight through
-  the shared `buildTimeline`, whose `!f.open` filter dropped that single open
-  fragment, so the preview's whole elapsed span became silence (proven:
-  `npo_radio_1/.live/2026-11-07-17.mp3` mean/max -91.0 dB while the open fragment
-  `181-0.mp3` was -17.5 dB real audio). **Lesson: the open-exclusion in
-  `buildTimeline` exists ONLY for the canonical crash-orphan case (a PAST hour's
-  open fragment that can never be measured); it is WRONG for the live preview,
-  where the open fragment is the current hour's real, measurable, growing audio.**
-  Fix (in the live-preview path only, `buildTimeline` UNCHANGED): `writeLivePreview`
-  now calls a new pure, exported `includeOpenFragments(fragments, measure, workDir,
-  stateExt)` BEFORE `buildTimeline`. For each still-open fragment it stats the file
-  (skipping missing/zero-byte) and MEASURES it IN PLACE to its CURRENT encoded
-  length via `measureFragmentDuration`, then emits an IN-MEMORY CLONE flipped to
-  `status:"closed"` with a rounded `actualDuration` so `buildTimeline` includes it.
-  It does NOT close the fragment, flip the on-disk sidecar status, or disturb the
-  ongoing ffmpeg capture — ONLY the canonical boundary finalise persists the close.
-  A missing / zero-byte / unreadable / unmeasurable (`measure` → `null`) open
-  fragment is LEFT OPEN → excluded → silence (the safe orphan fallback preserved).
-  The measure is a BOUNDED, non-blocking read: `measureFragmentDuration` forwards a
-  hard `timeout` + `maxBuffer` (`deps.execOptions`, default `{timeout:10000,
-  maxBuffer:1MiB}`) to every `execFileSync`, so an ffprobe of the growing file reads
-  only up to current EOF and can never hang/OOM the preview tick (the earlier >120s
-  hang mode). So the CORRECTED rule is:
-  **live preview = MEASURE-IN-PLACE + INCLUDE the open fragment (bounded read, never
-  close it); canonical finalise = close + measure + include; only a genuinely
-  crash-orphaned (unmeasurable) open fragment is dropped to silence; `buildTimeline`'s
-  open-exclusion is for the canonical crash-orphan case ONLY.** When touching either
-  path, keep the two semantics split in the CALLERS — never make the live preview
-  wait for EOF, and never reintroduce a blanket open-exclusion on the canonical side.
+- **A silent source used to block a stream forever (fixed 2026-12-14).** ffmpeg
+  `-t` only counts media time, so a stalled input never ended and `running` kept the
+  stream blocked. Inputs now carry `-rw_timeout` (20 s) and a previous-hour ffmpeg is
+  killed at the next start. Do not remove either.
+- **The fragment model is gone (branch `simple-recorder`).** `.inprogress`
+  fragments, the `state.json` sidecar, `buildTimeline`/`finalize-*`, `.live`
+  previews and silence padding were replaced by an hourly start, a 60 s supervision
+  loop writing `.partN`, and a worker-side merge before the waveform. If a note
+  elsewhere mentions them, it is history. The regressions that drove the
+  decision, and the lessons (measure real audio, never trust wall-clock; "open"
+  does not mean "skip"; do not reuse one exclusion rule for two different paths),
+  are written up in [HISTORY.md](HISTORY.md#the-fragment-model-and-its-removal).
+  Legacy `.partN` files are still read; `gap_seconds`/`has_silence` stay in the
+  DB but are no longer written.
+- **Do not add a recorder module without its `COPY` line** (see Docker gotchas).
 
 ## Tone & relationship
 
@@ -329,7 +236,7 @@ conversation in Dutch.
 
 ## What's next
 
-See [TODO.md](TODO.md). In short: AAC stream support with a Test auto-detect of the
-stream's native format (MP3 192 kbps fallback), the mobile player button layout, and
-the mobile current-hour seek bug are the in-flight items; the shared
-`loadSettings()`/`validateMinute()` nit is the remaining lower-priority tech debt.
+See [TODO.md](TODO.md): production verification of the login rollout and the
+Google/Microsoft app setup (user), per-user starred/long-term saved hours (needs a
+design pass), the StuBru ~57 min hours and stale `recording` rows follow-ups, new
+streams to add, and the queued tech debt.

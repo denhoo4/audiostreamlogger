@@ -20,6 +20,10 @@ in each service rather than introducing a new framework.
 
 ## Where tests live
 
+Counts at 2026-10-23 on `main` (`b41a84f`), run inside Docker: api 493, worker
+112 (10 of them need ffmpeg/audiowaveform and are skipped in a plain Node image,
+all 112 pass inside the worker image), recorder 112, frontend 208 (20 files).
+
 | Service          | Location                          | Runner        |
 | ---------------- | --------------------------------- | ------------- |
 | api              | `src/api/test/*.test.js`          | `node --test` |
@@ -129,8 +133,9 @@ bash scripts/e2e-auth.sh
 $COMPOSE down
 ```
 
-It checks 401 without a cookie on audio, peaks, `.live`, `/api/settings*` and
-the selection export; local and mock-IdP login; `Range: bytes=0-1023` and
+It checks 401 without a cookie on audio, peaks, a hidden-folder path
+(`.live/...`, just a fixture file: nginx serves any static path under `/audio/`),
+`/api/settings*` and the selection export; local and mock-IdP login; `Range: bytes=0-1023` and
 `bytes=1000-` with the exact `Content-Range`; a growing file; block -> 401 on
 the next request; `/internal/auth/check` and `/_auth_check` 404; step `xfh`
 (uses `curl -H 'Host: internal'` against the stack URL, with
@@ -169,7 +174,7 @@ The host has no Node installed; backend tests run inside the `node:26-bookworm`
 image that the services already use. The frontend tests run the same way. The
 commands below mirror exactly what CI runs.
 
-Backend (per service):
+Backend (per service; the worker has no dependencies, so `npm ci` is a no-op there):
 
 ```bash
 cd src/api      && npm ci && npm test   # node --test
@@ -177,21 +182,36 @@ cd src/worker   && npm ci && npm test
 cd src/recorder && npm ci && npm test
 ```
 
-Frontend:
+Frontend (`npm run build` is `tsc -b && vite build`):
 
 ```bash
 cd src/frontend && npm ci && npm run build && npm run test -- --run
 ```
 
-Inside a container, for example:
+On the host (no Node), run the same thing inside a container, for example:
 
 ```bash
 docker run --rm -v "$PWD/src/api":/app -w /app node:26-bookworm \
   bash -lc "npm ci && node --test"
+docker run --rm -v "$PWD/src/frontend":/app -w /app node:26-bookworm \
+  bash -lc "npm ci && npx tsc -b && npx vite build && npx vitest run"
 ```
 
-(The api image also installs `python3 make g++` to build the `argon2` native
-addon during `npm ci`.)
+`npm ci` writes `node_modules` (and the frontend `dist`) into the mounted
+directory as root; delete them afterwards (also from inside a container). Both
+are gitignored. The worker tests that need ffmpeg/audiowaveform run for real
+inside the built worker image (`docker build -f Dockerfile.worker -t tmp-worker .`
+then `docker run --rm tmp-worker node --test`).
+
+(The `node:26-bookworm` image already carries `python3 make g++`, which the
+`argon2` native addon needs during `npm ci`; `Dockerfile.api` installs them
+explicitly.)
+
+Image-level checks that `node --test` cannot give you: build each image
+(`docker build -f Dockerfile.<service> -t tmp-<service> .`, never over the running
+stack's tags), and for the frontend run `nginx -t` in the built image. A new
+recorder module needs a matching `COPY` line in `Dockerfile.recorder`; a
+`require` of every module inside the built recorder image proves it.
 
 ## Coverage
 
