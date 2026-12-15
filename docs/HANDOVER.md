@@ -127,6 +127,46 @@ program and a second poller would steal its updates (HTTP 409). This is enforced
 by `src/api/test/telegram-no-polling.test.js`. So do not read the user's replies
 through the API either; the user answers in the Kiro chat.
 
+## Frontend login wall (branch `user-login`)
+Setup steps for Google/Microsoft and the rollout order are in
+[AUTH-SETUP.md](AUTH-SETUP.md); the design is in ARCHITECTURE.md ("Frontend login
+wall"). Things to know when touching it:
+- **Cookies**: `connect.sid` = admin (express-session, unchanged), `als_user` =
+  frontend user (opaque token, SHA-256 in `app_user_sessions`), `als_oidc` = the
+  OIDC flow's browser binder (path `/auth/app/oidc/`, 10 minutes). An admin
+  cookie never opens the player and vice versa.
+- **Master switch** `auth_require_login` defaults to off; turning it off is the
+  rollback. Only the admin can change it (Settings -> Users & login).
+- **Test-only env var `AUTH_ALLOW_DISCOVERY_OVERRIDE=1`**: lets the stored
+  `auth_*_discovery_override` URLs redirect OIDC discovery to the mock IdP. It is
+  read once at api start, logs a loud warning, and is set ONLY by
+  `docker-compose.e2e.yml`. Never set it in production; without it the stored
+  override values are ignored and cannot be saved.
+- **`TRUST_PROXY_HOPS`** (compose env, default 1): production needs 2 (Nginx
+  Proxy Manager -> frontend nginx -> api), otherwise all visitors share one IP
+  for rate limiting and the `Secure` flag can be wrong without a base URL.
+- **nginx notes** (`src/frontend/nginx.conf`): `/audio/` uses `auth_request
+  /_auth_check` -> api `GET /internal/auth/check` (204/401; api down => 500, so
+  audio fails closed even with the switch off). `location /internal/ { return
+  404; }` must stay, otherwise the SPA fallback answers `/internal/*` with 200.
+  Every `proxy_pass` uses `$api_upstream` with `resolver 127.0.0.11` so an api
+  recreate is picked up without restarting the frontend; never add a literal
+  `proxy_pass http://api:3000` (`nginx-conf.test.js` fails on it). `$fwd_host` /
+  `$fwd_proto` maps keep a TLS proxy's `X-Forwarded-Host`/`-Proto`;
+  `/auth/app/oidc/` has `access_log off` because the callback query carries the
+  code and state. Run `nginx -t` in the built frontend image after any change.
+- **Tests**: `node --test` loads every `.js` under `src/api/test/`, including
+  `test/helpers/`. Helpers must not do work at load time;
+  `mock-oidc-server.js` only listens with `--serve` (a listening helper once hung
+  the whole suite).
+- **e2e**: `scripts/e2e-auth.sh` needs the stack started with
+  `docker-compose.e2e.yml` and the seeded admin (or `ADMIN_USER`/
+  `ADMIN_PASSWORD`). Run it on a throwaway project (`-p asl-e2e`, other `PORT`,
+  temp data/audio via an extra compose file), not on the 9703 stack: it stops
+  and recreates the api.
+- Real Google/Microsoft apps cannot be exercised by agents; use the manual
+  checklist at the end of AUTH-SETUP.md.
+
 ## Docs hook
 
 `.kiro/hooks/keep-docs-updated.json` keeps `docs/TODO.md` / `README.md` current (in

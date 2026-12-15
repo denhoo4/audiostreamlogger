@@ -1,0 +1,30 @@
+# TEST-ONLY override for scripts/e2e-auth.sh. Never use in production.
+#
+#   docker compose -f docker-compose.yml -f docker-compose.e2e.yml up -d --build --wait
+#
+# - api: AUTH_ALLOW_DISCOVERY_OVERRIDE=1 lets the OIDC discovery URL point at the
+#   mock IdP below (the api logs a loud warning at boot).
+# - mock-idp: the mock OIDC provider from src/api/test/helpers/mock-oidc.js, run
+#   from the api image. It must join web-network (the only network the api is
+#   on) so the api can resolve "mock-idp". Published on 127.0.0.1:9810 so host
+#   curl calls can follow the authorize redirect with
+#   `--resolve mock-idp:9810:127.0.0.1`.
+services:
+  api:
+    environment:
+      - AUTH_ALLOW_DISCOVERY_OVERRIDE=1
+  mock-idp:
+    build:
+      context: .
+      dockerfile: Dockerfile.api
+    command: ["node", "test/helpers/mock-oidc-server.js", "--serve"]
+    restart: "no"
+    networks:
+      - web-network
+    ports:
+      - "127.0.0.1:9810:9810"
+    healthcheck:
+      test: ["CMD", "node", "-e", "require('http').get('http://localhost:9810/jwks',r=>process.exit(r.statusCode===200?0:1)).on('error',()=>process.exit(1))"]
+      interval: 5s
+      timeout: 3s
+      retries: 10

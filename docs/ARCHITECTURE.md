@@ -81,10 +81,14 @@ with the spawn buffer sized for the ~635 MB/hour decoded WAV), because
 The Express service and **owner of the database**. It:
 
 - owns the SQLite schema and every config/stream/job/schedule write;
-- handles authentication (login/logout/me/change-password) over a server-side,
-  revocable SQLite-backed session store;
-- serves the public stream list (`GET /api/settings`) and the recordings browse
-  tree (`GET /api/settings2`), plus stream CRUD behind `requireAuth`;
+- handles admin authentication (login/logout/me/change-password) over a
+  server-side, revocable SQLite-backed session store;
+- handles **frontend-user** login for the player (see "Frontend login wall"
+  below): local accounts, Google and Microsoft OIDC, an allow-list with pending
+  approval, and the nginx `auth_request` check;
+- serves the stream list (`GET /api/settings`) and the recordings browse tree
+  (`GET /api/settings2`), behind `requireUser` (open while the login switch is
+  off), plus stream CRUD behind `requireAuth`;
 - runs the advisory **Test** probe (`POST /api/streams/test-url`): besides
   reachability it ffprobes a confirmed terminal 2xx for the source codec/bitrate
   and returns a `suggested` quality the admin Streams editor pre-fills (the
@@ -105,13 +109,22 @@ The Express service and **owner of the database**. It:
   `recordings` rows.
 
 It listens internally on port 3000 and is **not** published to the host.
+App assembly lives in `src/api/app.js` (`createApp({db})`); `index.js` only does
+the DB bootstrap, timers and `listen`. Every router is mounted through the
+recording helper in `lib/mounter.js` so the route-classification test can walk
+the real app.
 
 ### frontend (`src/frontend/`)
 
 A React + Vite single-page app, built to static assets and served by nginx. The
-same nginx config serves the recorded audio under `/audio` and
-reverse-proxies `/api`, `/util`, and `/auth` to the api service, so the whole app
-is **same-origin** (no CORS). The admin screen lives at `/settings`.
+same nginx config serves the recorded audio under `/audio` (each request first
+passes an `auth_request` subrequest to the api) and reverse-proxies `/api`,
+`/util`, and `/auth` to the api service, so the whole app is **same-origin** (no
+CORS). The admin screen lives at `/settings` and is never behind the player's
+login wall. The player is wrapped in `UserAuthProvider` + `AuthGate`
+(`src/frontend/src/auth/`): it shows the login page while login is required and
+the visitor is not signed in, and an explicit error screen with Retry when the
+auth bootstrap fails (never the player).
 
 UI styling is built on **Mantine** (`@mantine/core` + `@mantine/hooks`, plus
 `@mantine/dates` for the player calendar and `@tabler/icons-react`), with a
@@ -124,6 +137,54 @@ browser" always wins. A thin shared `src/ui/` layer (`Panel`, `StatusBadge`,
 `AsyncState`) carries the house conventions. The header brand name is driven by the
 configured `app_title`. The player's stream picker groups stations under
 non-selectable country `<optgroup>` headers in the configured country order.
+
+## Frontend login wall
+
+Two separate identity systems:
+
+| | Admin | Frontend user |
+|---|---|---|
+| Tables | `users`, `sessions` | `app_users`, `app_user_identities`, `app_user_sessions`, `app_oidc_flows` |
+| Cookie | `connect.sid` (express-session) | `als_user` (opaque token; only its SHA-256 is stored) |
+| Middleware | `requireAuth` | `requireUser` (`auth/require-user.js`) |
+| Guards | `/settings`, all admin API routes | `GET /api/settings`, `GET /api/settings2`, `POST /util/selection-export`, everything under `/audio/` |
+
+An admin session never opens the player and a user session never opens admin
+routes. The authoritative route table is `src/api/auth/route-classes.js`
+(`public`/`user`/`session`/`admin`/`internal`).
+
+- **Master switch** `auth_require_login` (default off): while off,
+  `requireUser` and the nginx check let everyone through, so an upgrade changes
+  nothing until the admin turns it on.
+- **nginx**: `location /audio/` runs `auth_request /_auth_check`, an internal
+  location that proxies to `GET /internal/auth/check` (204 allow, 401 deny;
+  api down => 500, fail closed). The static file is then served by nginx as
+  before, so `Range`/206 and the growing current-hour file are unaffected.
+  `location /internal/ { return 404; }` keeps the check unreachable from
+  outside. The api is addressed through `set $api_upstream` + `resolver
+  127.0.0.11`, so an api recreate does not leave nginx on a stale IP. Two
+  `map`s keep a TLS proxy's `X-Forwarded-Proto`/`X-Forwarded-Host`.
+- **Sign-in** (`routes/app-auth.js`): `POST /auth/app/login` (argon2id, constant
+  time for unknown users, rate limits per IP and per (email, IP)),
+  `GET /auth/app/oidc/:provider/start|callback` (`auth/oidc.js`: code flow +
+  PKCE + state + nonce + browser binder cookie `als_oidc`, `jose` verification;
+  provider claim policies in `auth/oidc-policy.js`), `GET /auth/app/config|me`,
+  `POST /auth/app/logout|change-password`. Every new session gets a new token;
+  sessions slide (at most one write per 5 minutes) up to the configured days,
+  capped at 90 days.
+- **Allow-list** (`auth/user-service.js`): admin-added emails are `active`;
+  unknown verified Google/Microsoft accounts become `active` when their domain
+  is allowed, else `pending` (max 200). The first sign-in links the identity
+  `(provider, tenant, subject)`; afterwards that link, not the email, decides.
+  Microsoft work/school tenants must be listed explicitly.
+- **Admin API** `/api/admin/auth/*` (`routes/admin-auth.js`): settings (secrets
+  write-only, reported as `secretConfigured`) and user management. All
+  state-changing calls under `/auth/app/*` and `/api/admin/auth/*` pass the
+  Origin guard (JSON body + matching `Origin`/`Referer`).
+- **Settings UI**: tab "Users & login" (`settings/UsersLoginSettings.tsx`) plus
+  a page-wide "Login is off" banner and a pending badge on the tab.
+
+Setup for Google/Microsoft: [AUTH-SETUP.md](AUTH-SETUP.md).
 
 ## How the services communicate
 
@@ -174,8 +235,21 @@ in the SQLite database at `./data/app.db`:
   alpha-2 codes the player and admin Streams table honour), and the worker's
   informational heartbeat/status rows (the recorder also writes
   `recorder_last_heartbeat`), and the Telegram settings (`telegram_enabled`,
-  `telegram_bot_token` (secret, write-only, not in the backup export),
-  `telegram_chat_id`, `telegram_events`).
+  `telegram_bot_token` (secret, write-only, not in either backup download),
+  `telegram_chat_id`, `telegram_events`), and the frontend-login settings:
+
+  | Key | Meaning |
+  |---|---|
+  | `auth_require_login` | master switch, `true`/`false` (absent = off) |
+  | `auth_public_base_url` | origin used for OIDC redirect URIs and the `Secure` cookie flag |
+  | `auth_allowed_domains` | comma list; verified emails on these domains need no approval |
+  | `auth_session_days` | 1..90, default 30 |
+  | `auth_google_enabled` / `_client_id` / `_client_secret` | Google provider (secret write-only) |
+  | `auth_microsoft_enabled` / `_client_id` / `_client_secret` / `_tenant` / `_allowed_tenants` | Microsoft provider |
+  | `auth_*_discovery_override` | test-only, honoured only with `AUTH_ALLOW_DISCOVERY_OVERRIDE=1` |
+- `app_users`, `app_user_identities`, `app_user_sessions`, `app_oidc_flows` —
+  frontend users, their linked Google/Microsoft identities, their sessions
+  (token hashes) and in-flight OIDC flows (single use, 10 minutes).
 - `notification_incidents` — persisted de-duplication state for the Telegram
   monitor (`src/api/notify/`, runs in the api every 60 s). It is send-only
   (`sendMessage`) and never polls Telegram.
@@ -187,7 +261,9 @@ git.
 
 Host-level configuration lives in `.env` (copied from `.env.example`): `PORT`
 (published web port, default 9703), `SESSION_SECRET` (cookie signing secret; an
-insecure dev fallback is used with a warning if unset), and `COOKIE_SECURE`.
+insecure dev fallback is used with a warning if unset), `COOKIE_SECURE` (admin
+cookie only), and `TRUST_PROXY_HOPS` (reverse proxies in front of the api:
+1 = frontend nginx only, 2 with a TLS proxy in front; see AUTH-SETUP.md).
 
 ## Data volume & backup
 
@@ -198,9 +274,17 @@ insecure dev fallback is used with a warning if unset), and `COOKIE_SECURE`.
 - `./data/app.db` — the single SQLite database described above.
 
 From the admin screen (all `requireAuth`): **export** a JSON backup of streams +
-an allowlist of safe config, or download the raw DB file; **import** a JSON
+an allowlist of safe config, or download the DB file; **import** a JSON
 backup back. Import upserts streams by `folder` and applies only allowlisted
 config keys — it **never** touches users or sessions.
+
+The DB download is a **scrubbed copy**: `VACUUM INTO` a private temp dir, then
+with `PRAGMA secure_delete = ON` delete frontend sessions, OIDC flows, admin
+sessions, frontend-user password hashes, every `auth_*` key and the Telegram
+token, then `VACUUM`, then stream and delete it. The admin `users` hash is kept
+so a restore can log in. After a restore, re-enter provider secrets, user
+passwords and the Telegram token. `backup-auth.test.js` byte-scans the download
+for sentinel secrets.
 
 ## How to run
 

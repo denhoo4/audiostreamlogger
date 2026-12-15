@@ -47,13 +47,16 @@ images bring their own.
    cp .env.example .env
    ```
 
-   Three keys matter:
+   These keys matter:
 
    - `PORT` — host port the web UI is published on (default `9703`).
    - `SESSION_SECRET` — signs session cookies. Set a real value; if you leave it
      empty the api falls back to an insecure dev secret and tells you so, loudly.
    - `COOKIE_SECURE` — set to `true` only once you serve over HTTPS; leave `false`
-     for plain-http development.
+     for plain-http development (admin cookie only).
+   - `TRUST_PROXY_HOPS` — how many reverse proxies sit in front of the api:
+     `1` (default, just the bundled nginx) or `2` behind a TLS proxy such as
+     Nginx Proxy Manager. Needed for the player login, see below.
 
 3. Build and start the stack:
 
@@ -66,6 +69,17 @@ images bring their own.
 5. The admin screen is at `/settings`. On a fresh database it is seeded with a
    single admin account — username `admin`, password `admin`. Change that password
    immediately, before someone with better taste in passwords does it for you.
+
+## Player login (optional)
+
+The player can sit behind its own login, separate from the admin account:
+email + password accounts that the admin creates, Google, and Microsoft
+(personal and allowed work/school accounts). The admin adds email addresses or
+whole domains in advance, approves people who are waiting, and can block
+someone at any time. It is configured in `/settings` -> **Users & login** and is
+**off** until you switch on "Require login for the player". Step-by-step setup
+(Google Cloud, Microsoft Entra, redirect URIs, rollout order):
+[docs/AUTH-SETUP.md](docs/AUTH-SETUP.md).
 
 ## Stopping
 
@@ -81,7 +95,8 @@ Add/edit/remove streams (with per-stream codec and retention, manual stream and 
 ordering, and a default stream), set branding, schedule and run jobs, watch a
 live job feed, review recording analysis and stream health, see a storage
 estimate, export/import a backup, and set up Telegram notifications (stream down,
-missing hour, full disk, failed job, unhealthy recorder).
+missing hour, full disk, failed job, unhealthy recorder), and manage who may
+open the player (Users & login).
 Full detail lives in [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md).
 
 ## Documentation
@@ -97,6 +112,8 @@ The longer-form docs live in [`docs/`](docs/):
   environment gotchas for the next developer.
 - [docs/TESTING.md](docs/TESTING.md) — the testing strategy and the exact
   commands CI runs.
+- [docs/AUTH-SETUP.md](docs/AUTH-SETUP.md) — setting up the player login
+  (Google, Microsoft, local accounts).
 
 ## Data on disk
 

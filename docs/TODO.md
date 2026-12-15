@@ -6,7 +6,7 @@ what was built and why, see [HISTORY.md](HISTORY.md); for how the system fits
 together see [ARCHITECTURE.md](ARCHITECTURE.md); for working style and preferences
 see [HANDOVER.md](HANDOVER.md).
 
-Last updated: 2026-10-23 (correct Z100 URL found (stream.revma.ihrhls.com/zc1469); push of the login feature authorised, documentation review pass queued; TRUST_PROXY_HOPS=2 set on production; DASH/.mpd stream URLs found unsupported (Test rejects them, ffmpeg hangs at the live edge); login production prerequisites recorded (NPM, TRUST_PROXY_HOPS=2, redirect URIs); login feature building on branch `user-login` with the decisions listed under the big-feature item; SLAM/100% NL/Radio 538 moved to the streamtheworld redirect URLs locally; login/user-management feature kicked off (questions pending); streamtheworld 503 resolved locally and in production via the redirect URLs; log check on 2026-12-15: 19 of 20 recording streams have 3598-3600 s hours, four streamtheworld mounts return 503 (config), StuBru hours are ~190 s short; everything on local main pushed to origin on 2026-12-14, production now pulls it; production confirmed working by the user; Radio538 URL replaced by the user, all 24 local streams verified writing (2026-12-14); stall timeout + previous-hour kill deployed locally (246323c), Radio538 source found dead (HTTP 503); hang pattern traced to the 3 restarts in 7 minutes on 2026-12-13, fix scoped down to one ffmpeg timeout option plus an hourly kill of a stale process; log review after a week of running: confirmed that a stalled ffmpeg is never killed and blocks its stream forever (7 of 25 streams silent for 33 h locally), stale `recording` rows for a failing stream, StuBru ~190 s late start — see the three new open follow-ups under the simple-recorder section. Earlier: local-batch: merge cap, async worker probes, station-arrow clamp, Dependabot batch, per-stream retention, Recordings & Health ordering and Telegram notifier done; DB optimisation checked, no action needed; schedulable recording dropped; frontend login/user management stays open, not part of this run. Nothing pushed.)
+Last updated: 2026-10-23 (frontend login wall built on branch `user-login` (local accounts, Google, Microsoft, allow-list with approval, nginx `auth_request` on `/audio/`, Settings tab "Users & login", scrubbed DB download, docs/AUTH-SETUP.md), all suites, e2e and live 9703 checks green, pending merge, master switch OFF; correct Z100 URL found (stream.revma.ihrhls.com/zc1469); push of the login feature authorised, documentation review pass queued; TRUST_PROXY_HOPS=2 set on production; DASH/.mpd stream URLs found unsupported (Test rejects them, ffmpeg hangs at the live edge); login production prerequisites recorded (NPM, TRUST_PROXY_HOPS=2, redirect URIs); login feature building on branch `user-login` with the decisions listed under the big-feature item; SLAM/100% NL/Radio 538 moved to the streamtheworld redirect URLs locally; login/user-management feature kicked off (questions pending); streamtheworld 503 resolved locally and in production via the redirect URLs; log check on 2026-12-15: 19 of 20 recording streams have 3598-3600 s hours, four streamtheworld mounts return 503 (config), StuBru hours are ~190 s short; everything on local main pushed to origin on 2026-12-14, production now pulls it; production confirmed working by the user; Radio538 URL replaced by the user, all 24 local streams verified writing (2026-12-14); stall timeout + previous-hour kill deployed locally (246323c), Radio538 source found dead (HTTP 503); hang pattern traced to the 3 restarts in 7 minutes on 2026-12-13, fix scoped down to one ffmpeg timeout option plus an hourly kill of a stale process; log review after a week of running: confirmed that a stalled ffmpeg is never killed and blocks its stream forever (7 of 25 streams silent for 33 h locally), stale `recording` rows for a failing stream, StuBru ~190 s late start — see the three new open follow-ups under the simple-recorder section. Earlier: local-batch: merge cap, async worker probes, station-arrow clamp, Dependabot batch, per-stream retention, Recordings & Health ordering and Telegram notifier done; DB optimisation checked, no action needed; schedulable recording dropped; frontend login/user management stays open, not part of this run. Nothing pushed.)
 
 ## Current state
 
@@ -786,8 +786,8 @@ peak-file model revert, the Refresh-button removal) lives in [HISTORY.md](HISTOR
       The monitor lives in the api (`src/api/notify/`, 60 s timer) and persists
       incident state in `notification_incidents`, so restarts never re-send.
       The recorder now also writes `app_config.recorder_last_heartbeat`.
-      Known limits: the token is NOT in the JSON backup but IS in the raw
-      `app.db` download (admin-only); many streams down at once are grouped into
+      Known limits: the token is NOT in the JSON backup, and since the login
+      work (branch `user-login`) also not in the `app.db` download (scrubbed copy); many streams down at once are grouped into
       one message. Live test message sent with the real bot from the local `.env`
       (token never stored on the 9703 stack); the Settings screen itself was not
       visually checked (left to the user).
@@ -846,6 +846,28 @@ peak-file model revert, the Refresh-button removal) lives in [HISTORY.md](HISTOR
       `.env`. Still open on the user side: new Google client secret (the first one
       was pasted in chat), Microsoft app registration, NPM "Cache Assets" off and
       Force SSL on, then the Settings steps after the deploy.
+  - [x] **Login + user-management part: BUILT on branch `user-login` (2026-10-23),
+        pending merge.** One commit per feature: nginx `auth_request` scaffolding,
+        schema + core services, app assembly + route manifest, local login API,
+        admin auth API + scrubbed backup, OIDC (Google + Microsoft, `jose` 6.3.1),
+        frontend login wall, Settings "Users & login" tab, e2e + docs. Verified:
+        api/worker/recorder/frontend suites, real image builds, `nginx -t`,
+        `scripts/e2e-auth.sh` (45 checks, mock IdP), mock OIDC from a container on
+        the compose network, live checks on the 9703 stack (left running the new
+        code with the switch OFF). Evidence:
+        `.agents/tasks/user-login-final-2026-10-23/verification.md`. Setup:
+        [AUTH-SETUP.md](AUTH-SETUP.md). Not verifiable by agents: the real Google
+        and Microsoft consent screens (manual checklist in AUTH-SETUP.md).
+        Follow-ups (not built, by design):
+        - [ ] Optional 5 s nginx auth cache (`proxy_cache` keyed on `als_user`) if
+              seek bursts make the per-request check measurable.
+        - [ ] Rate limits are in-memory per api process (reset on restart; fine for
+              one api instance).
+        - [ ] Accepted residual risk: any Google account can fill the 200-entry
+              approval list; the Settings banner shows it, the admin clears it.
+        - [ ] Production rollout per AUTH-SETUP.md section 5 (after merge + deploy).
+  - [ ] **Per-user starred / long-term saved hours**: still open (needs the login
+        above; own design pass).
 
 ## Remaining tech debt (lower priority)
 

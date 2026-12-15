@@ -61,15 +61,84 @@ Two flavours of session handling appear in the suites:
 - `streams-routes.test.js` — stream CRUD behind `requireAuth` (401 when
   anonymous), create → 201, folder/country/url validation → 400 `{field}`,
   duplicate folder → 409, unknown id → 404.
-- `settings-routes.test.js` — the **public** `GET /api/settings` (only
+- `settings-routes.test.js` — `GET /api/settings` (only
   `{country,name,folder,url}`) and `GET /api/settings2` (nested browse tree)
-  respond 200 with no session.
+  respond 200 with no session while the login switch is off (the default).
 - `backup-routes.test.js` — export/import behind `requireAuth`; the export
   carries **only** streams + allowlisted config and never users/sessions; import
   upserts streams by folder and applies only safe config.
 - `analysis-routes.test.js` — `/summary` + `/gaps` behind `requireAuth`, the
   validation branches (missing folder, bad date, start > end), and the
   documented success shapes.
+
+### Frontend login wall suites (api)
+- `route-classification.test.js` — walks the assembled app (`createApp`,
+  incl. `/healthz` and the docs mounts) and requires an exact match with
+  `auth/route-classes.js`; user routes 401 without a cookie and with only an
+  admin cookie, admin routes 401 with only a user cookie, docs assets admin-only,
+  switch OFF opens user routes, `/internal/auth/check` 204/401 with
+  `Cache-Control: no-store`, blocked user rejected on the next request.
+  `walk-routes.test.js` proves the walker fails on a raw `app.get/app.use`.
+- `user-service.test.js`, `pending-cap.test.js` — allow-list state machine,
+  session revoke on block/delete, domain auto-active, identity linking (first
+  login, then authoritative), same provider + other subject refused, blocked
+  never links, 200-entry pending cap.
+- `user-sessions.test.js` — create/lookup, token stored hashed, slide throttle,
+  90-day cap, expiry, revoke, sweep.
+- `local-login.test.js`, `csrf-origin.test.js`, `proxy-trust.test.js`,
+  `rate-limit.test.js`, `next.test.js`, `normalize-email.test.js`,
+  `dummy-hash.test.js` — local login (identical 401s, `account_disabled` only
+  after the right password, pair lock vs other IP, fixation, logs without
+  secrets), the Origin/415 guard incl. the `X-Forwarded-Host` fallback, `Secure`
+  and redirect URIs from the base URL, `next` sanitising, argon2 dummy hash.
+- `auth-config.test.js`, `auth-settings-routes.test.js` — settings validation
+  matrix, write-only secrets (`secretConfigured`), no secret/hash in any
+  response or log, override fields only with `AUTH_ALLOW_DISCOVERY_OVERRIDE=1`.
+- `backup-auth.test.js` — `/api/backup/db` is a scrubbed copy: raw byte-scan for
+  every sentinel secret, with a negative control on an unscrubbed copy.
+- `oidc-flow.test.js` — the OIDC code flow against the in-process mock IdP
+  (`test/helpers/mock-oidc.js`): Google and Microsoft happy paths and the
+  negative matrix (wrong state/binder/provider, replay, wrong/missing nonce,
+  wrong audience/issuer, expired, tampered signature, other key, unknown kid,
+  `alg: none`, HS256 confusion, token endpoint failure, unverified email,
+  Microsoft tenant rules, blocked/pending), discovery host pinning, override
+  ignored without the env var, start rate limit.
+- `nginx-conf.test.js` — smoke test of `src/frontend/nginx.conf` (maps,
+  `auth_request`, internal-only check, `access_log off` on the OIDC block, no
+  literal `proxy_pass http://api:3000`). The real proof is `nginx -t` and e2e.
+
+Note: `node --test` treats every `.js` under `test/` as a test file, including
+`test/helpers/`; helpers must not start servers at load time.
+
+### End-to-end: `scripts/e2e-auth.sh`
+Runs against a stack started with the e2e override (`docker-compose.e2e.yml`
+adds the `mock-idp` service on `web-network` and sets
+`AUTH_ALLOW_DISCOVERY_OVERRIDE=1`). Use a throwaway project so the 9703 stack
+is not touched (the script stops and recreates the api):
+
+```bash
+cat > /tmp/e2e-paths.yml <<'YML'
+services:
+  api: {volumes: ["/tmp/e2e/audio:/usr/src/app/audio", "/tmp/e2e/data:/usr/src/app/data"]}
+  frontend: {volumes: ["/tmp/e2e/audio:/usr/src/app/audio:ro"]}
+YML
+export PORT=9713 BASE=http://localhost:9713
+export COMPOSE="docker compose -p asl-e2e -f docker-compose.yml -f docker-compose.e2e.yml -f /tmp/e2e-paths.yml"
+$COMPOSE up -d --build --wait api frontend mock-idp
+bash scripts/e2e-auth.sh
+$COMPOSE down
+```
+
+It checks 401 without a cookie on audio, peaks, `.live`, `/api/settings*` and
+the selection export; local and mock-IdP login; `Range: bytes=0-1023` and
+`bytes=1000-` with the exact `Content-Range`; a growing file; block -> 401 on
+the next request; `/internal/auth/check` and `/_auth_check` 404; step `xfh`
+(uses `curl -H 'Host: internal'` against the stack URL, with
+`X-Forwarded-Host: logger.example` and `Origin: https://logger.example`, expects
+200, and 403 for a foreign Origin); the backup byte-grep; api down -> audio 500
+with the switch ON and OFF; `--force-recreate api` -> audio works without a
+frontend restart; `nginx -t`. Host curls reach the mock IdP with
+`--resolve mock-idp:9810:127.0.0.1`.
 
 ## Frontend tests
 
@@ -78,6 +147,14 @@ Vitest runs in a jsdom environment (`src/test/setup.ts` pulls in
 with a small permissive router (`App.test.tsx`, `SettingsPage.test.tsx`) or mock
 the `../api` client module directly (`RecordingsAnalysis.test.tsx`,
 `StreamTable.test.tsx`), whichever keeps the test focused.
+
+Login wall: `src/auth/auth.test.tsx` (bootstrap error + Retry, no player on
+failure, login page per config/status/errors/`next`, gate states, no loop on
+repeated 401 events, `userFetch` debounce, user menu and change password),
+`src/Root.test.tsx` (`/settings` renders without the gate),
+`settings/UsersLoginSettings.test.tsx` (list, add, approve, block, set
+password, secret never rendered, confirm before switching on with no active
+users) and the banner/badge cases in `SettingsPage.test.tsx`.
 
 WaveSurfer is mocked wherever it is on the render path because it cannot decode
 audio under jsdom — see the `vi.mock("wavesurfer.js", …)` block in
