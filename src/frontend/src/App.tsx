@@ -35,6 +35,7 @@ import {
   type Settings2,
   type Stream,
 } from "./api";
+import { userFetch } from "./auth/unauthorized";
 import {
   displayNameForFolder,
   existingDaysFor,
@@ -373,7 +374,7 @@ export default function App() {
       const pastDuration = ext === "aac" ? SECONDS_PER_HOUR : undefined;
 
       try {
-        const res = await fetch(jsonUrl);
+        const res = await userFetch(jsonUrl);
         if (!res.ok) throw new Error(`peaks ${res.status}`);
         const json = (await res.json()) as { data: number[][] };
         ws.load(mediaUrl, json.data, pastDuration);

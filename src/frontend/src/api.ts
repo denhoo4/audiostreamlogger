@@ -2,6 +2,8 @@
 // All requests target the same origin: no base URL, no extra CORS assumptions
 // beyond what the backend already sets. The backend is NOT modified by this app.
 
+import { userFetch } from "./auth/unauthorized";
+
 /** Audio codec of a stream's recordings; the on-disk file extension equals the codec. */
 export type Codec = "mp3" | "opus" | "aac" | "flac";
 
@@ -295,7 +297,7 @@ export interface SelectionExportBody {
 
 /** GET /api/settings -> raw streams array (drives the stream selector). */
 export async function getSettings(): Promise<Stream[]> {
-  const res = await fetch(`${window.location.origin}/api/settings`);
+  const res = await userFetch(`${window.location.origin}/api/settings`);
   if (!res.ok) {
     throw new Error(`GET /api/settings failed: ${res.status}`);
   }
@@ -307,7 +309,7 @@ export async function getSettings(): Promise<Stream[]> {
  * work; not wired into the UI yet.
  */
 export async function getSettings2(): Promise<Settings2> {
-  const res = await fetch(`${window.location.origin}/api/settings2`);
+  const res = await userFetch(`${window.location.origin}/api/settings2`);
   if (!res.ok) {
     throw new Error(`GET /api/settings2 failed: ${res.status}`);
   }
@@ -454,7 +456,7 @@ export function audioJsonUrl(
  * Throws on a non-ok response so the caller can hide the "wait" message.
  */
 export async function exportSelection(body: SelectionExportBody): Promise<Blob> {
-  const res = await fetch(`${window.location.origin}/util/selection-export`, {
+  const res = await userFetch(`${window.location.origin}/util/selection-export`, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify(body),

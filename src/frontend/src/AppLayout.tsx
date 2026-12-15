@@ -1,5 +1,5 @@
 import type { ReactNode } from "react";
-import { Box, Container, Title } from "@mantine/core";
+import { Box, Container, Group, Title } from "@mantine/core";
 import type { MantineSize } from "@mantine/core";
 import { DEFAULT_APP_TITLE } from "./useAppTitle";
 import classes from "./AppLayout.module.css";
@@ -29,9 +29,12 @@ export default function AppLayout({
   children,
   title = DEFAULT_APP_TITLE,
   size = "lg",
+  headerRight,
 }: {
   children: ReactNode;
   title?: string;
+  /** Optional header content on the right (the player's user menu). */
+  headerRight?: ReactNode;
   /** Max-width of the centered content Container (default 'lg'; admin uses 'xl'). */
   size?: MantineSize | (string & {});
 }) {
@@ -48,9 +51,12 @@ export default function AppLayout({
         py="md"
         className={classes.header}
       >
-        <Title order={1} size="h4">
-          {title}
-        </Title>
+        <Group justify="space-between" wrap="nowrap">
+          <Title order={1} size="h4">
+            {title}
+          </Title>
+          {headerRight}
+        </Group>
       </Box>
       <Container size={size} py="lg">
         {children}

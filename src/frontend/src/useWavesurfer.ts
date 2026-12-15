@@ -3,6 +3,7 @@ import WaveSurfer from "wavesurfer.js";
 import RegionsPlugin, {
   type Region,
 } from "wavesurfer.js/dist/plugins/regions.esm.js";
+import { notifyUnauthorized } from "./auth/unauthorized";
 
 // Recovered visual config from the old minified bundle (frontend/web/main.js):
 //   WaveSurfer.create({ container: "#waveform", waveColor: "violet",
@@ -90,6 +91,32 @@ export interface UseWavesurfer {
  * clearRegions/setOptions/start/end); v8 only widened some return types to
  * promises (load/play/playPause) — all called fire-and-forget here.
  */
+const PROBE_INTERVAL_MS = 10_000;
+let lastProbe = 0;
+
+/**
+ * After an audio load error, check (at most once per 10 s) whether the
+ * frontend-user session ended; if so raise the unauthorized event. Otherwise
+ * the existing "Failed to load the recording" path is all that happens.
+ */
+export async function probeSession(now: number = Date.now()): Promise<void> {
+  if (now - lastProbe < PROBE_INTERVAL_MS) return;
+  lastProbe = now;
+  try {
+    const res = await fetch(`${window.location.origin}/auth/app/me`, { credentials: "same-origin" });
+    if (!res.ok) return;
+    const me = (await res.json()) as { authenticated?: boolean; loginRequired?: boolean };
+    if (me.loginRequired && !me.authenticated) notifyUnauthorized();
+  } catch {
+    // network trouble: leave the normal error message in place
+  }
+}
+
+/** Test hook. */
+export function resetProbeForTests(): void {
+  lastProbe = 0;
+}
+
 export function useWavesurfer(): UseWavesurfer {
   const containerRef = useRef<HTMLDivElement>(null);
   const wsRef = useRef<WaveSurfer | null>(null);
@@ -156,6 +183,9 @@ export function useWavesurfer(): UseWavesurfer {
     const onError = () => {
       setIsLoading(false);
       setLoadError(true);
+      // The audio element cannot see an HTTP status: ask the server whether
+      // the session is gone (rate-limited) so the login wall can take over.
+      void probeSession();
     };
 
     ws.on("timeupdate", onTimeupdate);

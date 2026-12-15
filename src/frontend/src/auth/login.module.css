@@ -1,0 +1,44 @@
+/*
+ * Login page. Sits on the same scheme-aware canvas as the rest of the app
+ * (AI-Studio tokens from theme.ts). The one memorable element is the static
+ * waveform strip above the title: a quiet nod to what is behind the wall.
+ */
+.page {
+  min-height: calc(100vh - 140px);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: var(--mantine-spacing-xl) var(--mantine-spacing-md);
+}
+
+.card {
+  width: 100%;
+  max-width: 400px;
+  background-color: light-dark(var(--mantine-color-white), var(--mantine-color-dark-6));
+  border: 1px solid var(--mantine-color-default-border);
+  border-radius: var(--mantine-radius-lg);
+  padding: var(--mantine-spacing-xl);
+}
+
+.wave {
+  display: flex;
+  align-items: center;
+  gap: 3px;
+  height: 28px;
+  margin-bottom: var(--mantine-spacing-md);
+}
+
+.wave span {
+  display: block;
+  width: 3px;
+  border-radius: 2px;
+  background-color: var(--mantine-primary-color-filled);
+  opacity: 0.75;
+}
+
+.center {
+  min-height: calc(100vh - 140px);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
