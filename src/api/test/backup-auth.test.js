@@ -11,11 +11,12 @@ const path = require('node:path');
 const { DatabaseSync } = require('node:sqlite');
 const { bootApp } = require('./helpers/auth-app');
 
-let h, admin, sentinels, userPass;
+let h, admin, sentinels, userPass, scrubTmp;
 
 before(async () => {
     h = await bootApp();
-    require('../routes/backup').configure({ dbPath: h.t.file, db: h.db });
+    scrubTmp = fs.mkdtempSync(path.join(os.tmpdir(), 'scrubtmp-'));
+    require('../routes/backup').configure({ dbPath: h.t.file, db: h.db, tmpDir: scrubTmp });
     admin = await h.adminLogin();
     userPass = 'USERPASS-sentinel-password-1';
     const u = await h.app.locals.users.addUser({ email: 'listener@example.org', password: userPass });
@@ -36,7 +37,10 @@ before(async () => {
         'google-client-id', 'ms-client-id',
     ];
 });
-after(() => h.close());
+after(async () => {
+    await h.close();
+    fs.rmSync(scrubTmp, { recursive: true, force: true });
+});
 
 const bufOf = async (p) => Buffer.from(await (await fetch(`${h.base}${p}`, { headers: { Cookie: admin } })).arrayBuffer());
 
@@ -79,11 +83,11 @@ test('the live database is untouched by the scrub', () => {
 });
 
 test('the temp scrub directory is removed after the download', async () => {
-    const before = fs.readdirSync(os.tmpdir()).filter((n) => n.startsWith('bk-'));
     await bufOf('/api/backup/db');
-    await new Promise((r) => setTimeout(r, 100));
-    const after = fs.readdirSync(os.tmpdir()).filter((n) => n.startsWith('bk-'));
-    assert.deepStrictEqual(after, before);
+    for (let i = 0; i < 50 && fs.readdirSync(scrubTmp).length; i++) {
+        await new Promise((r) => setTimeout(r, 20));
+    }
+    assert.deepStrictEqual(fs.readdirSync(scrubTmp), []);
 });
 
 test('JSON export carries no auth_* key or value; import cannot write them', async () => {

@@ -17,6 +17,7 @@ const { createUserService } = require('./auth/user-service');
 const { createAuthConfig } = require('./services/auth-config');
 const { createUserMiddleware } = require('./auth/user-middleware');
 const { createRateLimiter } = require('./auth/rate-limit');
+const { createOidc } = require('./auth/oidc');
 const { createAppAuthRouter, createInternalRouter } = require('./routes/app-auth');
 const { createAdminAuthRouter } = require('./routes/admin-auth');
 
@@ -50,7 +51,8 @@ function createApp({ db, sessionSecret, env = process.env, clock = Date.now, fet
     });
     const limiter = createRateLimiter({ clock });
     const userMw = createUserMiddleware({ sessions, authConfig });
-    Object.assign(app.locals, { db, authConfig, sessions, users, limiter, userMw, env, clock, fetchImpl });
+    const oidc = createOidc({ db, authConfig, users, fetchImpl, clock });
+    Object.assign(app.locals, { db, authConfig, sessions, users, limiter, userMw, oidc, env, clock, fetchImpl });
     app.locals.sessionSecret = sessionSecret;
 
     const internalRouter = createInternalRouter(app.locals);

@@ -44,10 +44,11 @@ const {
 const DB_PATH = path.join('/usr/src/app/data', 'app.db');
 // Injectable for tests via router.configure(); the db handle is resolved lazily
 // so existing tests that stub ../db keep working.
-const deps = { dbPath: DB_PATH, getDb: () => require('../db') };
-router.configure = ({ dbPath, db } = {}) => {
+const deps = { dbPath: DB_PATH, getDb: () => require('../db'), tmpDir: os.tmpdir() };
+router.configure = ({ dbPath, db, tmpDir } = {}) => {
     if (dbPath) deps.dbPath = dbPath;
     if (db) deps.getDb = () => db;
+    if (tmpDir) deps.tmpDir = tmpDir;
 };
 
 /** YYYY-MM-DD in UTC for the export filename. */
@@ -92,7 +93,7 @@ router.get('/export', requireAuth, (req, res) => {
  * token are removed.
  */
 function buildScrubbedCopy(db) {
-    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'bk-'));
+    const dir = fs.mkdtempSync(path.join(deps.tmpDir, 'bk-'));
     fs.chmodSync(dir, 0o700);
     const file = path.join(dir, 'app.db');
     try {

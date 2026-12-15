@@ -21,6 +21,8 @@ module.exports = {
     'POST /auth/app/login': 'public',
     'POST /auth/app/logout': 'public',
     'POST /auth/app/change-password': 'session',
+    'GET /auth/app/oidc/:provider/start': 'public',
+    'GET /auth/app/oidc/:provider/callback': 'public',
 
     // admin login endpoints (unchanged)
     'POST /auth/login': 'public',

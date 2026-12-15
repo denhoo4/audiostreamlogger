@@ -5,7 +5,7 @@
 const express = require('express');
 const crypto = require('node:crypto');
 const log = require('../lib/log');
-const { parseCookies, USER_COOKIE } = require('../auth/user-middleware');
+const { parseCookies, USER_COOKIE, OIDC_COOKIE } = require('../auth/user-middleware');
 const { normalizeEmail } = require('../auth/email');
 const { sanitizeNext } = require('../auth/next');
 const { validateUserPassword } = require('../auth/password');
@@ -65,8 +65,9 @@ function createInternalRouter({ sessions, authConfig }) {
  * @param {ReturnType<import('../auth/user-service').createUserService>} deps.users
  * @param {ReturnType<import('../auth/rate-limit').createRateLimiter>} deps.limiter
  * @param {ReturnType<import('../auth/user-middleware').createUserMiddleware>} deps.userMw
+ * @param {ReturnType<import('../auth/oidc').createOidc>} deps.oidc
  */
-function createAppAuthRouter({ db, sessions, authConfig, users, limiter, userMw }) {
+function createAppAuthRouter({ db, sessions, authConfig, users, limiter, userMw, oidc }) {
     const router = express.Router();
 
     // GET /auth/app/config — login page bootstrap (public).
@@ -217,6 +218,70 @@ function createAppAuthRouter({ db, sessions, authConfig, users, limiter, userMw 
             }
         }
     );
+
+    const OIDC_PATH = '/auth/app/oidc/';
+    const loginUrl = (status) => `/login?status=${status}`;
+    const binderCookieOpts = (req) => ({
+        httpOnly: true,
+        sameSite: 'lax',
+        secure: userMw.cookieSecure(req),
+        path: OIDC_PATH,
+    });
+
+    // GET /auth/app/oidc/:provider/start — begin the authorization-code flow.
+    router.get('/auth/app/oidc/:provider/start', noStore, async (req, res) => {
+        const ip = req.ip || 'unknown';
+        if (!limiter.consume('oidcstart', ip, 60).allowed) {
+            return res.redirect(302, loginUrl('error'));
+        }
+        try {
+            const next = typeof req.query.next === 'string' ? req.query.next : '/';
+            const started = await oidc.start(req.params.provider, next);
+            if (!started) {
+                return res.redirect(302, loginUrl('error'));
+            }
+            res.cookie(OIDC_COOKIE, started.binder, { ...binderCookieOpts(req), maxAge: 10 * 60 * 1000 });
+            return res.redirect(302, started.location);
+        } catch (err) {
+            log.error(`auth: oidc start failed provider=${String(req.params.provider).slice(0, 20)} class=${err.code || err.name}`);
+            return res.redirect(302, loginUrl('error'));
+        }
+    });
+
+    // GET /auth/app/oidc/:provider/callback — finish the flow.
+    router.get('/auth/app/oidc/:provider/callback', noStore, async (req, res) => {
+        const ip = req.ip || 'unknown';
+        const provider = String(req.params.provider);
+        res.clearCookie(OIDC_COOKIE, binderCookieOpts(req));
+        if (!limiter.check('oidccbfail', ip, 30).allowed) {
+            return res.redirect(302, loginUrl('error'));
+        }
+        const binder = parseCookies(req.headers.cookie)[OIDC_COOKIE];
+        const r = await oidc.callback(
+            provider,
+            { code: req.query.code, state: req.query.state, error: req.query.error },
+            binder
+        );
+        if (r.status === 'active') {
+            try {
+                if (req.appUser) {
+                    sessions.revoke(req.appUser.token);
+                }
+                const s = sessions.createSession(r.user.id, { ip, userAgent: req.get('user-agent') });
+                userMw.setSessionCookie(req, res, s.token, s.maxAgeMs);
+                log.info(`auth: user login ok userId=${r.user.id} method=${provider}`);
+                return res.redirect(302, r.next);
+            } catch (err) {
+                log.error('auth: oidc session creation failed:', err.message);
+                return res.redirect(302, loginUrl('error'));
+            }
+        }
+        if (r.status === 'error') {
+            limiter.consume('oidccbfail', ip, 30);
+        }
+        const known = ['pending', 'blocked', 'not_allowed'];
+        return res.redirect(302, loginUrl(known.includes(r.status) ? r.status : 'error'));
+    });
 
     return router;
 }

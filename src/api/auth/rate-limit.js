@@ -67,6 +67,12 @@ function createRateLimiter({ clock = Date.now } = {}) {
         };
     }
 
+    /** Non-counting check: has `name:key` already used up `limit` events? */
+    function check(name, key, limit) {
+        const st = peek(`${name}:${key}`);
+        return { allowed: st.count < limit, retryAfterSeconds: st.retryAfterSeconds };
+    }
+
     /** Pre-check for the local login (before hashing anything). */
     function checkLogin({ ip, email }) {
         const ipState = peek(`loginip:${ip}`);
@@ -109,6 +115,7 @@ function createRateLimiter({ clock = Date.now } = {}) {
 
     return {
         consume,
+        check,
         checkLogin,
         recordLoginFailure,
         recordLoginSuccess,
