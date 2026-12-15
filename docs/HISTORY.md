@@ -81,19 +81,14 @@ signals.
 
 ## Recorder resilience
 
-The recorder earned several hardening passes that are worth knowing about:
-
-- **Per-stream ffmpeg supervision.** Each stream's ffmpeg runs independently, so
-  one stream dropping mid-hour doesn't disturb the others. A mid-hour restart
-  writes a `.partN` segment with capped backoff.
-- **Startup + periodic catch-up.** On boot and on a ~30s poll, the recorder catches
-  up the remaining part of the current hour for any stream with no recording yet,
-  so a newly-added stream starts recording immediately instead of waiting for the
-  next hour.
-- **Graceful shutdown.** SIGTERM/SIGINT finalizes each in-flight mp3 rather than
-  leaving a truncated file.
-- **Greppable gap logging.** Per-stream error/restart/give-up lines are logged in a
-  consistent, greppable shape.
+The recorder earned several hardening passes that are worth knowing about. The
+first generation (per-stream ffmpeg supervision with capped backoff and `.partN`
+restarts, a boot/~30 s catch-up poll for the current hour, graceful SIGTERM
+shutdown, greppable per-stream error lines) was later redesigned twice: first into
+the fragment model and then into today's simple recorder. Both stories are told in
+[The fragment model and its removal](#the-fragment-model-and-its-removal) and
+[The simple recorder](#the-simple-recorder-and-what-followed). What survives from
+this era: independent ffmpeg per stream, graceful shutdown, and greppable log lines.
 
 ## The job queue and scheduler
 
@@ -224,7 +219,8 @@ into a coherent house style. It ran as a sequence of workflows (not parallel, si
 they all share the styling layer), and it is now complete and on `main`.
 
 **Design direction.** The chosen component library is **Mantine** (`@mantine/core`
-+ `@mantine/hooks`, pinned at `8.3.18` for its looser React-19 peer range), with a
++ `@mantine/hooks`, pinned at `8.3.18` at the time for its looser React-19 peer
+range; since upgraded to 9.x together with `@mantine/dates`), with a
 visual language inspired by Google AI Studio: a deep near-black background, panels a
 shade lighter with soft 1px borders over heavy shadows, one blue accent for primary
 actions, restrained typography, generous spacing, and rounded corners. Dark remained
@@ -305,5 +301,125 @@ no longer overrides "follow the browser"), the shared `AsyncState` vocabulary ac
 the admin, reduced-motion-aware mount fades, and a responsive/accessibility pass
 (no horizontal overflow, aria-labels on every icon-only control, no focus-ring
 suppression).
+
+## AAC support and the Test auto-detect
+
+AAC became a first-class codec next to mp3/opus/flac (raw ADTS `.aac`, bitrate set
+96-320). The api owns a pure `lib/codec-detect.js` (copy-eligibility, bitrate snap,
+suggestion) and the stream Test probe ffprobes a confirmed 2xx to return the
+detected codec and a `suggested` setting (mp3/192 fallback). The recorder
+stream-copies the source bytes when the detected source codec equals the configured
+codec and the container is copy-eligible, and transcodes otherwise. The worker peaks
+`.aac` through a decode-to-WAV pipe because audiowaveform 1.10.2 cannot read raw
+ADTS. Raw ADTS has no container duration, so `ffprobe format=duration` overshot
+~16x for 44.1 kHz AAC: the worker now counts decoded frames (1024 samples per frame,
+2048 for HE-AAC) and the player forces 3600 s for a past `.aac` hour.
+
+## The fragment model and its removal
+
+In 2026-10 the user wanted one file per hour, always exactly 3600 s, with silence
+for real gaps, surviving restarts and deploys, and a playable current hour. The
+"hour completeness" design answered with a **fragment model**: capture into hidden
+`audio/<folder>/.inprogress/<stamp>/` fragments (`<offset>-<attempt>.<ext>`) with a
+`state.json` sidecar ledger, an idempotent finalise step that tiled the fragments on
+a 3600 s timeline (`buildTimeline`) and inserted silence for gaps (`finalizeHour`),
+a periodic `.live/` preview for the current hour, `gap_seconds`/`has_silence`
+columns and a Gaps column in Recordings & health. Four consecutive regressions
+came out of it, each traced to the "open fragment" concept:
+
+1. **Finalise crash-loop in production** (2026-10-23): a floating
+   `run.finally(cleanup)` left an unhandled rejection that crashed Node 26; a
+   sidecar referenced a fragment missing on disk; failed finalises leaked
+   `.finalize.*` temp files; and the boot resume pass blocked the current hour.
+   Fixed with a fail-safe finalise, process-level guards and a boot sweep.
+2. **Wall-clock durations** : a fragment's stored length was the time ffmpeg ran, not
+   the audio captured (3x to 5x too long on a stalling source), which broke the
+   timeline. *Lesson: the encoded file is the only authority for its length.*
+3. **Every normal hour finalised to pure silence**, and then **the live preview did
+   too**: excluding "open" fragments was right for a crash-orphaned past hour but
+   wrong for the healthy final fragment of the hour (canonical finalise must close
+   and measure it) and wrong again for the live preview (measure in place and
+   include). *Lesson: "open" does not mean "skip", and one exclusion rule must not
+   serve two paths with opposite needs.*
+4. **Overlapping open fragments and premature finalise** (2026-11-07 and after a
+   2 h local run): a recorder restart left earlier fragments open, so overlapping
+   spans tiled into garbage; a clean ffmpeg exit mid-hour finalised the hour at
+   once and blocked the correct finalise; the recorder was CPU-starved (255 %,
+   host load ~40) by live-preview re-encodes plus finalise concats.
+
+Verdict (user): the model was over-engineered. The firm requirement of an exact
+3600 s file was dropped in favour of a simple logger.
+
+## The simple recorder and what followed
+
+The replacement (branch `simple-recorder`, merged and pushed 2026-12-07) is
+described in [ARCHITECTURE.md](ARCHITECTURE.md): an hourly start with
+`-t <seconds left>` writing straight to the final file name, a 60 s supervision loop
+that starts anything not running (into `.partN` when the primary exists), no part
+left behind by an empty attempt, and a worker-side merge before the waveform. It
+kept the independent good parts of the earlier work (AAC, copy-when-matching, AAC
+frame-count duration, player explicit durations, `stop_grace_period`, the
+selective-restart cronjob). Measured afterwards: mp3 and AAC hours 3598-3600 s,
+recorder CPU ~13 % (was ~255 %), host load ~2 (was ~40). Follow-ups found while
+verifying it:
+
+- **Merged hours could exceed 60 min** (m2o 3630 s: a source re-sends buffered media
+  on reconnect): the merge now caps at 3600 s.
+- **The hourly waveform job blocked the worker for minutes**: probing became async
+  with concurrency 2 and only for new or changed rows (about 1 s per run).
+- **A stale frontend bundle after a rebuild** requested the removed `.live/` preview:
+  nginx now sends `Cache-Control: no-cache` for `index.html` and long immutable
+  caching for `/assets/`.
+- **A hung ffmpeg blocked a stream forever** (found 2026-12-14): after a burst of
+  three recorder restarts in seven minutes from the deploy cronjob, 7 of 25 streams
+  got an ffmpeg that never received a byte and `-t` (media time) never ended it,
+  so they recorded nothing for 33 h. Fix (commit `246323c`): `-rw_timeout` 20 s on
+  every input and a kill of a previous-hour ffmpeg at the next start. The http
+  `-timeout` option was rejected because it does not cover HLS segment fetches.
+- **Old databases lacked the `reconcile` job type** (the `CHECK` was never migrated
+  and `INSERT OR IGNORE` hid it): fixed by the guarded table-rebuild migration
+  `migrateJobTypeCheck`.
+
+## Config, notifications and housekeeping (2026-10 to 2026-12)
+
+- **Per-stream retention**: `streams.retention_hours` (empty = global
+  `log_retention`), per-folder cleaner window, editor field, backup export/import.
+- **Telegram notifications**: a send-only monitor in the api (never polling, so the
+  same bot token can serve another program), with incident state in
+  `notification_incidents`.
+- **UI**: Recordings & health follows the Streams tab order; station up/down arrows
+  clamp inside their country; the mobile player controls form three centred zones;
+  the mobile current-hour seek bug was fixed with a client-derived live-hour length.
+- **Dependencies**: Mantine 9, TypeScript 7 (the native `tsgo` compiler; `tsc -b`
+  works unchanged), wavesurfer.js 8, jsdom 31, jest-dom 7 and a Dependabot
+  minor/patch batch, each applied locally and verified before pushing.
+- **DB**: `EXPLAIN QUERY PLAN` on a copy of the live database showed every hot query
+  under about 1 ms and every filtered query using an index, so no index was added.
+- **Dropped**: schedulable recording periods per stream.
+
+## Stream sources: lessons
+
+- **streamtheworld** numbered hosts (`<id>.live.streamtheworld.com/...`) are
+  individual servers that can go down or be blocked (four mounts returned 503 on
+  2026-12-14, and Radio538's URL died). Use the stable redirect endpoint
+  `https://playerservices.streamtheworld.com/api/livestream-redirect/<MOUNT>`.
+- **iHeart / revma**: Z100 New York's old `cloud.revma.ihrhls.com/zc1469?rj-org=...`
+  is a stale redirect target (HTTP 502); the stable entry point is
+  `https://stream.revma.ihrhls.com/zc1469`.
+- **DASH (`.mpd`) cannot be recorded**: ffmpeg 5.1's DASH demuxer records ~15 s of
+  catch-up segments and then loops on HTTP 404 at the live edge, and `-rw_timeout`
+  does not apply. BBC Radio 1 works through the HLS variant of the same path
+  (`.../hls/nonuk/pc_hd_abr_v2/aks/bbc_radio_one.m3u8`).
+
+## The frontend login wall
+
+Built 2026-12-15 on branch `user-login` and merged and pushed with the master switch
+OFF. Decisions: frontend users are a separate concept from the admin (own tables,
+cookie `als_user` and middleware); everything but the admin screen and the
+login/callback/health/branding endpoints sits behind the wall, including `/audio/`
+through nginx `auth_request`; sign-in by local account, Google or Microsoft;
+allow-list with pending approval and allowed domains; secrets in `app_config`, never
+in a backup. A security review led to requiring the `exp` claim in the OIDC id_token.
+Setup and rollout: [AUTH-SETUP.md](AUTH-SETUP.md).
 
 See [TODO.md](TODO.md) for what remains open after all of this.
