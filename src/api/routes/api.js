@@ -3,7 +3,7 @@
  *
  * Streams are sourced from the SQLite DB (FEAT-001/FEAT-002), replacing the old
  * settings.json reads. Two read shapes:
- *   - GET /settings  (PUBLIC)  -> {country,name,folder,url} only (player selector).
+ *   - GET /settings  (requireUser) -> {country,name,folder,url} only (player selector).
  *   - GET /streams   (requireAuth) -> full rows with id + timestamps (admin).
  * Writes (POST/PUT/DELETE /streams) are all behind requireAuth.
  */
