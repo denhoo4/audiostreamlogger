@@ -16,7 +16,8 @@ against the code and the running stack; TODO restructured into open / recently d
 
 ### 1. Production rollout of the login wall (user)
 The code is deployed, the master switch "Require login for the player" is OFF.
-`TRUST_PROXY_HOPS=2` is set in the production `.env`. Production is
+`TRUST_PROXY_HOPS=2` is set in the production `.env`. The user confirmed that
+production works after the login deploy. Production is
 https://logger.dennisflix.nl behind Nginx Proxy Manager (TLS, forwards HTTP to the
 frontend container). Still to do by the user, in this order
 ([AUTH-SETUP.md](AUTH-SETUP.md) section 5):
