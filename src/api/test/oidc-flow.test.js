@@ -188,6 +188,8 @@ bad('missing nonce', { claims: { nonce: null } });
 bad('wrong audience', { claims: { aud: 'someone-else' } });
 bad('wrong issuer', { claims: { iss: 'https://evil.example' } });
 bad('expired token', { claims: { exp: Math.floor(Date.now() / 1000) - 3600, iat: Math.floor(Date.now() / 1000) - 7200 } });
+bad('token without an exp claim', { claims: { exp: null } });
+bad('microsoft: token without an exp claim', { provider: 'microsoft', claims: (email) => ({ email, sub: uniq('s'), tid: CONSUMER, exp: null }) });
 bad('tampered signature', { options: { tamperSignature: true } });
 bad('signed with another key', { options: { signWithOtherKey: true } });
 bad('unknown kid', { options: { kid: 'does-not-exist' } });

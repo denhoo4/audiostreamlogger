@@ -202,7 +202,12 @@ function createOidc({ db, authConfig, users, fetchImpl = globalThis.fetch, clock
     /** Verify the id_token and apply the provider policy. */
     async function verifyIdToken(provider, cfg, doc, override, idToken, expectedNonce) {
         const keys = remoteKeys(doc.jwks_uri);
-        const base = { algorithms: ['RS256'], audience: cfg.clientId, clockTolerance: 60 };
+        const base = {
+            algorithms: ['RS256'],
+            audience: cfg.clientId,
+            clockTolerance: 60,
+            requiredClaims: ['exp'],
+        };
         let payload;
         if (provider === 'google') {
             const issuer = override ? doc.issuer : GOOGLE_ISSUERS;
