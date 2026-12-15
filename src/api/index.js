@@ -58,6 +58,10 @@ function startServer() {
     // fallback: node:sqlite dropped better-sqlite3-session-store, so this store
     // is hand-rolled). LOCKED options keep the DB a single infrequent writer
     // (NFR-1): resave:false, saveUninitialized:false, rolling:false.
+    // nginx auth_request target: mounted BEFORE the session middleware so audio
+    // subrequests never touch the admin session store (stub until F3).
+    app.use(require('./routes/app-auth'));
+
     const SqliteStore = require('./auth/session-store')(session);
     app.use(
         session({

@@ -77,6 +77,12 @@ services:
       - TZ=Europe/Amsterdam
       - SESSION_SECRET=${SESSION_SECRET:-dev-insecure-session-secret-change-me}
       - COOKIE_SECURE=${COOKIE_SECURE:-false}
+      # Number of reverse-proxy hops in front of the api (nginx = 1; with an
+      # external TLS proxy in front of nginx use 2). See docs/AUTH-SETUP.md.
+      - TRUST_PROXY_HOPS=${TRUST_PROXY_HOPS:-1}
+      # Test-only (docker-compose.e2e.yml): lets OIDC discovery be redirected to a
+      # mock IdP. Never enable in production.
+      # - AUTH_ALLOW_DISCOVERY_OVERRIDE=1
     # Internal only: reached by nginx via http://api:3000. Not published.
     networks:
       - web-network
@@ -93,7 +99,8 @@ services:
       dockerfile: Dockerfile.frontend
     restart: unless-stopped
     depends_on:
-      - api
+      api:
+        condition: service_healthy
     volumes:
       # nginx serves recorded audio straight from the shared volume (read-only).
       - ./audio:/usr/src/app/audio:ro
