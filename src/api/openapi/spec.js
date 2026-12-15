@@ -318,6 +318,18 @@ function buildOpenApiDocument() {
         }
     );
 
+    // Frontend-user session cookie (als_user). Only enforced while the master
+    // switch "Require login for the player" is on.
+    const userCookie = registry.registerComponent('securitySchemes', 'userCookie', {
+        type: 'apiKey',
+        in: 'cookie',
+        name: 'als_user',
+        description:
+            'Frontend-user session cookie issued by POST /auth/app/login or the OIDC callback. ' +
+            'Required for player routes only while auth_require_login is true.',
+    });
+    const userAuthed = [{ [userCookie.name]: [] }];
+
     const authed = [{ [sessionCookie.name]: [] }];
 
     const json = (schema) => ({ 'application/json': { schema } });
@@ -434,7 +446,8 @@ function buildOpenApiDocument() {
         method: 'get',
         path: '/api/settings',
         tags: ['streams'],
-        summary: 'Public stream list for the player selector',
+        summary: 'Stream list for the player selector (login wall when enabled)',
+        security: userAuthed,
         responses: {
             200: {
                 description: 'stream projections',
@@ -447,7 +460,8 @@ function buildOpenApiDocument() {
         method: 'get',
         path: '/api/settings2',
         tags: ['streams'],
-        summary: 'Public nested browse tree (country → stream → folders)',
+        summary: 'Nested browse tree (country → stream → folders) (login wall when enabled)',
+        security: userAuthed,
         responses: {
             200: {
                 description: 'nested browse tree (permissive shape)',
@@ -992,6 +1006,223 @@ function buildOpenApiDocument() {
             ...authErr,
         },
     });
+    // ---- frontend-user login (routes/app-auth.js, routes/admin-auth.js) ---
+    const LoginRequired = z.object({ error: z.literal('login_required') }).openapi('LoginRequiredResponse');
+    const AppUser = z
+        .object({
+            id: z.number().int(),
+            email: z.string(),
+            name: z.string().nullable(),
+            status: z.enum(['active', 'pending', 'blocked']),
+            source: z.enum(['admin', 'domain', 'self']),
+            methods: z.array(z.enum(['local', 'google', 'microsoft'])),
+            identities: z.array(
+                z.object({ id: z.number().int(), provider: z.string(), tid: z.string(), created_at: z.string() })
+            ),
+            hasPassword: z.boolean(),
+            created_at: z.string(),
+            last_login_at: z.string().nullable(),
+        })
+        .openapi('AppUser');
+    const ProviderView = z.object({
+        enabled: z.boolean(),
+        clientId: z.string(),
+        secretConfigured: z.boolean().describe('the secret itself is never returned'),
+        redirectUri: z.string().nullable(),
+    });
+    const AuthSettings = z
+        .object({
+            requireLogin: z.boolean(),
+            publicBaseUrl: z.string(),
+            allowedDomains: z.array(z.string()),
+            sessionDays: z.number().int().min(1).max(90),
+            google: ProviderView,
+            microsoft: ProviderView.extend({
+                tenant: z.string(),
+                allowedTenantIds: z.array(z.string()),
+            }),
+            discoveryOverrideAllowed: z.boolean(),
+            counts: z.object({
+                active: z.number(),
+                pending: z.number(),
+                blocked: z.number(),
+                pendingCap: z.number(),
+                pendingFull: z.boolean(),
+            }),
+        })
+        .openapi('AuthSettings');
+    const AuthSettingsUpdate = z
+        .object({
+            requireLogin: z.boolean().optional(),
+            publicBaseUrl: z.string().nullable().optional(),
+            allowedDomains: z.array(z.string()).optional(),
+            sessionDays: z.number().int().min(1).max(90).optional(),
+            google: z
+                .object({
+                    enabled: z.boolean().optional(),
+                    clientId: z.string().optional(),
+                    clientSecret: z.string().optional().describe('write-only; empty keeps the stored secret'),
+                    clearClientSecret: z.boolean().optional(),
+                })
+                .optional(),
+            microsoft: z
+                .object({
+                    enabled: z.boolean().optional(),
+                    clientId: z.string().optional(),
+                    clientSecret: z.string().optional(),
+                    clearClientSecret: z.boolean().optional(),
+                    tenant: z.string().optional(),
+                    allowedTenantIds: z.array(z.string()).optional(),
+                })
+                .optional(),
+        })
+        .openapi('AuthSettingsUpdate');
+    const idParam = z.object({ id: z.string().openapi({ example: '1' }) });
+    const noContent = { 204: { description: 'done' } };
+    const notFound = { 404: { description: 'not found', content: json(ErrorResponse) } };
+    const badReq = { 400: { description: 'validation error', content: json(ErrorResponse) } };
+    const adminRoute = (method, path, summary, extra = {}) =>
+        registry.registerPath({
+            method,
+            path,
+            tags: ['frontend-auth'],
+            summary,
+            security: authed,
+            responses: { ...authErr, ...serverErr, ...extra.responses },
+            ...(extra.request ? { request: extra.request } : {}),
+        });
+    adminRoute('get', '/api/admin/auth/settings', 'Read frontend-login settings (secrets are never returned)', {
+        responses: { 200: { description: 'settings', content: json(AuthSettings) } },
+    });
+    adminRoute('put', '/api/admin/auth/settings', 'Update frontend-login settings (partial)', {
+        request: { body: { content: json(AuthSettingsUpdate) } },
+        responses: { 200: { description: 'updated settings', content: json(AuthSettings) }, ...badReq },
+    });
+    adminRoute('get', '/api/admin/auth/users', 'List frontend users (pending first)', {
+        responses: { 200: { description: 'users', content: json(z.array(AppUser)) } },
+    });
+    adminRoute('post', '/api/admin/auth/users', 'Add a frontend user to the allow-list', {
+        request: {
+            body: {
+                content: json(
+                    z.object({ email: z.string(), name: z.string().optional(), password: z.string().optional() })
+                ),
+            },
+        },
+        responses: {
+            201: { description: 'created', content: json(AppUser) },
+            409: { description: 'email already exists', content: json(ErrorResponse) },
+            ...badReq,
+        },
+    });
+    adminRoute('patch', '/api/admin/auth/users/{id}', 'Edit name / email', {
+        request: { params: idParam, body: { content: json(z.object({ name: z.string().optional(), email: z.string().optional() })) } },
+        responses: { 200: { description: 'user', content: json(AppUser) }, ...notFound, ...badReq },
+    });
+    adminRoute('post', '/api/admin/auth/users/{id}/approve', 'Approve a pending (or unblock a blocked) user', {
+        request: { params: idParam },
+        responses: { 200: { description: 'user', content: json(AppUser) }, ...notFound },
+    });
+    adminRoute('post', '/api/admin/auth/users/{id}/block', 'Block / deny a user and revoke their sessions', {
+        request: { params: idParam },
+        responses: { 200: { description: 'user', content: json(AppUser) }, ...notFound },
+    });
+    adminRoute('put', '/api/admin/auth/users/{id}/password', 'Set or reset the local password (revokes sessions)', {
+        request: { params: idParam, body: { content: json(z.object({ password: z.string() })) } },
+        responses: { ...noContent, ...notFound, ...badReq },
+    });
+    adminRoute('delete', '/api/admin/auth/users/{id}/password', 'Remove the local password', {
+        request: { params: idParam },
+        responses: { ...noContent, ...notFound },
+    });
+    adminRoute('delete', '/api/admin/auth/users/{id}/identities/{identityId}', 'Unlink a Google/Microsoft identity', {
+        request: { params: z.object({ id: z.string(), identityId: z.string() }) },
+        responses: { ...noContent, ...notFound },
+    });
+    adminRoute('delete', '/api/admin/auth/users/{id}', 'Delete a user (identities and sessions cascade)', {
+        request: { params: idParam },
+        responses: { ...noContent, ...notFound },
+    });
+
+    registry.registerPath({
+        method: 'get',
+        path: '/auth/app/config',
+        tags: ['frontend-auth'],
+        summary: 'Login page bootstrap: switch state, title and usable providers (public)',
+        responses: {
+            200: {
+                description: 'config',
+                content: json(
+                    z.object({
+                        loginRequired: z.boolean(),
+                        title: z.string(),
+                        localEnabled: z.boolean(),
+                        providers: z.array(z.object({ id: z.string(), label: z.string() })),
+                    })
+                ),
+            },
+            ...serverErr,
+        },
+    });
+    registry.registerPath({
+        method: 'get',
+        path: '/auth/app/me',
+        tags: ['frontend-auth'],
+        summary: 'Current frontend-user state (always 200)',
+        responses: {
+            200: {
+                description: 'state',
+                content: json(
+                    z.object({
+                        authenticated: z.boolean(),
+                        loginRequired: z.boolean(),
+                        user: z.object({ email: z.string(), name: z.string().nullable(), hasPassword: z.boolean() }).optional(),
+                    })
+                ),
+            },
+            ...serverErr,
+        },
+    });
+    registry.registerPath({
+        method: 'post',
+        path: '/auth/app/login',
+        tags: ['frontend-auth'],
+        summary: 'Local email + password login (public; Origin-checked and rate limited)',
+        request: {
+            body: { content: json(z.object({ email: z.string(), password: z.string(), next: z.string().optional() })) },
+        },
+        responses: {
+            200: { description: 'logged in; sets the als_user cookie', content: json(z.object({ ok: z.boolean(), next: z.string() })) },
+            400: { description: 'invalid request', content: json(ErrorResponse) },
+            401: { description: 'invalid credentials', content: json(ErrorResponse) },
+            403: { description: 'bad origin or account disabled', content: json(ErrorResponse) },
+            429: { description: 'too many attempts', content: json(ErrorResponse) },
+            ...serverErr,
+        },
+    });
+    registry.registerPath({
+        method: 'post',
+        path: '/auth/app/logout',
+        tags: ['frontend-auth'],
+        summary: 'Destroy the frontend-user session (idempotent)',
+        responses: { 200: { description: 'ok', content: json(z.object({ ok: z.boolean() })) }, ...serverErr },
+    });
+    registry.registerPath({
+        method: 'post',
+        path: '/auth/app/change-password',
+        tags: ['frontend-auth'],
+        summary: 'Change the own local password (needs a user session)',
+        security: userAuthed,
+        request: { body: { content: json(z.object({ current: z.string(), new: z.string() })) } },
+        responses: {
+            200: { description: 'changed', content: json(z.object({ ok: z.boolean() })) },
+            400: { description: 'invalid request', content: json(ErrorResponse) },
+            401: { description: 'login required', content: json(LoginRequired) },
+            429: { description: 'too many attempts', content: json(ErrorResponse) },
+            ...serverErr,
+        },
+    });
+
     // ---- backup (routes/backup.js, all authed) --------------------------
     registry.registerPath({
         method: 'get',
@@ -1051,7 +1282,7 @@ function buildOpenApiDocument() {
         method: 'post',
         path: '/util/selection-export',
         tags: ['util'],
-        summary: 'Export a trimmed slice of a recording (public)',
+        summary: 'Export a trimmed slice of a recording (login wall when enabled)',
         description:
             'Re-encodes a trimmed clip of a recording in the source ' +
             "container. The optional `ext` selects the codec/container " +
@@ -1081,6 +1312,7 @@ function buildOpenApiDocument() {
                 ),
             },
         },
+        security: userAuthed,
         responses: {
             200: {
                 description:

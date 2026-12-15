@@ -64,6 +64,18 @@ module.exports = {
     'PUT /api/telegram': 'admin',
     'POST /api/telegram/test': 'admin',
 
+    'GET /api/admin/auth/settings': 'admin',
+    'PUT /api/admin/auth/settings': 'admin',
+    'GET /api/admin/auth/users': 'admin',
+    'POST /api/admin/auth/users': 'admin',
+    'PATCH /api/admin/auth/users/:id': 'admin',
+    'POST /api/admin/auth/users/:id/approve': 'admin',
+    'POST /api/admin/auth/users/:id/block': 'admin',
+    'PUT /api/admin/auth/users/:id/password': 'admin',
+    'DELETE /api/admin/auth/users/:id/password': 'admin',
+    'DELETE /api/admin/auth/users/:id/identities/:identityId': 'admin',
+    'DELETE /api/admin/auth/users/:id': 'admin',
+
     'GET /api/backup/export': 'admin',
     'GET /api/backup/db': 'admin',
     'POST /api/backup/import': 'admin',

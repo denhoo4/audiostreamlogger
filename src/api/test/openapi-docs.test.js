@@ -79,10 +79,12 @@ test('buildOpenApiDocument() returns a valid-shaped OpenAPI 3 document', () => {
         Array.isArray(doc.paths['/api/streams'].get.security),
         'GET /api/streams must declare security (authed)'
     );
-    assert.strictEqual(
+    // The player routes are behind the optional frontend-user login wall: they
+    // declare the als_user scheme, never the admin sessionCookie.
+    assert.deepStrictEqual(
         doc.paths['/api/settings'].get.security,
-        undefined,
-        'GET /api/settings is public — no security'
+        [{ userCookie: [] }],
+        'GET /api/settings uses the frontend-user cookie scheme'
     );
 });
 

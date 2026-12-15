@@ -18,6 +18,7 @@ const { createAuthConfig } = require('./services/auth-config');
 const { createUserMiddleware } = require('./auth/user-middleware');
 const { createRateLimiter } = require('./auth/rate-limit');
 const { createAppAuthRouter, createInternalRouter } = require('./routes/app-auth');
+const { createAdminAuthRouter } = require('./routes/admin-auth');
 
 const DEV_FALLBACK_SECRET = 'dev-insecure-session-secret-change-me';
 
@@ -86,6 +87,7 @@ function createApp({ db, sessionSecret, env = process.env, clock = Date.now, fet
 
     // Same-origin behind nginx, so no CORS middleware.
     mount('/auth', require('./routes/auth'));
+    mount('/api/admin/auth', createAdminAuthRouter(app.locals));
     mount('/api', require('./routes/api'));
     mount('/api/jobs', require('./routes/jobs'));
     mount('/api/analysis', require('./routes/analysis'));

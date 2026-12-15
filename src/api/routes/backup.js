@@ -3,8 +3,9 @@
  *
  *   - GET  /api/backup/export (requireAuth) -> a JSON attachment with streams +
  *     an allowlist of safe app_config keys (buildBackup).
- *   - GET  /api/backup/db     (requireAuth) -> the raw SQLite file as an
- *     octet-stream attachment (cheap full backup), 404 when missing.
+ *   - GET  /api/backup/db     (requireAuth) -> a scrubbed copy of the SQLite
+ *     file (no secrets, no frontend-user hashes/sessions) as an octet-stream
+ *     attachment, 404 when missing.
  *   - POST /api/backup/import (requireAuth) -> validate + upsert streams by
  *     folder and apply ONLY allowlisted app_config keys, reporting
  *     imported/updated/skipped. Never touches users/sessions/jobs/schedules.
@@ -14,6 +15,8 @@
  */
 const path = require('path');
 const fs = require('fs');
+const os = require('os');
+const { DatabaseSync } = require('node:sqlite');
 const express = require('express');
 const router = express.Router();
 const { requireAuth } = require('../auth/middleware');
@@ -39,6 +42,13 @@ const {
 // db/index.js, which keeps DB_PATH private). Hardcoded here the same way
 // routes/branding.js hardcodes the branding dir.
 const DB_PATH = path.join('/usr/src/app/data', 'app.db');
+// Injectable for tests via router.configure(); the db handle is resolved lazily
+// so existing tests that stub ../db keep working.
+const deps = { dbPath: DB_PATH, getDb: () => require('../db') };
+router.configure = ({ dbPath, db } = {}) => {
+    if (dbPath) deps.dbPath = dbPath;
+    if (db) deps.getDb = () => db;
+};
 
 /** YYYY-MM-DD in UTC for the export filename. */
 function dateStamp() {
@@ -71,24 +81,77 @@ router.get('/export', requireAuth, (req, res) => {
     }
 });
 
-// GET /api/backup/db (requireAuth) — stream the raw SQLite file.
+/**
+ * Build a scrubbed copy of the database in a private temp dir and return its
+ * path. The copy is made with VACUUM INTO on the live handle, then every secret
+ * is removed: secure_delete is switched ON first so deleted/updated content is
+ * zeroed instead of lingering in free pages, and a final VACUUM rebuilds the
+ * file so no free pages remain. The admin `users` hashes are deliberately KEPT
+ * (a restore needs them to log in; they are already in today's download);
+ * frontend-user hashes, sessions, OIDC flows, provider secrets and the Telegram
+ * token are removed.
+ */
+function buildScrubbedCopy(db) {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'bk-'));
+    fs.chmodSync(dir, 0o700);
+    const file = path.join(dir, 'app.db');
+    try {
+        db.exec(`VACUUM INTO '${file.replace(/'/g, "''")}'`);
+        const copy = new DatabaseSync(file);
+        try {
+            copy.exec('PRAGMA secure_delete = ON');
+            const has = (name) =>
+                !!copy
+                    .prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?")
+                    .get(name);
+            for (const table of ['app_user_sessions', 'app_oidc_flows', 'sessions']) {
+                if (has(table)) {
+                    copy.exec(`DELETE FROM ${table}`);
+                }
+            }
+            if (has('app_users')) {
+                copy.exec('UPDATE app_users SET password_hash = NULL');
+            }
+            copy.exec(
+                "DELETE FROM app_config WHERE key LIKE 'auth\\_%' ESCAPE '\\' OR key = 'telegram_bot_token'"
+            );
+            copy.exec('VACUUM');
+        } finally {
+            copy.close();
+        }
+        return { dir, file };
+    } catch (err) {
+        fs.rmSync(dir, { recursive: true, force: true });
+        throw err;
+    }
+}
+
+// GET /api/backup/db (requireAuth) — stream a SCRUBBED copy of the SQLite file.
 router.get('/db', requireAuth, (req, res) => {
-    if (!fs.existsSync(DB_PATH)) {
+    if (!fs.existsSync(deps.dbPath)) {
         return res.status(404).json({ error: 'database file not found' });
     }
+    let copy;
+    try {
+        copy = buildScrubbedCopy(deps.getDb());
+    } catch (err) {
+        console.error('Error building scrubbed backup:', err.message);
+        return res.status(500).json({ error: 'Internal Server Error' });
+    }
+    const cleanup = () => fs.rmSync(copy.dir, { recursive: true, force: true });
     res.set('Content-Type', 'application/octet-stream');
     res.set('Content-Disposition', 'attachment; filename="app.db"');
-    const stream = fs.createReadStream(DB_PATH);
+    const stream = fs.createReadStream(copy.file);
     stream.on('error', (err) => {
-        console.error('Error streaming app.db:', err);
+        console.error('Error streaming app.db:', err.message);
+        cleanup();
         if (!res.headersSent) {
-            res.status(500).json({
-                error: `Internal Server Error: ${err.message}`,
-            });
+            res.status(500).json({ error: 'Internal Server Error' });
         } else {
             res.destroy(err);
         }
     });
+    res.on('close', cleanup);
     return stream.pipe(res);
 });
 
@@ -167,4 +230,5 @@ router.post('/import', requireAuth, express.json({ limit: '5mb' }), (req, res) =
     });
 });
 
+router.createBackupRouter = () => router;
 module.exports = router;
