@@ -1157,3 +1157,83 @@ export async function sendTelegramTest(input: {
     throw await toApiError(res);
   }
 }
+
+// --- Frontend-user login admin client (/api/admin/auth) ------------------
+// Secrets are write-only: the server only reports `secretConfigured`.
+
+export interface AuthProviderSettings {
+  enabled: boolean;
+  clientId: string;
+  secretConfigured: boolean;
+  redirectUri: string | null;
+}
+
+export interface AuthSettings {
+  requireLogin: boolean;
+  publicBaseUrl: string;
+  allowedDomains: string[];
+  sessionDays: number;
+  google: AuthProviderSettings;
+  microsoft: AuthProviderSettings & { tenant: string; allowedTenantIds: string[] };
+  discoveryOverrideAllowed: boolean;
+  counts: { active: number; pending: number; blocked: number; pendingCap: number; pendingFull: boolean };
+}
+
+export interface AuthProviderUpdate {
+  enabled?: boolean;
+  clientId?: string;
+  clientSecret?: string;
+  clearClientSecret?: boolean;
+  tenant?: string;
+  allowedTenantIds?: string[];
+}
+
+export interface AuthSettingsUpdate {
+  requireLogin?: boolean;
+  publicBaseUrl?: string | null;
+  allowedDomains?: string[];
+  sessionDays?: number;
+  google?: AuthProviderUpdate;
+  microsoft?: AuthProviderUpdate;
+}
+
+export interface AdminAppUser {
+  id: number;
+  email: string;
+  name: string | null;
+  status: "active" | "pending" | "blocked";
+  source: "admin" | "domain" | "self";
+  methods: ("local" | "google" | "microsoft")[];
+  identities: { id: number; provider: "google" | "microsoft"; tid: string; created_at: string }[];
+  hasPassword: boolean;
+  created_at: string;
+  last_login_at: string | null;
+}
+
+async function adminAuth<T>(path: string, init: RequestInit = {}): Promise<T> {
+  const res = await fetch(`${window.location.origin}/api/admin/auth${path}`, {
+    credentials: "same-origin",
+    ...init,
+    headers: init.body ? { "Content-Type": "application/json", ...(init.headers || {}) } : init.headers,
+  });
+  if (!res.ok) throw await toApiError(res);
+  if (res.status === 204) return undefined as T;
+  return (await res.json()) as T;
+}
+
+export const getAuthSettings = () => adminAuth<AuthSettings>("/settings");
+export const saveAuthSettings = (input: AuthSettingsUpdate) =>
+  adminAuth<AuthSettings>("/settings", { method: "PUT", body: JSON.stringify(input) });
+export const listAppUsers = () => adminAuth<AdminAppUser[]>("/users");
+export const addAppUser = (input: { email: string; name?: string; password?: string }) =>
+  adminAuth<AdminAppUser>("/users", { method: "POST", body: JSON.stringify(input) });
+export const updateAppUser = (id: number, input: { email?: string; name?: string }) =>
+  adminAuth<AdminAppUser>(`/users/${id}`, { method: "PATCH", body: JSON.stringify(input) });
+export const approveAppUser = (id: number) => adminAuth<AdminAppUser>(`/users/${id}/approve`, { method: "POST" });
+export const blockAppUser = (id: number) => adminAuth<AdminAppUser>(`/users/${id}/block`, { method: "POST" });
+export const setAppUserPassword = (id: number, password: string) =>
+  adminAuth<void>(`/users/${id}/password`, { method: "PUT", body: JSON.stringify({ password }) });
+export const removeAppUserPassword = (id: number) => adminAuth<void>(`/users/${id}/password`, { method: "DELETE" });
+export const unlinkAppUserIdentity = (id: number, identityId: number) =>
+  adminAuth<void>(`/users/${id}/identities/${identityId}`, { method: "DELETE" });
+export const deleteAppUser = (id: number) => adminAuth<void>(`/users/${id}`, { method: "DELETE" });

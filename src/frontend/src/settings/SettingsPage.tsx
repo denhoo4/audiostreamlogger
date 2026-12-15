@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useState } from "react";
-import { Tabs, Transition } from "@mantine/core";
+import { Alert, Badge, Tabs, Transition } from "@mantine/core";
 import { useReducedMotion } from "@mantine/hooks";
-import { getAuthMe, postLogout } from "../api";
+import { getAuthMe, getAuthSettings, postLogout, type AuthSettings } from "../api";
 import LoginForm from "./LoginForm";
 import StreamTable from "./StreamTable";
 import SchedulerConfig from "./SchedulerConfig";
@@ -12,22 +12,26 @@ import WorkerStatus from "./WorkerStatus";
 import RecordingsHealth from "./RecordingsHealth";
 import BackupSettings from "./BackupSettings";
 import TelegramSettings from "./TelegramSettings";
+import UsersLoginSettings from "./UsersLoginSettings";
 import { useAppTitle } from "../useAppTitle";
 
 /** The admin tabs. 'streams' is the default landing tab. */
-type TabId = "streams" | "recordings" | "jobs" | "system";
+type TabId = "streams" | "recordings" | "jobs" | "users" | "system";
 
 const TABS: { id: TabId; label: string }[] = [
   { id: "streams", label: "Streams" },
   { id: "recordings", label: "Recordings & health" },
   { id: "jobs", label: "Jobs" },
+  { id: "users", label: "Users & login" },
   { id: "system", label: "System" },
 ];
 
 /**
  * Admin /settings view. On mount it checks GET /auth/me: logged out -> login
  * form; logged in -> the management UI, which groups the existing panels into
- * four tabs (Streams, Recordings & health, Jobs, System) plus a logout button.
+ * five tabs (Streams, Recordings & health, Jobs, Users & login, System) plus a
+ * logout button. The login settings are loaded here too, because the page-wide
+ * "Login is off" banner and the pending badge on the tab need them.
  * The anonymous player route is served by <App/> instead (see main.tsx).
  *
  * Only the active tab's panels are mounted. Panels that fetch on mount do so
@@ -50,6 +54,20 @@ export default function SettingsPage() {
   // reduced-motion preference. Called before the early returns to respect the
   // rules of hooks.
   const reduceMotion = useReducedMotion();
+  const [authSettings, setAuthSettings] = useState<AuthSettings | null>(null);
+  const [authLoading, setAuthLoading] = useState(false);
+  const [authError, setAuthError] = useState<string | null>(null);
+  const loadAuthSettings = useCallback(async () => {
+    setAuthLoading((v) => v || authSettings === null);
+    try {
+      setAuthSettings(await getAuthSettings());
+      setAuthError(null);
+    } catch {
+      setAuthError("Could not load the login settings");
+    } finally {
+      setAuthLoading(false);
+    }
+  }, [authSettings]);
 
   const checkAuth = useCallback(async () => {
     setChecking(true);
@@ -69,6 +87,11 @@ export default function SettingsPage() {
   useEffect(() => {
     void checkAuth();
   }, [checkAuth]);
+  useEffect(() => {
+    if (authenticated) void loadAuthSettings();
+    // Only (re)load when the admin session changes.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [authenticated]);
 
   const handleLogout = useCallback(async () => {
     try {
@@ -108,6 +131,18 @@ export default function SettingsPage() {
           </button>
         </div>
       </div>
+      {authSettings && !authSettings.requireLogin && (
+        <Alert color="yellow" variant="light" mb="md" role="status">
+          Login is off. Anyone with the link can listen. Turn on 'Require login for the
+          player' in Users &amp; login.
+        </Alert>
+      )}
+      {authSettings?.counts?.pendingFull && (
+        <Alert color="yellow" variant="light" mb="md" role="status">
+          Approval list is full ({authSettings.counts.pendingCap}). New sign-ins are being
+          rejected. Clear pending requests or add users manually.
+        </Alert>
+      )}
       <Transition
         mounted
         transition="fade"
@@ -123,7 +158,24 @@ export default function SettingsPage() {
       >
         <Tabs.List aria-label="Settings sections">
           {TABS.map((tab) => (
-            <Tabs.Tab key={tab.id} value={tab.id}>
+            <Tabs.Tab
+              key={tab.id}
+              value={tab.id}
+              rightSection={
+                tab.id === "users" && authSettings?.counts && authSettings.counts.pending > 0 ? (
+                  <Badge
+                    size="sm"
+                    circle={authSettings.counts.pending < 10}
+                    color="yellow"
+                    aria-label={`${authSettings.counts.pending} waiting for approval`}
+                  >
+                    {authSettings.counts.pending >= authSettings.counts.pendingCap * 0.8
+                      ? `${authSettings.counts.pending}/${authSettings.counts.pendingCap}`
+                      : authSettings.counts.pending}
+                  </Badge>
+                ) : undefined
+              }
+            >
               {tab.label}
             </Tabs.Tab>
           ))}
@@ -143,6 +195,15 @@ export default function SettingsPage() {
           <WorkerStatus />
         </Tabs.Panel>
 
+        <Tabs.Panel value="users">
+          <UsersLoginSettings
+            settings={authSettings}
+            loading={authLoading}
+            error={authError}
+            onSettings={setAuthSettings}
+            onRefresh={() => void loadAuthSettings()}
+          />
+        </Tabs.Panel>
         <Tabs.Panel value="system">
           <BrandingSettings />
           <BackupSettings />

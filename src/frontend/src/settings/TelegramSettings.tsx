@@ -250,9 +250,8 @@ export default function TelegramSettings() {
                 />
               </SimpleGrid>
               <Text size="xs" c="dimmed">
-                The token is stored in the database and is not part of the JSON
-                backup. The raw database download does contain it, so keep that
-                file private.
+                The token is stored in the database and is left out of both
+                backup downloads.
               </Text>
             </Stack>
 

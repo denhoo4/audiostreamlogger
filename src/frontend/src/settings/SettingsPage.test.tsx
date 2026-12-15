@@ -17,6 +17,21 @@ import SettingsPage from "./SettingsPage";
  * connection. Mirrors the fetch-stub style of App.test.tsx.
  */
 
+let authSettingsBody: Record<string, unknown> = {};
+function authSettingsFixture(over: Record<string, unknown> = {}) {
+  const provider = { enabled: false, clientId: "", secretConfigured: false, redirectUri: null };
+  return {
+    requireLogin: false,
+    publicBaseUrl: "",
+    allowedDomains: [],
+    sessionDays: 30,
+    google: provider,
+    microsoft: { ...provider, tenant: "common", allowedTenantIds: [] },
+    discoveryOverrideAllowed: false,
+    counts: { active: 0, pending: 0, blocked: 0, pendingCap: 200, pendingFull: false },
+    ...over,
+  };
+}
 class FakeEventSource {
   close() {}
   addEventListener() {}
@@ -38,6 +53,8 @@ function stubFetch(authState: { authenticated: boolean; username?: string }) {
         );
 
       if (url.includes("/auth/me")) return json(authState);
+      if (url.includes("/api/admin/auth/settings")) return json(authSettingsBody);
+      if (url.includes("/api/admin/auth/users")) return json([]);
       if (url.includes("/api/app-config/public")) return json({ title: "Test" });
       if (url.includes("/api/streams")) return json([]);
       if (url.includes("/api/jobs/schedules")) return json([]);
@@ -92,6 +109,7 @@ function stubFetch(authState: { authenticated: boolean; username?: string }) {
 describe("SettingsPage auth gate", () => {
   beforeEach(() => {
     vi.stubGlobal("EventSource", FakeEventSource);
+    authSettingsBody = authSettingsFixture();
   });
 
   afterEach(() => {
@@ -147,14 +165,14 @@ describe("SettingsPage auth gate", () => {
     expect(screen.queryByRole("tab")).not.toBeInTheDocument();
   });
 
-  it("renders the four tabs with Streams active by default", async () => {
+  it("renders the five tabs with Streams active by default", async () => {
     stubFetch({ authenticated: true, username: "admin" });
     renderWithMantine(<SettingsPage />);
 
     await screen.findByText("Signed in as admin");
 
     expect(screen.getByRole("tablist")).toBeInTheDocument();
-    for (const label of ["Streams", "Recordings & health", "Jobs", "System"]) {
+    for (const label of ["Streams", "Recordings & health", "Jobs", "Users & login", "System"]) {
       expect(screen.getByRole("tab", { name: label })).toBeInTheDocument();
     }
     // Streams is selected and its panel (StreamTable <h2>Streams</h2>) is shown.
@@ -213,5 +231,22 @@ describe("SettingsPage auth gate", () => {
     expect(
       screen.queryByRole("heading", { name: "Scheduled jobs" }),
     ).not.toBeInTheDocument();
+  });
+  it("shows the 'Login is off' banner on the whole page while the switch is off", async () => {
+    stubFetch({ authenticated: true, username: "admin" });
+    renderWithMantine(<SettingsPage />);
+    expect(await screen.findByText(/Login is off. Anyone with the link can listen/)).toBeInTheDocument();
+  });
+
+  it("hides the banner when login is required and shows the pending badge and full banner", async () => {
+    authSettingsBody = authSettingsFixture({
+      requireLogin: true,
+      counts: { active: 1, pending: 200, blocked: 0, pendingCap: 200, pendingFull: true },
+    });
+    stubFetch({ authenticated: true, username: "admin" });
+    renderWithMantine(<SettingsPage />);
+    expect(await screen.findByText(/Approval list is full \(200\)/)).toBeInTheDocument();
+    expect(screen.queryByText(/Login is off/)).toBeNull();
+    expect(screen.getByLabelText("200 waiting for approval")).toHaveTextContent("200/200");
   });
 });

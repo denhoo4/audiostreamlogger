@@ -21,7 +21,8 @@ import { Panel } from "../ui";
 /**
  * Backup admin section (task feature 5 / S2). Three actions:
  *   - Download backup (JSON): authenticated fetch -> Blob -> anchor download.
- *   - Download raw database: same, for the raw app.db octet-stream.
+ *   - Download raw database: same, for the app.db octet-stream (a scrubbed
+ *     copy without secrets, see routes/backup.js).
  *   - Import: read the chosen JSON file, POST it, and render a summary of
  *     imported/updated counts plus any skipped streams / config keys.
  * ApiError messages are surfaced the same way as the other settings components.
@@ -130,6 +131,11 @@ export default function BackupSettings() {
               Download raw database
             </Button>
           </Group>
+          <Text size="xs" c="dimmed">
+            The database download leaves out secrets: sign-in provider secrets,
+            frontend user passwords and sessions, and the Telegram token. After
+            restoring it, enter those again.
+          </Text>
         </Stack>
       </Panel>
 
