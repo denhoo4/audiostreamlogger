@@ -6,7 +6,7 @@ what was built and why, see [HISTORY.md](HISTORY.md); for how the system fits
 together see [ARCHITECTURE.md](ARCHITECTURE.md); for working style and preferences
 see [HANDOVER.md](HANDOVER.md).
 
-Last updated: 2026-10-23 (everything on local main pushed to origin on 2026-12-14, production now pulls it; production confirmed working by the user; Radio538 URL replaced by the user, all 24 local streams verified writing (2026-12-14); stall timeout + previous-hour kill deployed locally (246323c), Radio538 source found dead (HTTP 503); hang pattern traced to the 3 restarts in 7 minutes on 2026-12-13, fix scoped down to one ffmpeg timeout option plus an hourly kill of a stale process; log review after a week of running: confirmed that a stalled ffmpeg is never killed and blocks its stream forever (7 of 25 streams silent for 33 h locally), stale `recording` rows for a failing stream, StuBru ~190 s late start — see the three new open follow-ups under the simple-recorder section. Earlier: local-batch: merge cap, async worker probes, station-arrow clamp, Dependabot batch, per-stream retention, Recordings & Health ordering and Telegram notifier done; DB optimisation checked, no action needed; schedulable recording dropped; frontend login/user management stays open, not part of this run. Nothing pushed.)
+Last updated: 2026-10-23 (log check on 2026-12-15: 19 of 20 recording streams have 3598-3600 s hours, four streamtheworld mounts return 503 (config), StuBru hours are ~190 s short; everything on local main pushed to origin on 2026-12-14, production now pulls it; production confirmed working by the user; Radio538 URL replaced by the user, all 24 local streams verified writing (2026-12-14); stall timeout + previous-hour kill deployed locally (246323c), Radio538 source found dead (HTTP 503); hang pattern traced to the 3 restarts in 7 minutes on 2026-12-13, fix scoped down to one ffmpeg timeout option plus an hourly kill of a stale process; log review after a week of running: confirmed that a stalled ffmpeg is never killed and blocks its stream forever (7 of 25 streams silent for 33 h locally), stale `recording` rows for a failing stream, StuBru ~190 s late start — see the three new open follow-ups under the simple-recorder section. Earlier: local-batch: merge cap, async worker probes, station-arrow clamp, Dependabot batch, per-stream retention, Recordings & Health ordering and Telegram notifier done; DB optimisation checked, no action needed; schedulable recording dropped; frontend login/user management stays open, not part of this run. Nothing pushed.)
 
 ## Current state
 
@@ -207,11 +207,36 @@ Follow-ups found while verifying (open):
       is dead or blocked for this IP, so this is NOT a recorder bug. Production
       shows Radio 538 stopped at the 2026-12-07 deploy; check/replace the URL in
       the admin (not a code change).
-- [ ] **StuBru starts ~190 s late every hour** (HLS: `+187..+194 s` after xx:00 in
-      all 8 hours checked; others +0..2 s), so every StuBru hour is ~57 min
-      (avg 3410 s). Likely the source detection/probe of the HLS playlist.
-      Fix: start the recording first and detect asynchronously, or cap/skip the
-      probe for `.m3u8` sources.
+- [ ] **Four streamtheworld mounts return 503 "Server down for maintenance"** (found
+      2026-12-15; failing since 2026-12-14 18:00Z): KINK (28973), Radio Veronica
+      (22553), EHR FM (22653), BNR Nieuwsradio (29083). SLAM on the same domain
+      still returns 200. The numbered hosts are individual servers. The redirect
+      endpoint `https://playerservices.streamtheworld.com/api/livestream-redirect/<MOUNT>`
+      (e.g. `.../KINKAAC2.aac`, `VERONICA.mp3`, `EHR.mp3`, `BNR_NIEUWSRADIO.mp3`)
+      returned 200 and redirected to a live server, and ffmpeg decoded audio from
+      all four. Config change only (stream URLs in the admin), no code change;
+      using the redirect form for every streamtheworld stream (SLAM, 100% NL, ...)
+      would also survive a server being moved. The recorder retries each of these
+      once a minute (~880 failed starts per stream per day) and logs it; harmless
+      but noisy (see the backoff item).
+- [ ] **StuBru hours are ~57 min, not late.** Re-measured 2026-12-15: StuBru now
+      starts at +8 s, but every hour is 3408-3412 s long (all other streams
+      3598-3600 s). So the recording is ~190 s SHORT of media, not late. The
+      source is HLS with a discontinuity in its playlist (consistent with
+      ad-insertion; not proven that ad breaks are the cause). ffmpeg's `-t`
+      counts media time, so it is still running at the next hour and the stale
+      process kill ends it. Needs a look at what happens at the discontinuity
+      (dropped audio vs a timestamp jump) before choosing a fix; the old
+      "probe is slow" theory is superseded.
+- [ ] **m2o gets a ~30 s `.part2` at the end of most hours.** Its HLS source delivers
+      ~30 s of back-filled media at connect, so ffmpeg reaches `-t` about 30 s
+      before the wall-clock hour ends, the 60 s loop then starts a short part2,
+      and the worker merges and caps it (log: `capped 3630s to 3600s`) every hour.
+      Harmless (the file is shifted ~30 s) but one extra merge per hour; fix would
+      be a larger remaining-time floor for starting a part.
+- [ ] The "had a previous-hour ffmpeg still running; killed it" line is logged as
+      ERROR 22x/day for StuBru and 20x/day for Latvijas Radio 5 (HLS, transcoded):
+      for them it is the normal way an hour ends, so it should be INFO.
 - [ ] Stray `.partN` after a recorder restart mid-hour is expected (merged at the
       next hourly job). Restarting the worker mid-job fails that job ("worker
       restarted mid-job"); the next hourly run catches up.
