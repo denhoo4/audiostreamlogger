@@ -332,7 +332,7 @@ came out of it, each traced to the "open fragment" concept:
    sidecar referenced a fragment missing on disk; failed finalises leaked
    `.finalize.*` temp files; and the boot resume pass blocked the current hour.
    Fixed with a fail-safe finalise, process-level guards and a boot sweep.
-2. **Wall-clock durations** : a fragment's stored length was the time ffmpeg ran, not
+2. **Wall-clock durations**: a fragment's stored length was the time ffmpeg ran, not
    the audio captured (3x to 5x too long on a stalling source), which broke the
    timeline. *Lesson: the encoded file is the only authority for its length.*
 3. **Every normal hour finalised to pure silence**, and then **the live preview did
@@ -352,7 +352,7 @@ Verdict (user): the model was over-engineered. The firm requirement of an exact
 
 ## The simple recorder and what followed
 
-The replacement (branch `simple-recorder`, merged and pushed 2026-12-07) is
+The replacement (branch `simple-recorder`, committed 2026-12-07 and pushed to origin on 2026-12-14, after which production pulled it) is
 described in [ARCHITECTURE.md](ARCHITECTURE.md): an hourly start with
 `-t <seconds left>` writing straight to the final file name, a 60 s supervision loop
 that starts anything not running (into `.partN` when the primary exists), no part
