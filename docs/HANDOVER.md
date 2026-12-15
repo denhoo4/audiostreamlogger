@@ -208,7 +208,7 @@ update them with the change that makes them stale.
 
 ## Known failure modes
 
-The current list (with open issues) lives in [TODO.md](TODO.md#known-failure-modes).
+The current list (with open issues) lives in [TODO.md](TODO.md#known-failure-modes--environment-notes).
 Lessons worth keeping in mind when touching the recorder:
 
 - **A silent source used to block a stream forever (fixed 2026-12-14).** ffmpeg
