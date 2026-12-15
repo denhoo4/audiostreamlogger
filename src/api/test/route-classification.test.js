@@ -47,7 +47,7 @@ const concrete = (key) => {
 
 async function call(key, cookie) {
     const { method, path } = concrete(key);
-    const headers = { 'Content-Type': 'application/json' };
+    const headers = { 'Content-Type': 'application/json', Origin: base };
     if (cookie) headers.Cookie = cookie;
     const init = { method, headers, redirect: 'manual', signal: AbortSignal.timeout(5000) };
     if (method !== 'GET' && method !== 'DELETE') init.body = '{}';
@@ -92,6 +92,19 @@ test('admin routes: 401 without cookie and with only a user cookie', async () =>
         assert.strictEqual((await call(key)).status, 401, key);
         assert.strictEqual((await call(key, userCookie)).status, 401, `${key} with user cookie`);
     }
+});
+
+test('session routes need a user session even when the switch is off', async () => {
+    for (const on of [true, false]) {
+        app.locals.authConfig.update({ requireLogin: on });
+        for (const key of keysOf('session')) {
+            assert.strictEqual((await call(key)).status, 401, key);
+            assert.strictEqual((await call(key, adminCookie)).status, 401, key);
+            const ok = await call(key, userCookie);
+            assert.ok(![401, 403].includes(ok.status), `${key} -> ${ok.status}`);
+        }
+    }
+    app.locals.authConfig.update({ requireLogin: true });
 });
 
 test('docs assets are admin-only', async () => {

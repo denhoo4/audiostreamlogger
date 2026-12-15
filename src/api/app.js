@@ -17,7 +17,7 @@ const { createUserService } = require('./auth/user-service');
 const { createAuthConfig } = require('./services/auth-config');
 const { createUserMiddleware } = require('./auth/user-middleware');
 const { createRateLimiter } = require('./auth/rate-limit');
-const { createAppAuthRouter } = require('./routes/app-auth');
+const { createAppAuthRouter, createInternalRouter } = require('./routes/app-auth');
 
 const DEV_FALLBACK_SECRET = 'dev-insecure-session-secret-change-me';
 
@@ -52,11 +52,12 @@ function createApp({ db, sessionSecret, env = process.env, clock = Date.now, fet
     Object.assign(app.locals, { db, authConfig, sessions, users, limiter, userMw, env, clock, fetchImpl });
     app.locals.sessionSecret = sessionSecret;
 
+    const internalRouter = createInternalRouter(app.locals);
     const appAuthRouter = createAppAuthRouter(app.locals);
 
     // nginx auth_request target: BEFORE the admin session middleware so audio
     // subrequests never touch the admin session store.
-    mount('/', appAuthRouter);
+    mount('/', internalRouter);
 
     const secret = sessionSecret && sessionSecret.trim() ? sessionSecret : DEV_FALLBACK_SECRET;
     const SqliteStore = require('./auth/session-store')(session);
@@ -81,6 +82,7 @@ function createApp({ db, sessionSecret, env = process.env, clock = Date.now, fet
     // Single global body parser, mounted BEFORE any router.
     use(express.json({ limit: '100kb' }));
     use(userMw.attachUser);
+    mount('/', appAuthRouter);
 
     // Same-origin behind nginx, so no CORS middleware.
     mount('/auth', require('./routes/auth'));

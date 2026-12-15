@@ -6,6 +6,7 @@
  *   public   no session needed
  *   user     frontend-user session when `auth_require_login` is on (requireUser)
  *   admin    admin session (requireAuth), unchanged
+ *   session  always needs a frontend-user session, even when the switch is off
  *   internal only nginx on the docker network may call it
  *
  * nginx-only rows (SPA, /audio/**) live in the nginx conf and the e2e script.
@@ -13,6 +14,13 @@
 module.exports = {
     'GET /healthz': 'public',
     'GET /internal/auth/check': 'internal',
+
+    // frontend-user auth
+    'GET /auth/app/config': 'public',
+    'GET /auth/app/me': 'public',
+    'POST /auth/app/login': 'public',
+    'POST /auth/app/logout': 'public',
+    'POST /auth/app/change-password': 'session',
 
     // admin login endpoints (unchanged)
     'POST /auth/login': 'public',
