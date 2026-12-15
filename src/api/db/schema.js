@@ -298,6 +298,99 @@ function migrateJobTypeCheck(db) {
     }
 }
 
+/*
+ * Frontend-user login (separate from the admin `users`/`sessions` tables).
+ * All additive; see docs/ARCHITECTURE.md "Frontend login wall".
+ */
+const APP_USERS_TABLE = `
+CREATE TABLE IF NOT EXISTS app_users (
+  id            INTEGER PRIMARY KEY AUTOINCREMENT,
+  email         TEXT NOT NULL UNIQUE CHECK (email = lower(email) AND length(email) BETWEEN 3 AND 254),
+  name          TEXT,
+  status        TEXT NOT NULL CHECK (status IN ('active','pending','blocked')),
+  password_hash TEXT,
+  source        TEXT NOT NULL CHECK (source IN ('admin','domain','self')),
+  created_at    TEXT NOT NULL DEFAULT (datetime('now')),
+  updated_at    TEXT NOT NULL DEFAULT (datetime('now')),
+  last_login_at TEXT
+);
+`;
+
+const APP_USER_IDENTITIES_TABLE = `
+CREATE TABLE IF NOT EXISTS app_user_identities (
+  id            INTEGER PRIMARY KEY AUTOINCREMENT,
+  user_id       INTEGER NOT NULL REFERENCES app_users(id) ON DELETE CASCADE,
+  provider      TEXT NOT NULL CHECK (provider IN ('google','microsoft')),
+  tid           TEXT NOT NULL DEFAULT '',
+  subject       TEXT NOT NULL,
+  email_at_link TEXT,
+  created_at    TEXT NOT NULL DEFAULT (datetime('now')),
+  last_login_at TEXT,
+  UNIQUE (provider, tid, subject)
+);
+`;
+
+const APP_USER_IDENTITIES_INDEX = `
+CREATE INDEX IF NOT EXISTS idx_app_identities_user ON app_user_identities(user_id);
+`;
+
+const APP_USER_SESSIONS_TABLE = `
+CREATE TABLE IF NOT EXISTS app_user_sessions (
+  token_hash   TEXT PRIMARY KEY,
+  user_id      INTEGER NOT NULL REFERENCES app_users(id) ON DELETE CASCADE,
+  created_at   INTEGER NOT NULL,
+  last_seen_at INTEGER NOT NULL,
+  expires_at   INTEGER NOT NULL,
+  ip           TEXT,
+  user_agent   TEXT
+);
+`;
+
+const APP_USER_SESSIONS_INDEXES = [
+    'CREATE INDEX IF NOT EXISTS idx_app_sessions_user ON app_user_sessions(user_id);',
+    'CREATE INDEX IF NOT EXISTS idx_app_sessions_expires ON app_user_sessions(expires_at);',
+];
+
+const APP_OIDC_FLOWS_TABLE = `
+CREATE TABLE IF NOT EXISTS app_oidc_flows (
+  state_hash    TEXT PRIMARY KEY,
+  provider      TEXT NOT NULL,
+  nonce         TEXT NOT NULL,
+  code_verifier TEXT NOT NULL,
+  binder_hash   TEXT NOT NULL,
+  next          TEXT NOT NULL,
+  expires_at    INTEGER NOT NULL
+);
+`;
+
+/**
+ * Idempotent, additive creation of the frontend-user tables. Guarded by a
+ * sqlite_master lookup so a boot on an already-migrated DB does nothing, and
+ * no existing table is ever altered.
+ */
+function migrateAppUsers(db) {
+    const have = (name) =>
+        !!db
+            .prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name=?")
+            .get(name);
+    if (!have('app_users')) {
+        db.exec(APP_USERS_TABLE);
+    }
+    if (!have('app_user_identities')) {
+        db.exec(APP_USER_IDENTITIES_TABLE);
+    }
+    db.exec(APP_USER_IDENTITIES_INDEX);
+    if (!have('app_user_sessions')) {
+        db.exec(APP_USER_SESSIONS_TABLE);
+    }
+    for (const stmt of APP_USER_SESSIONS_INDEXES) {
+        db.exec(stmt);
+    }
+    if (!have('app_oidc_flows')) {
+        db.exec(APP_OIDC_FLOWS_TABLE);
+    }
+}
+
 function applySchema(db) {
     db.exec(STREAMS_TABLE);
     migrateStreamsSortOrder(db);
@@ -316,6 +409,7 @@ function applySchema(db) {
     db.exec(RECORDINGS_FOLDER_DATE_INDEX);
     db.exec(RECORDINGS_DATE_INDEX);
     db.exec(NOTIFICATION_INCIDENTS_TABLE);
+    migrateAppUsers(db);
 }
 
 module.exports = {
@@ -325,4 +419,5 @@ module.exports = {
     migrateStreamsRetention,
     migrateRecordingsGapFlag,
     migrateJobTypeCheck,
+    migrateAppUsers,
 };
