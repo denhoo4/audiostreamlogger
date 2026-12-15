@@ -10,29 +10,63 @@ for the testing approach see [TESTING.md](TESTING.md).
 ## Services
 
 All source lives under `src/`. Every service runs on `node:26-bookworm` (the
-frontend builds on it and serves through `nginx:1.27-bookworm`).
+frontend builds on it and serves through `nginx:1.29-bookworm`). Main
+dependencies: api = Express 5, `node:sqlite`, argon2, `jose`, zod; recorder =
+`fluent-ffmpeg` + `node-cron` (the recorder needs ffmpeg, the worker ffmpeg and
+audiowaveform 1.10.2); frontend = React 19, Vite 8, Vitest 5, TypeScript 7,
+Mantine 9, wavesurfer.js 8 (exact pins live in each `package.json`).
 
 ### recorder (`src/recorder/`)
 
-Records every configured stream with ffmpeg. One capture per stream starts at the
-top of the hour (writing the primary `<folder>-<stamp>.<ext>`); a 60 s supervision
-loop checks every stream and restarts any that is not running. If the primary file
-already exists the restart writes `.part2`, `.part3`, ... Empty attempts (broken
-URL) are deleted and consume no part number. It writes a `recordings` row per
-captured hour-slot and shuts down cleanly on SIGTERM/SIGINT. There is no fragment
-sidecar, silence padding or live-preview file any more: the live hour is simply the
-growing primary file.
+Records every configured stream with ffmpeg. The model is deliberately simple:
+
+- At the hourly tick (cron at minute `recorder_minute`, default 0) each stream
+  gets one ffmpeg with `-t <seconds until the next hour>`, writing straight to
+  `<folder>-<YYYY-MM-DD-HH>.<ext>`.
+- A **60 s supervision loop** re-reads the streams (so new and edited streams are
+  picked up) and starts every stream that has no running ffmpeg. If the hour's
+  primary file already exists the new capture goes into
+  `<folder>-<stamp>.part2.<ext>`, then `.part3`, and so on. No capture starts
+  when fewer than 30 s of the hour remain. A clean end after at least 60 s
+  restarts the stream immediately, so the hour rollover has no gap.
+- An attempt that captures no audio (missing/empty file, no audio stream) is
+  removed and consumes no part number, so a dead URL leaves nothing behind.
+- Every ffmpeg input has an input stall timeout (`-rw_timeout`, 20 s, which also
+  covers HLS playlist/segment fetches) so a silent source ends the process and the
+  loop restarts it. If a stream still has an ffmpeg from the previous hour at the
+  next start, it is logged (as an error), SIGTERMed (SIGKILL after 5 s) and
+  replaced.
+- It writes a `recordings` row per hour-slot (`recording` on the first start,
+  `partial` once a part is started, size/`complete` when an attempt ends; the row
+  is dropped again when an hour ends without any file) and shuts down cleanly on
+  SIGTERM/SIGINT (`SHUTDOWN_GRACE_MS` 8 s, below compose's
+  `stop_grace_period: 15s`).
+- Health: the loop touches `/tmp/heartbeat` every 60 s and writes
+  `app_config.recorder_last_heartbeat` for the Telegram monitor. The compose
+  healthcheck marks the container healthy while the heartbeat is younger than
+  300 s.
+- At boot it sweeps leftovers of the old fragment model (`.inprogress/`, `.live/`,
+  `.finalize.*`, `.live-tmp.*`) from the configured stream folders.
+
+The previous "fragment" model (hidden `.inprogress/` capture, a `state.json`
+sidecar, a finalise step padding the hour to exactly 3600 s with silence, a
+`.live/` preview) is gone; see [HISTORY.md](HISTORY.md). A successful hour is
+about 60 minutes minus a few start-up seconds, and a gap is **not** padded. The
+live hour is simply the growing primary file. The DB columns
+`recordings.gap_seconds`/`has_silence` still exist (and the analysis endpoints
+still sum them) but nothing writes them any more.
+
 **Codec & copy-vs-transcode.** Each stream records in its configured codec
 (`mp3`/`opus`/`aac`/`flac`; the on-disk extension equals the codec, and `aac` is
-raw ADTS written with an explicit `-f adts` muxer). Before each hour the recorder
-runs a bounded ffprobe source-detect (which resolves `null` on any failure and
-never blocks startup): when the detected source codec equals the configured codec
-**and** the container is copy-eligible (`mp3` in an `mp3` format, `aac` in an
+raw ADTS written with an explicit `-f adts` muxer). Before each start the recorder
+runs a bounded ffprobe source-detect (up to 8 s; it resolves `null` on any failure
+and never blocks startup): when the detected source codec equals the configured
+codec **and** the container is copy-eligible (`mp3` in an `mp3` format, `aac` in an
 `aac`/`adts` format), it records with `-c:a copy` — storing the source bytes
 verbatim with no resample and **ignoring** the configured bitrate. Otherwise it
-transcodes to the configured codec/bitrate (`opus`/`flac` always transcode). The
-async probe window is SIGTERM-safe: a shutdown signal arriving mid-probe aborts the
-stream without crashing the graceful-shutdown loop.
+transcodes to the configured codec/bitrate (`opus`/`flac` always transcode; mp3/
+aac/flac at 44.1 kHz, opus pinned to 48 kHz). A shutdown signal arriving
+mid-probe aborts that stream without crashing the graceful-shutdown loop.
 
 ### worker (`src/worker/`)
 
@@ -40,26 +74,47 @@ A generic job runner. It polls the `jobs` table and executes **one job at a time
 across all types:
 
 - **cleaner** — deletes recordings past the retention window and removes the
-  matching `recordings` row. Retention is **per stream**: `streams.retention_hours`
-  (set in the stream editor) wins; when empty the global `log_retention` applies.
-- **peakfilegenerator** — first merges the previous hour's `.partN` files into the
-  single primary file (concat; re-encode to the stream's DB codec only when the
-  parts' codecs differ; the merged hour is capped at 3600 s because a source's
-  burst-on-connect buffer can overlap the join), then generates `audiowaveform` peak files for the player. It
-  peaks **only completed hours without parts** and skips the current in-progress
-  hour: the browser decodes the live hour's waveform client-side (see the peak-file
-  model below).
+  matching `recordings` row. Retention is in hours (1 to 8760) and **per stream**:
+  `streams.retention_hours` (set in the stream editor) wins; when empty the global
+  `app_config.log_retention` applies (default 2 hours).
+- **peakfilegenerator** — phase 1 **merges** the `.partN` files of every past hour
+  (all parts at least 2 minutes old, never the current hour) into the single
+  primary file: when all parts have the same codec, sample rate, channels and
+  sample format they are joined without re-encoding (byte concatenation for raw
+  ADTS `.aac`, the ffmpeg concat demuxer with `-c copy` otherwise), else the hour
+  is re-encoded to the stream's configured codec from the DB. The merged hour is
+  capped at 3600 s (a source's burst-on-connect buffer can overlap the join), is
+  written to a `.merge-tmp-*` file and renamed, and on any failure the parts stay
+  for the next run. Phase 2 generates `audiowaveform` peak files for the final
+  files only: hours that still have unmerged parts are skipped, and so is the
+  current in-progress hour (the browser decodes that one client-side; see the
+  peak-file model below).
 - **reconcile** — a two-way disk↔DB sync: inserts missing `recordings` rows, removes
-  orphans, and fixes drifted status/segment counts. Schedulable like the others, with
-  a Run-now control in the admin Jobs tab.
+  orphans, and fixes drifted status/segment counts (a folded hour is always
+  `complete`). It never removes or restatuses rows with status `recording` or the
+  current hour, so a stale `recording` row survives it (see TODO). Schedulable like
+  the others, with a Run-now control in the admin Jobs tab.
 
-Probing is async (`async-exec.js`, concurrency 2) and **probe-only-changed**: a
-`recordings` row is ffprobed only when its duration/size is missing or the file's
-size/mtime changed, and metadata is written in batches of 25 short transactions,
-so the hourly job takes about a second instead of minutes.
-It replaces the old standalone `cleaner` + `peakfilegenerator` containers. It
-also fills each `recordings` row's duration/size (ffprobe) after processing a
-file. A job that would overlap a running one is skipped ("skipped, busy").
+Default schedules (seeded on first start, editable in the Jobs tab): peakfilegenerator
+hourly at :05, cleaner hourly at :10, reconcile daily at 03:30. The `jobs` and
+`schedules` tables carry a `CHECK` on the job type; `migrateJobTypeCheck`
+(`db/schema.js`) rebuilds them on old databases that predate the `reconcile` type.
+
+Durations and sizes are measured asynchronously (`async-exec.js`, concurrency 2)
+and **only for new or changed rows**: a `recordings` row is ffprobed only when
+its duration/size is missing or the file's size/mtime changed, and metadata is
+written in batches of 25 short transactions, so the hourly job takes about a
+second instead of minutes. Raw ADTS `.aac` has no container duration, so its
+length is the decoded frame count (`nb_read_frames` × 1024 samples, 2048 for
+HE-AAC) divided by the sample rate; mp3/opus/flac use ffprobe's
+`format=duration`. A one-off `handlers/aac-duration-backfill.js` can re-measure
+old implausible `.aac` rows.
+
+The worker replaces the old standalone `cleaner` + `peakfilegenerator` containers.
+A job that would overlap a running one is skipped ("skipped, busy"); the poll
+loop ticks every 3 s, the heartbeat runs on its own timer, and shutdown waits up
+to 10 s for the running job. A job still `running` at the next boot is marked
+failed ("worker restarted mid-job"); the next scheduled run catches up.
 
 **Peak-file model.** Completed hours are peaked once by the worker's
 `peakfilegenerator` run and the player loads that `.json`. The current, still-growing
@@ -82,33 +137,44 @@ The Express service and **owner of the database**. It:
 
 - owns the SQLite schema and every config/stream/job/schedule write;
 - handles admin authentication (login/logout/me/change-password) over a
-  server-side, revocable SQLite-backed session store;
+  server-side, revocable SQLite-backed session store (cookie `connect.sid`,
+  about 7 days);
 - handles **frontend-user** login for the player (see "Frontend login wall"
   below): local accounts, Google and Microsoft OIDC, an allow-list with pending
   approval, and the nginx `auth_request` check;
 - serves the stream list (`GET /api/settings`) and the recordings browse tree
   (`GET /api/settings2`), behind `requireUser` (open while the login switch is
   off), plus stream CRUD behind `requireAuth`;
-- runs the advisory **Test** probe (`POST /api/streams/test-url`): besides
-  reachability it ffprobes a confirmed terminal 2xx for the source codec/bitrate
-  and returns a `suggested` quality the admin Streams editor pre-fills (the
-  detected codec snapped to its allowed bitrate, or an `mp3`/192 fallback when the
-  codec is unknown/undetected) — the user can still override and the probe never
-  persists anything;
-- exposes the recordings analysis endpoints (`GET /api/analysis/summary` and
-  `/api/analysis/gaps`, both `requireAuth`);
+- runs the advisory **Test** probe (`POST /api/streams/test-url`): it follows up to
+  3 http(s) redirects and reads only the status and headers within 6 s; a 2xx that
+  has an audio, Ogg or HLS-playlist content type (or ICY headers) counts as
+  reachable. It then ffprobes the confirmed terminal 2xx for the source
+  codec/bitrate and returns a `suggested` quality the admin Streams editor
+  pre-fills (the detected codec snapped to its allowed bitrate, or an `mp3`/192
+  fallback when the codec is unknown/undetected). The user can still override and
+  the probe never persists anything. DASH manifests (`.mpd`, content type
+  `application/dash+xml`) are rejected as "not an audio stream" on purpose:
+  ffmpeg's DASH demuxer cannot follow a live edge, so use the HLS `.m3u8`
+  variant;
+- exposes the recordings analysis endpoints (`GET /api/analysis/summary`, `/gaps`,
+  `/stream-health` and `/storage-estimate`, all `requireAuth`; the admin UI uses
+  summary, stream-health and storage-estimate);
 - exposes backup export/import (`/api/backup/*`, `requireAuth`);
 - streams a live job feed over Server-Sent Events;
 - hosts the DB-driven **scheduler** that enqueues jobs on each type's schedule;
 - runs the **notifier** (`src/api/notify/`): a 60 s timer that evaluates stream
-  down, missing hour, disk usage, failed jobs and the recorder heartbeat, and sends
-  Telegram `sendMessage` alerts. Incident state lives in `notification_incidents`
+  down (no recording for more than 10 minutes, recovery within 2), missing hour
+  (checked from :15), disk usage (alert at 85 %, clears below 80 %), failed jobs
+  and the recorder heartbeat (stale after 5 minutes), and sends Telegram
+  `sendMessage` alerts (Dutch texts). Incident state lives in `notification_incidents`
   so a restart never re-sends; many simultaneous failures are grouped into one
   message. It never polls Telegram (`getUpdates`/webhook), see HANDOVER;
 - runs a one-time startup backfill that reconciles existing audio files into
   `recordings` rows.
 
-It listens internally on port 3000 and is **not** published to the host.
+It listens internally on port 3000 (`APP_PORT`) and is **not** published to the
+host. OpenAPI docs are served at `/api/docs` (spec at `/api/docs.json`), admin
+only.
 App assembly lives in `src/api/app.js` (`createApp({db})`); `index.js` only does
 the DB bootstrap, timers and `listen`. Every router is mounted through the
 recording helper in `lib/mounter.js` so the route-classification test can walk
@@ -121,10 +187,23 @@ same nginx config serves the recorded audio under `/audio` (each request first
 passes an `auth_request` subrequest to the api) and reverse-proxies `/api`,
 `/util`, and `/auth` to the api service, so the whole app is **same-origin** (no
 CORS). The admin screen lives at `/settings` and is never behind the player's
-login wall. The player is wrapped in `UserAuthProvider` + `AuthGate`
+login wall. nginx sends `Cache-Control: no-cache` for `index.html` (and the SPA fallback), so
+a browser picks up a new bundle right after a deploy, and long immutable caching
+for the content-hashed `/assets/` files; an already-open tab needs one reload.
+The player is wrapped in `UserAuthProvider` + `AuthGate`
 (`src/frontend/src/auth/`): it shows the login page while login is required and
 the visitor is not signed in, and an explicit error screen with Retry when the
 auth bootstrap fails (never the player).
+
+The admin screen has five tabs: Streams, Recordings & health, Jobs (schedules,
+job feed, retention, worker status), Users & login, and System (branding,
+backup, Telegram notifications, admin password). Recordings & health lists the
+streams in the same order as the Streams tab (manual `sort_order` within the
+manual country order); the station up/down arrows clamp inside their country.
+The player plays the live hour from the growing primary file (its length derived
+from the Amsterdam wall clock, refreshed every 30 s) and gives past `.aac` hours
+an explicit 3600 s duration, because raw ADTS has no reliable duration in the
+browser.
 
 UI styling is built on **Mantine** (`@mantine/core` + `@mantine/hooks`, plus
 `@mantine/dates` for the player calendar and `@tabler/icons-react`), with a
@@ -224,17 +303,27 @@ and `recordings` rows.
 **There is no `settings.json`** — it was removed entirely. All configuration is
 in the SQLite database at `./data/app.db`:
 
-- `streams` — the stream list (`country`, `name`, `folder`, `url`), each with a
-  per-stream codec (`mp3`/`opus`/`aac`/`flac`) + bitrate/bit-depth, a `sort_order`, and a
-  `default_stream_folder` the player preselects.
-- `schedules` — per job type (`cleaner`, `peakfilegenerator`, `reconcile`) enable
-  toggle + hourly/daily/weekly schedule.
-- `app_config` — scalar key/value settings: the recorder run minute, the
-  log-retention window (`log_retention`), output-retention count, the page title
-  (`app_title`), the `favicon`, the manual `country_order` (a JSON array of ISO
-  alpha-2 codes the player and admin Streams table honour), and the worker's
-  informational heartbeat/status rows (the recorder also writes
-  `recorder_last_heartbeat`), and the Telegram settings (`telegram_enabled`,
+- `streams` — the stream list (`country` as ISO alpha-2, `name`, `folder`
+  (`^[a-z0-9_-]+$`), `url`), each with a per-stream codec (`mp3`/`opus`/`aac`/`flac`)
+  + bitrate/bit-depth, an optional `retention_hours` (NULL = global), and a
+  `sort_order`.
+- `recordings` — one row per (`stream_folder`, `date`, `hour`): `file_path`,
+  `status` (`recording`/`complete`/`partial`/`missing`), `segment_count`,
+  `size_bytes`, `duration_seconds`, and the legacy `gap_seconds`/`has_silence`
+  (kept, no longer written). Written by the recorder (start/segment/complete),
+  the worker (metadata, merge, cleaner delete, reconcile) and the api's one-time
+  startup backfill.
+- `jobs` / `schedules` — the job queue and, per job type (`cleaner`,
+  `peakfilegenerator`, `reconcile`), the enable toggle + hourly/daily/weekly
+  schedule.
+- `app_config` — scalar key/value settings: `recorder_minute` (default 0; no
+  Settings field, only changed via the DB or a backup import), the
+  log-retention window `log_retention` (hours, default 2), `output_retention_count`
+  (job-output rows kept, default 100), the page title (`app_title`), the
+  `default_stream_folder` the player preselects, the `favicon`, the manual
+  `country_order` (a JSON array of ISO alpha-2 codes the player and admin Streams
+  table honour), and the worker's informational heartbeat/status rows (the
+  recorder also writes `recorder_last_heartbeat`), and the Telegram settings (`telegram_enabled`,
   `telegram_bot_token` (secret, write-only, not in either backup download),
   `telegram_chat_id`, `telegram_events`), and the frontend-login settings:
 
@@ -264,6 +353,10 @@ Host-level configuration lives in `.env` (copied from `.env.example`): `PORT`
 insecure dev fallback is used with a warning if unset), `COOKIE_SECURE` (admin
 cookie only), and `TRUST_PROXY_HOPS` (reverse proxies in front of the api:
 1 = frontend nginx only, 2 with a TLS proxy in front; see AUTH-SETUP.md).
+`AUTH_ALLOW_DISCOVERY_OVERRIDE=1` is a test-only switch set solely by
+`docker-compose.e2e.yml`; it is **off by default** and must never be set in
+production. Inside the containers `DB_PATH`, `AUDIO_DIR` and `APP_PORT` have
+working defaults and are normally left alone.
 
 ## Data volume & backup
 
@@ -273,10 +366,12 @@ cookie only), and `TRUST_PROXY_HOPS` (reverse proxies in front of the api:
   the current in-progress hour is decoded client-side.
 - `./data/app.db` — the single SQLite database described above.
 
-From the admin screen (all `requireAuth`): **export** a JSON backup of streams +
-an allowlist of safe config, or download the DB file; **import** a JSON
-backup back. Import upserts streams by `folder` and applies only allowlisted
-config keys — it **never** touches users or sessions.
+From the admin screen (all `requireAuth`, `/api/backup/*`): **export** a JSON
+backup of streams (including codec and per-stream retention) + an allowlist of
+safe config (`app_title`, `log_retention`, `recorder_minute`,
+`output_retention_count`), or download the DB file; **import** a JSON backup
+back. Import upserts streams by `folder` and applies only allowlisted config keys
+— it **never** touches users, sessions, jobs or schedules.
 
 The DB download is a **scrubbed copy**: `VACUUM INTO` a private temp dir, then
 with `PRAGMA secure_delete = ON` delete frontend sessions, OIDC flows, admin
@@ -289,9 +384,12 @@ for sentinel secrets.
 ## How to run
 
 ```sh
-cp .env.example .env     # adjust PORT if desired
-docker compose up --build
+cp .env.example .env     # adjust PORT, SESSION_SECRET, ... if desired
+docker compose up -d --build
 ```
+
+Re-run the same command after every code change; rebuild the whole stack, not a
+single service. The host has no Node: everything builds inside Docker.
 
 Open `http://localhost:<PORT>` (default `http://localhost:9703`); the admin
 screen is at `/settings`, seeded with `admin` / `admin` (change the password
@@ -311,6 +409,9 @@ the images install deps with `npm ci` against the committed lockfiles.
   services. Coverage runs report-only (non-blocking).
 - `.github/dependabot.yml` opens weekly update PRs for the npm dependencies in
   each service, the Docker base images, and the GitHub Actions. **Base-image
-  updates arrive as PRs**: `node:26-bookworm` and `nginx:1.27-bookworm` get
+  updates arrive as PRs**: `node:26-bookworm` and `nginx:1.29-bookworm` get
   digest/minor bumps, and a major jump (for example `node:26` → `node:27`) also
   surfaces as a PR to review rather than being applied silently.
+- Workflow for dependency PRs: apply the bumps locally (pinned versions), verify
+  with the Docker test/build commands from [TESTING.md](TESTING.md), then push to
+  `main` so GitHub closes the Dependabot PRs itself.
