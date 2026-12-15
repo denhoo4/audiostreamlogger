@@ -6,7 +6,13 @@ exactly as it is (the admin screen is never behind this wall, and an admin
 session does not open the player).
 
 Everything is configured in **Settings → Users & login**. Nothing goes in `.env`
-except `TRUST_PROXY_HOPS` (see step 1).
+except `TRUST_PROXY_HOPS` (see step 1). The Google and Microsoft client secrets
+are stored in the database (`app_config`), write-only, and left out of both
+backup downloads. One more variable exists but is **test-only and off by
+default**: `AUTH_ALLOW_DISCOVERY_OVERRIDE=1`, set only by
+`docker-compose.e2e.yml` so the e2e test can point OIDC discovery at a mock
+identity provider. Never set it in production; without it the stored override
+values are ignored.
 
 Sign-in methods:
 
@@ -74,7 +80,9 @@ Production runs behind Nginx Proxy Manager (TLS) → the frontend nginx containe
      For local testing add the `http://localhost:9703/...` URI too (Google
      allows `http` only for `localhost`).
 4. Copy the **Client ID** (`…apps.googleusercontent.com`) and the **Client
-   secret**.
+   secret**. Treat the secret like a password: never paste it in chat or commit
+   it. If it leaks, create a new secret in Google Cloud, paste it in Settings,
+   save, and delete the old one.
 5. In Settings → Users & login → Sign-in providers → Google: paste both, press
    **Save Google**, then switch the Google toggle on.
 
@@ -104,7 +112,10 @@ verified.
    `email` and `profile` are present (they are added with the claim above).
 9. In Settings → Users & login → Microsoft: paste the client ID and the secret
    value. **Accounts**: keep "Personal and allowed work/school accounts"
-   (tenant `common`) unless you want to restrict it.
+   (tenant `common`) unless you want to restrict it. The other choices are
+   "Personal Microsoft accounts only" (`consumers`), "Allowed work/school
+   accounts only" (`organizations`) and "One specific tenant (GUID)". The app
+   registration's supported account types must match the choice.
 10. **Work/school accounts** only get in when their tenant is listed under
     "Allowed work/school tenant IDs" (the tenant's Directory ID, a GUID; you see
     it on the tenant's Entra overview page). With an empty list only personal
@@ -164,6 +175,10 @@ audio returns HTTP 500 instead of playing).
 - After 5 wrong passwords from the same IP for one email, that IP is locked for
   that email for 15 minutes; 20 failures from one IP lock that IP for all
   emails. The real user on another network is not locked out.
+
+Locked out of the player? The admin screen (`/settings`) never uses this login,
+so you can always sign in there with the admin account and fix the user list or
+switch the master switch off.
 
 ## 7. Sessions and cookies
 
