@@ -1,8 +1,6 @@
-const express = require('express');
-const session = require('express-session');
 const log = require('./lib/log');
+const { createApp, DEV_FALLBACK_SECRET } = require('./app');
 
-const app = express();
 // Internal-only service: nginx reverse-proxies /api, /util and /auth to this
 // port. It is never published to the host, so there is no host PORT mapping.
 const PORT = process.env.APP_PORT || 3000;
