@@ -6,7 +6,7 @@ what was built and why, see [HISTORY.md](HISTORY.md); for how the system fits
 together see [ARCHITECTURE.md](ARCHITECTURE.md); for working style and preferences
 see [HANDOVER.md](HANDOVER.md).
 
-Last updated: 2026-10-23 (login production prerequisites recorded (NPM, TRUST_PROXY_HOPS=2, redirect URIs); login feature building on branch `user-login` with the decisions listed under the big-feature item; SLAM/100% NL/Radio 538 moved to the streamtheworld redirect URLs locally; login/user-management feature kicked off (questions pending); streamtheworld 503 resolved locally and in production via the redirect URLs; log check on 2026-12-15: 19 of 20 recording streams have 3598-3600 s hours, four streamtheworld mounts return 503 (config), StuBru hours are ~190 s short; everything on local main pushed to origin on 2026-12-14, production now pulls it; production confirmed working by the user; Radio538 URL replaced by the user, all 24 local streams verified writing (2026-12-14); stall timeout + previous-hour kill deployed locally (246323c), Radio538 source found dead (HTTP 503); hang pattern traced to the 3 restarts in 7 minutes on 2026-12-13, fix scoped down to one ffmpeg timeout option plus an hourly kill of a stale process; log review after a week of running: confirmed that a stalled ffmpeg is never killed and blocks its stream forever (7 of 25 streams silent for 33 h locally), stale `recording` rows for a failing stream, StuBru ~190 s late start — see the three new open follow-ups under the simple-recorder section. Earlier: local-batch: merge cap, async worker probes, station-arrow clamp, Dependabot batch, per-stream retention, Recordings & Health ordering and Telegram notifier done; DB optimisation checked, no action needed; schedulable recording dropped; frontend login/user management stays open, not part of this run. Nothing pushed.)
+Last updated: 2026-10-23 (DASH/.mpd stream URLs found unsupported (Test rejects them, ffmpeg hangs at the live edge); login production prerequisites recorded (NPM, TRUST_PROXY_HOPS=2, redirect URIs); login feature building on branch `user-login` with the decisions listed under the big-feature item; SLAM/100% NL/Radio 538 moved to the streamtheworld redirect URLs locally; login/user-management feature kicked off (questions pending); streamtheworld 503 resolved locally and in production via the redirect URLs; log check on 2026-12-15: 19 of 20 recording streams have 3598-3600 s hours, four streamtheworld mounts return 503 (config), StuBru hours are ~190 s short; everything on local main pushed to origin on 2026-12-14, production now pulls it; production confirmed working by the user; Radio538 URL replaced by the user, all 24 local streams verified writing (2026-12-14); stall timeout + previous-hour kill deployed locally (246323c), Radio538 source found dead (HTTP 503); hang pattern traced to the 3 restarts in 7 minutes on 2026-12-13, fix scoped down to one ffmpeg timeout option plus an hourly kill of a stale process; log review after a week of running: confirmed that a stalled ffmpeg is never killed and blocks its stream forever (7 of 25 streams silent for 33 h locally), stale `recording` rows for a failing stream, StuBru ~190 s late start — see the three new open follow-ups under the simple-recorder section. Earlier: local-batch: merge cap, async worker probes, station-arrow clamp, Dependabot batch, per-stream retention, Recordings & Health ordering and Telegram notifier done; DB optimisation checked, no action needed; schedulable recording dropped; frontend login/user management stays open, not part of this run. Nothing pushed.)
 
 ## Current state
 
@@ -192,6 +192,20 @@ Follow-ups found while verifying (open):
       the :05 job; `.part2` files from the deploy are merged at :05 (one file per
       hour, <= 3600 s, waveform after the merge); the Streams table in Settings
       shows hours growing again for the streams that stopped on 2026-12-07.
+- [ ] **DASH (`.mpd`) stream URLs cannot be recorded.** Found 2026-12-15 with BBC
+      Radio 1 (`.../dash/nonuk/pc_hd_abr_v2/aks/bbc_radio_one.mpd`): (1) the
+      Settings "Test" button rejects it because `probe-stream-url.js` only accepts
+      audio/* and HLS/ogg content types and the manifest is `application/dash+xml`
+      ("not an audio stream"); (2) more importantly, Debian's ffmpeg 5.1 DASH
+      demuxer records ~15 s of catch-up segments and then loops on HTTP 404 for
+      the next live segment forever (hard-killed after 130 s; `-rw_timeout` does
+      not apply), so adding the content type would only make the Test misleading.
+      Workaround for BBC: use the same path with `hls` and `.m3u8` (master playlist
+      -> akamaized HLS, HE-AAC 48 kHz): `.../audio/simulcast/hls/nonuk/pc_hd_abr_v2/aks/bbc_radio_one.m3u8`;
+      measured 60 s of real audio in 49 s wall-clock, Test says reachable, suggests
+      aac/96. Not tested for a full hour. Optional improvement: make the Test
+      answer "DASH is not supported, use the HLS (.m3u8) variant" for
+      `application/dash+xml` / `.mpd` URLs.
 - [ ] **Stale `recording` rows for a stream that never produces audio.** z100's
       source returns HTTP 502; each attempt inserts a `recording` row, then the
       attempt is removed ("left no usable audio") but the row stays: 443 rows, no
