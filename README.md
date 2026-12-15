@@ -77,8 +77,8 @@ nginx 1.29).
    single admin account — username `admin`, password `admin`. Change that password
    immediately, before someone with better taste in passwords does it for you.
 
-Stop the stack with `docker compose down` (add nothing else; recordings and the
-database live in bind mounts and stay put).
+Stop the stack with `docker compose down`. Recordings and the database live in
+bind mounts (`./audio`, `./data`) and stay put.
 
 ### Running on a server
 
