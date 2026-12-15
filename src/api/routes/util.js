@@ -4,6 +4,7 @@ const fs = require('fs');
 const os = require('os');
 const path = require('path');
 const ffmpeg = require('fluent-ffmpeg');
+const { requireUser } = require('../auth/require-user');
 
 // Body parsing is handled by the single global express.json({limit}) in
 // index.js, mounted before any router — do not add a per-router parser here
@@ -20,7 +21,7 @@ function cleanupTempFile(filePath) {
     }
 }
 
-router.post('/selection-export', (req, res) => {
+router.post('/selection-export', requireUser, (req, res) => {
     const data = req.body || {};
 
     // Extract data from the request

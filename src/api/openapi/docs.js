@@ -16,33 +16,32 @@ const { requireAuth } = require('../auth/middleware');
 const { buildOpenApiDocument } = require('./spec');
 
 /**
- * Register the docs routes on the given Express app.
+ * Register the docs routes. `mount(prefix, ...handlers)` defaults to
+ * `app.use`; createApp passes its recording helper so the route-classification
+ * test can see exactly which prefixes the docs occupy.
  * @param {import('express').Express} app
+ * @param {(prefix: string, ...handlers: any[]) => void} [mount]
  */
-function mountDocs(app) {
+function mountDocs(app, mount = (prefix, ...h) => app.use(prefix, ...h)) {
     // Build once at mount time — the document is static for the process.
     const document = buildOpenApiDocument();
-
-    const router = express.Router();
-
-    // Raw spec (authed). Placed first so /api/docs.json is not shadowed by the
-    // UI's static asset handling.
-    router.get('/docs.json', requireAuth, (req, res) => {
+    // Raw spec (authed). Registered first; `/api/docs.json` is a different path
+    // segment than `/api/docs`, so the UI mount below does not shadow it.
+    const jsonRouter = express.Router();
+    jsonRouter.get('/', (req, res) => {
         res.json(document);
     });
-
+    mount('/api/docs.json', requireAuth, jsonRouter);
     // Swagger UI (authed). requireAuth gates every /api/docs* request, then the
     // swagger-ui-express serve+setup middleware renders the UI / assets.
-    router.use(
-        '/docs',
+    mount(
+        '/api/docs',
         requireAuth,
         swaggerUi.serve,
         swaggerUi.setup(document, {
             swaggerOptions: { url: '/api/docs.json' },
         })
     );
-
-    app.use('/api', router);
 }
 
 module.exports = { mountDocs };

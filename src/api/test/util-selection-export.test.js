@@ -13,10 +13,16 @@ const fs = require('node:fs');
 const http = require('node:http');
 const express = require('express');
 
+const { createTempDb, stubDbModule } = require('./helpers/temp-db');
+
 let server;
 let baseUrl;
+let tmp;
 
 before(async () => {
+    // requireUser reads the login switch through ../db: stub it with a temp DB.
+    tmp = createTempDb('asl-util-');
+    stubDbModule(tmp.db);
     const utilRouter = require('../routes/util');
     const app = express();
     app.use(express.json());
@@ -34,6 +40,7 @@ after(async () => {
     if (server) {
         await new Promise((resolve) => server.close(resolve));
     }
+    tmp.cleanup();
 });
 
 function post(body) {

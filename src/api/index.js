@@ -45,72 +45,26 @@ function startServer() {
     // (5) Session secret with an explicit empty/whitespace guard: compose injects
     // an unset host variable as the empty string, so a bare `||` would still pass
     // '' through — trim-check it and fall back deterministically with a warning.
-    const DEV_FALLBACK = 'dev-insecure-session-secret-change-me';
     const raw = process.env.SESSION_SECRET;
-    const secret = raw && raw.trim() ? raw : DEV_FALLBACK;
-    if (secret === DEV_FALLBACK) {
+    const secret = raw && raw.trim() ? raw : DEV_FALLBACK_SECRET;
+    if (secret === DEV_FALLBACK_SECRET) {
         log.warn(
             'auth: SESSION_SECRET not set (or empty) — using insecure dev fallback; set SESSION_SECRET in production.'
         );
     }
-
-    // Server-side SQLite-backed store over the same DB handle (design §2.8
-    // fallback: node:sqlite dropped better-sqlite3-session-store, so this store
-    // is hand-rolled). LOCKED options keep the DB a single infrequent writer
-    // (NFR-1): resave:false, saveUninitialized:false, rolling:false.
-    // nginx auth_request target: mounted BEFORE the session middleware so audio
-    // subrequests never touch the admin session store (stub until F3).
-    app.use(require('./routes/app-auth'));
-
-    const SqliteStore = require('./auth/session-store')(session);
-    app.use(
-        session({
-            store: new SqliteStore({
-                client: db,
-                expired: { clear: true, intervalMs: 15 * 60 * 1000 },
-            }),
-            secret,
-            resave: false,
-            saveUninitialized: false,
-            rolling: false,
-            cookie: {
-                httpOnly: true,
-                sameSite: 'lax',
-                secure: process.env.COOKIE_SECURE === 'true',
-                maxAge: 7 * 24 * 60 * 60 * 1000, // ~7 days
-            },
-        })
-    );
-
-    // (6) Single global body parser with a limit, mounted BEFORE any router so
-    // exactly one parser runs on every route (util.js no longer mounts its own).
-    app.use(express.json({ limit: '100kb' }));
-
-    // (7) Mount routers. Served same-origin behind nginx, so no CORS middleware.
-    const authRouter = require('./routes/auth');
-    const apiRouter = require('./routes/api');
-    const jobsRouter = require('./routes/jobs');
-    const brandingRouter = require('./routes/branding');
-    const backupRouter = require('./routes/backup');
-    const utilRouter = require('./routes/util');
-    app.use('/auth', authRouter);
-    app.use('/api', apiRouter);
-    app.use('/api/jobs', jobsRouter);
-    app.use('/api/analysis', require('./routes/analysis'));
-    app.use('/api/branding', brandingRouter);
-    app.use('/api/backup', backupRouter);
-    app.use('/api/telegram', require('./routes/telegram'));
-    app.use('/util', utilRouter);
-
-    // OpenAPI docs: Swagger UI at GET /api/docs and the raw spec at
-    // GET /api/docs.json, BOTH behind requireAuth (admin-only API). Mounted
-    // after the session middleware + global express.json so req.session is
-    // populated when requireAuth runs.
-    const { mountDocs } = require('./openapi/docs');
-    mountDocs(app);
-
-    // Lightweight liveness probe for the compose healthcheck: plain 200 JSON.
-    app.get('/healthz', (req, res) => res.json({ status: 'ok' }));
+    // (6) Assemble the app (session, body parser, user auth, routers, docs,
+    // /healthz) — see app.js. The same factory is what the tests walk.
+    const app = createApp({ db, sessionSecret: secret });
+    log.info(`auth: trust proxy hops = ${app.get('trust proxy')}`);
+    // Sweep expired frontend-user sessions and OIDC flows every 15 minutes.
+    const sweepTimer = setInterval(() => {
+        try {
+            app.locals.sessions.sweep();
+        } catch (err) {
+            log.error('auth: user session sweep failed:', err.message);
+        }
+    }, 15 * 60 * 1000);
+    sweepTimer.unref();
 
     // (8) Start the DB-driven scheduler AFTER the routers are mounted (NIT-4):
     // a scheduler failure must never block the HTTP server from coming up, and
@@ -147,6 +101,7 @@ function startServer() {
             clearInterval(schedulerTimer);
         }
         clearInterval(monitorTimer);
+        clearInterval(sweepTimer);
 
         server.close(() => {
             try {

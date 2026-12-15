@@ -1,0 +1,65 @@
+/**
+ * Authoritative classification of every route of the api app (design §2).
+ * test/route-classification.test.js walks the assembled app and requires this
+ * manifest to match it exactly, so a new route cannot ship unclassified.
+ *
+ *   public   no session needed
+ *   user     frontend-user session when `auth_require_login` is on (requireUser)
+ *   admin    admin session (requireAuth), unchanged
+ *   internal only nginx on the docker network may call it
+ *
+ * nginx-only rows (SPA, /audio/**) live in the nginx conf and the e2e script.
+ */
+module.exports = {
+    'GET /healthz': 'public',
+    'GET /internal/auth/check': 'internal',
+
+    // admin login endpoints (unchanged)
+    'POST /auth/login': 'public',
+    'POST /auth/logout': 'public',
+    'GET /auth/me': 'public',
+    'POST /auth/change-password': 'admin',
+
+    // player data (behind the wall when the switch is on)
+    'GET /api/settings': 'user',
+    'GET /api/settings2': 'user',
+    'POST /util/selection-export': 'user',
+
+    'GET /api/app-config/public': 'public',
+    'GET /api/branding/favicon': 'public',
+    'POST /api/branding/favicon': 'admin',
+
+    'PUT /api/app-config/default-stream': 'admin',
+    'PUT /api/app-config/country-order': 'admin',
+    'PUT /api/app-config/title': 'admin',
+    'GET /api/worker/status': 'admin',
+    'GET /api/streams': 'admin',
+    'GET /api/streams/:id/deletion-impact': 'admin',
+    'POST /api/streams': 'admin',
+    'POST /api/streams/test-url': 'admin',
+    'PUT /api/streams/reorder': 'admin',
+    'PUT /api/streams/:id': 'admin',
+    'DELETE /api/streams/:id': 'admin',
+
+    'GET /api/jobs': 'admin',
+    'POST /api/jobs': 'admin',
+    'GET /api/jobs/schedules': 'admin',
+    'PUT /api/jobs/schedules/:type': 'admin',
+    'GET /api/jobs/config/log_retention': 'admin',
+    'PUT /api/jobs/config/log_retention': 'admin',
+    'GET /api/jobs/stream': 'admin',
+    'GET /api/analysis/summary': 'admin',
+    'GET /api/analysis/gaps': 'admin',
+    'GET /api/analysis/stream-health': 'admin',
+    'GET /api/analysis/storage-estimate': 'admin',
+    'GET /api/telegram': 'admin',
+    'PUT /api/telegram': 'admin',
+    'POST /api/telegram/test': 'admin',
+
+    'GET /api/backup/export': 'admin',
+    'GET /api/backup/db': 'admin',
+    'POST /api/backup/import': 'admin',
+
+    'GET /api/docs.json': 'admin',
+    'ALL /api/docs/**': 'admin',
+};

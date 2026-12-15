@@ -10,6 +10,7 @@
 const express = require('express');
 const router = express.Router();
 const { requireAuth } = require('../auth/middleware');
+const { requireUser } = require('../auth/require-user');
 const { validateStream } = require('../lib/validate-stream');
 const {
     probeStreamUrl,
@@ -42,9 +43,9 @@ const {
     UnsafeFolderError,
 } = require('../services/stream-lifecycle');
 
-// GET /api/settings (PUBLIC) — player selector; shaped like the old
+// GET /api/settings (requireUser: login wall when enabled) — player selector; shaped like the old
 // settings.json.streams array (no id/timestamps).
-router.get('/settings', (req, res) => {
+router.get('/settings', requireUser, (req, res) => {
     try {
         const streams = listStreams().map(
             ({ country, name, folder, url, codec }) => ({
@@ -62,8 +63,8 @@ router.get('/settings', (req, res) => {
     }
 });
 
-// GET /api/settings2 (PUBLIC) — nested browse tree from DB streams + folder scan.
-router.get('/settings2', async (req, res) => {
+// GET /api/settings2 (requireUser: login wall when enabled) — nested browse tree from DB streams + folder scan.
+router.get('/settings2', requireUser, async (req, res) => {
     try {
         const transformedData = await buildSettings2();
         res.json(transformedData);
