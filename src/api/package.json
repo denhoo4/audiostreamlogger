@@ -10,8 +10,8 @@
     "test:coverage": "node --test --experimental-test-coverage"
   },
   "dependencies": {
-    "@asteasolutions/zod-to-openapi": "^9.1.0",
-    "argon2": "^0.45.2",
+    "@asteasolutions/zod-to-openapi": "^9.3.0",
+    "argon2": "^0.45.3",
     "express": "^5.1.0",
     "express-session": "^1.18.0",
     "fluent-ffmpeg": "^2.1.3",
