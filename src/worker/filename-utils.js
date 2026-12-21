@@ -9,7 +9,8 @@ function extractFileDateTime(filename) {
 }
 
 // `<folder>-YYYY-MM-DD-HH` then either `.<ext>` or `.part<N>.<ext>` where ext is
-// one of the allowlisted codecs (mp3/opus/flac/aac — FEAT-002/FEAT-003). The folder segment
+// one of the allowlisted codecs (mp3/opus/flac/aac — FEAT-002/FEAT-003) or a video
+// container (ts/mp4/mkv; audio call sites filter on their own AUDIO_EXTS). The folder segment
 // is non-greedy up to the trailing date so folders may contain hyphens. Mirrors
 // src/api/lib/recording-name.js and the recorder's segmentOutputName source of
 // truth (.part2 == attempt 1).
@@ -20,7 +21,7 @@ function extractFileDateTime(filename) {
 // READ back-compat so legacy multi-part hours still on disk keep parsing and
 // fold into their one hour slot; retention ages those legacy files out.
 const RECORDING_PARTS_RE =
-    /-(\d{4}-\d{2}-\d{2}-\d{2})(?:\.part(\d+))?\.(mp3|opus|flac|aac)$/;
+    /-(\d{4}-\d{2}-\d{2}-\d{2})(?:\.part(\d+))?\.(mp3|opus|flac|aac|ts|mp4|mkv)$/;
 
 // Parse the hour stamp + segment part + extension from a recording filename.
 // Returns { stamp: 'YYYY-MM-DD-HH', part, ext } where part is 1 for the primary
@@ -76,7 +77,10 @@ function isIgnoredEntry(name) {
     return typeof name === 'string' && name.startsWith('.');
 }
 
+const VIDEO_EXTS = new Set(['.ts', '.mp4', '.mkv']);
+
 module.exports = {
+    VIDEO_EXTS,
     extractFileDateTime,
     parseRecordingParts,
     isIgnoredEntry,

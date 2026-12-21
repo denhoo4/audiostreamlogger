@@ -8,4 +8,7 @@
 // them testable against a temp dir.
 const AUDIO_DIR = process.env.AUDIO_DIR || '/usr/src/app/audio';
 
-module.exports = { AUDIO_DIR };
+// Video root (same pattern; the compose mount is ./video -> /usr/src/app/video).
+const VIDEO_DIR = process.env.VIDEO_DIR || '/usr/src/app/video';
+
+module.exports = { AUDIO_DIR, VIDEO_DIR };
