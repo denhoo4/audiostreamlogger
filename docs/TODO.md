@@ -167,6 +167,8 @@ content type would only make the Test misleading. Workaround: use the HLS varian
 - [ ] Restarting the worker mid-job fails that job ("worker restarted mid-job"); the
       next scheduled run catches up (shutdown waits up to 10 s first).
 
+- [ ] Video logger (proposal, waiting for the user's answers on platforms, ToS,
+      retention and quality): [VIDEO-LOGGER-PROPOSAL.md](VIDEO-LOGGER-PROPOSAL.md).
 ## Recently done
 
 - 2026-12-15: documentation review pass (this change): README and all docs under
