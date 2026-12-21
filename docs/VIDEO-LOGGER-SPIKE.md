@@ -14,5 +14,5 @@ Host Node 22.23.4 (the Docker images use Node 26), `npm ci` in every service.
 | `src/frontend` `npx vitest run` | 208 pass (20 files) |
 
 The 6 api failures are all in `test/notify-monitor.test.js` and are pre-existing: they also fail in the
-main checkout. The test uses a fixed `T0` (2026-10-23) but the monitor code reads the real wall clock
-(the machine date is later), so the "one alert" assertions see two alerts. They are unrelated to the video work.
+main checkout. The test fixes its clock at 2026-10-23 while the machine date is later, which is the likely
+cause (not investigated further). They are unrelated to the video work.
