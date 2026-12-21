@@ -1,6 +1,6 @@
 # Video logger spike notes
 
-Status: work in progress (FEAT-001). Branch `feature/video-logger`.
+Status: spike complete (FEAT-001). Branch `feature/video-logger`.
 
 ## 1. Baseline (before any video change, base commit 848aeb5)
 
