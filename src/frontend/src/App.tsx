@@ -6,9 +6,11 @@ import {
   Group,
   LoadingOverlay,
   NativeSelect,
+  SegmentedControl,
   Skeleton,
   Stack,
   Text,
+  Tooltip,
   Transition,
 } from "@mantine/core";
 import { useReducedMotion } from "@mantine/hooks";
@@ -26,15 +28,19 @@ import {
   currentAmsterdamSlot,
   exportSelection,
   getPublicConfig,
+  getVideoHour,
   getSettings,
   getSettings2,
   isLiveHour,
   liveHourElapsedSeconds,
   SECONDS_PER_HOUR,
+  videoUrl,
   type Codec,
   type Settings2,
   type Stream,
+  type VideoHourInfo,
 } from "./api";
+import VideoView, { useMediaSwitch } from "./VideoView";
 import { userFetch } from "./auth/unauthorized";
 import {
   displayNameForFolder,
@@ -76,6 +82,8 @@ interface LoadedSelection {
   day: string;
   hour: string;
   ext: Codec;
+  /** Video streams only: the video folder (`folder` is then the derived audio folder). */
+  videoFolder?: string;
 }
 
 /**
@@ -174,6 +182,17 @@ export default function App() {
   );
 
   const selectionEnabled = ws.hasRegion;
+
+  // Video streams: audio files live in the derived audio folder; the player
+  // can switch to the video of the same hour once it is final.
+  const selectedStream = streams.find((s) => s.folder === selectedFolder);
+  const isVideo = selectedStream?.kind === "video";
+  const audioFolder = isVideo
+    ? (selectedStream?.audio_folder ?? `${selectedFolder}-audio`)
+    : selectedFolder;
+  const [videoInfo, setVideoInfo] = useState<VideoHourInfo | null>(null);
+  const media = useMediaSwitch(ws, videoInfo, isVideo);
+  const videoMode = media.mode === "video";
 
   // File extension for the selected stream's recordings == its codec
   // (mp3/opus/flac). Falls back to mp3 when no stream is selected or the codec
@@ -318,13 +337,15 @@ export default function App() {
         const tag = target?.tagName;
         // Don't hijack space while typing in a field.
         if (tag === "INPUT" || tag === "SELECT" || tag === "TEXTAREA") return;
+        if (tag === "VIDEO") return; // native controls handle space
         e.preventDefault();
-        ws.playPause();
+        if (videoMode) media.togglePlay();
+        else ws.playPause();
       }
     };
     document.addEventListener("keydown", onKeyDown);
     return () => document.removeEventListener("keydown", onKeyDown);
-  }, [ws]);
+  }, [ws, videoMode, media.togglePlay]);
 
   // Core load body, shared by the initial load and the live-poll interval.
   // The CURRENT Amsterdam hour is decoded client-side: its mp3 is still growing
@@ -337,6 +358,14 @@ export default function App() {
     async (sel: LoadedSelection, cacheBust?: number) => {
       const { folder, year, month, day, hour: h, ext } = sel;
       const live = isLiveHour(currentAmsterdamSlot(), sel);
+
+      if (sel.videoFolder) {
+        getVideoHour(sel.videoFolder, year, month, day, h)
+          .then(setVideoInfo)
+          .catch(() => setVideoInfo(null));
+      } else {
+        setVideoInfo(null);
+      }
 
       if (live) {
         // The recorder writes straight into the canonical growing primary, so
@@ -401,10 +430,13 @@ export default function App() {
       day: parts.day,
       hour: parts.hour,
       ext: selectedCodec,
+      ...(isVideo ? { videoFolder: selectedFolder } : {}),
     };
+    // The loaded folder is the audio folder (the derived one for video streams).
+    sel.folder = audioFolder;
     setLoaded(sel);
     await reload(sel);
-  }, [date, hour, selectedFolder, selectedCodec, reload]);
+  }, [date, hour, selectedFolder, audioFolder, isVideo, selectedCodec, reload]);
 
   // Live-hour auto-refresh: only when the loaded selection IS the current
   // Amsterdam hour-slot, poll every LIVE_POLL_MS and reload so the grown mp3 is
@@ -436,7 +468,7 @@ export default function App() {
     setDownloadWaiting(true);
     try {
       const blob = await exportSelection({
-        station_id: selectedFolder,
+        station_id: audioFolder,
         year: parts.year,
         month: parts.month,
         day: parts.day,
@@ -468,7 +500,7 @@ export default function App() {
     } finally {
       setDownloadWaiting(false);
     }
-  }, [selectedFolder, selectedCodec, ws]);
+  }, [selectedFolder, audioFolder, selectedCodec, ws]);
 
   const orderedStreams = sortStreamsByCountryOrder(streams, countryOrder);
 
@@ -491,7 +523,10 @@ export default function App() {
             covers the waveform zone and the time readout shows a placeholder,
             so it is clear the player is working; both clear on 'ready'. On an
             error the overlay clears and an inline error message shows. */}
-        <Stack gap="xs">
+        {isVideo && (
+          <VideoView videoRef={media.videoRef} hidden={!videoMode} />
+        )}
+        <Stack gap="xs" style={videoMode ? { display: "none" } : undefined}>
           <Box pos="relative">
             <LoadingOverlay
               visible={ws.isLoading}
@@ -535,7 +570,13 @@ export default function App() {
             internally, so on narrow/mobile widths the negative and positive
             skips wrap as balanced mirrored blocks around the always-centred
             play/pause instead of a single lopsided row with a dangling button. */}
-        <Group justify="center" align="center" gap="sm" wrap="wrap">
+        <Group
+          justify="center"
+          align="center"
+          gap="sm"
+          wrap="wrap"
+          style={videoMode ? { display: "none" } : undefined}
+        >
           <Group
             justify="center"
             gap="xs"
@@ -631,6 +672,30 @@ export default function App() {
           </Button>
         </Group>
 
+        {isVideo && (
+          <Group justify="center" gap="sm">
+            <Tooltip
+              label="Video available after processing"
+              disabled={media.canVideo}
+              events={{ hover: true, focus: true, touch: true }}
+            >
+              <Box id="mediaModeWrapper" data-testid="media-mode-wrapper">
+                <SegmentedControl
+                  id="mediaModeToggle"
+                  aria-label="Media mode"
+                  value={media.mode}
+                  onChange={(v) => void media.switchTo(v as "audio" | "video")}
+                  disabled={media.busy}
+                  data={[
+                    { label: "Audio", value: "audio" },
+                    { label: "Video", value: "video", disabled: !media.canVideo },
+                  ]}
+                />
+              </Box>
+            </Tooltip>
+          </Group>
+        )}
+
         {/* Source / actions zone: hour download + selection/fragment tools. */}
         <Group justify="center" gap="sm" wrap="wrap">
           <Button
@@ -643,6 +708,20 @@ export default function App() {
           >
             Download hour
           </Button>
+          {isVideo && (
+            <Button
+              id="downloadvideobutton"
+              component="a"
+              variant="light"
+              leftSection={<IconDownload size={16} />}
+              disabled={!media.canVideo}
+              href={media.canVideo ? videoUrl(videoInfo?.url as string) : undefined}
+              download={videoInfo?.file}
+            >
+              Download video
+            </Button>
+          )}
+          {!videoMode && (<>
           <Button
             id="createStartButton"
             variant="default"
@@ -686,6 +765,7 @@ export default function App() {
           >
             Download fragment
           </Button>
+          </>)}
         </Group>
 
         <Text

@@ -23,6 +23,10 @@ export interface Stream {
   folder: string;
   url: string;
   codec: Codec;
+  /** Absent on pre-video servers: treat as "audio". */
+  kind?: StreamKind;
+  /** Folder holding the audio files: the derived "<folder>-audio" for video streams, else folder. */
+  audio_folder?: string;
 }
 
 /**
