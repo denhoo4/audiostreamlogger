@@ -673,6 +673,12 @@ the hard parts.
 
 Short list, each with a recommendation.
 
+**Decided on 2026-10-23:** item 1 (an hour a few seconds longer or shorter is fine, so
+the keyframe-bound cut with stream copy is accepted, option (a) is used), item 2 (yes,
+waveform for video streams from the extracted audio) and item 3 (left to the
+maintainer: discard as designed, with the fallback of keeping the full 63 minutes when
+the next hour's file is missing). Items 4 to 6 still need a decision.
+
 1. **Trim accuracy for video.** Options: (a) keep the first 3600 s and do not touch the
    start (error under one frame at the end, hour start follows the HLS segment), (b) also
    cut the start to the first keyframe on or after `:00:00` (start error up to one GOP,
