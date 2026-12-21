@@ -92,6 +92,7 @@ function createApp({ db, sessionSecret, env = process.env, clock = Date.now, fet
     mount('/api/admin/auth', createAdminAuthRouter(app.locals));
     mount('/api', require('./routes/api'));
     mount('/api/jobs', require('./routes/jobs'));
+    mount('/api/video', require('./routes/video'));
     mount('/api/analysis', require('./routes/analysis'));
     mount('/api/branding', require('./routes/branding'));
     mount('/api/backup', require('./routes/backup'));

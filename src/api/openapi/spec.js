@@ -518,6 +518,47 @@ function buildOpenApiDocument() {
             ...serverErr,
         },
     });
+        registry.registerPath({
+        method: 'get',
+        path: '/api/video/hour',
+        tags: ['streams'],
+        summary: 'Video file of one recorded hour (login wall when enabled)',
+        security: userAuthed,
+        request: {
+            query: z.object({
+                folder: z.string().openapi({ example: 'npo3fm-video' }),
+                date: z.string().openapi({ example: '2026-10-23' }),
+                hour: z.string().openapi({ example: '14' }),
+            }),
+        },
+        responses: {
+            200: {
+                description:
+                    'available=false when the hour has no video file; final=false while the file is still being ' +
+                    'recorded, a .ts file or unmerged parts (the player disables the video switch). ' +
+                    'av_offset_ms is the start of the audio in the video file: video position = audio position + av_offset_ms/1000.',
+                content: json(
+                    z.object({
+                        available: z.boolean(),
+                        final: z.boolean(),
+                        url: z.string().optional(),
+                        file: z.string().optional(),
+                        ext: z.string().optional(),
+                        container: z.string().optional(),
+                        duration_seconds: z.number().nullable().optional(),
+                        size_bytes: z.number().nullable().optional(),
+                        width: z.number().nullable().optional(),
+                        height: z.number().nullable().optional(),
+                        video_codec: z.string().nullable().optional(),
+                        av_offset_ms: z.number().nullable().optional(),
+                        status: z.string().optional(),
+                    })
+                ),
+            },
+            400: { description: 'invalid folder, date or hour', content: json(ErrorResponse) },
+            ...serverErr,
+        },
+    });
     registry.registerPath({
         method: 'get',
         path: '/api/app-config/public',

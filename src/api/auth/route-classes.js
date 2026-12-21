@@ -33,6 +33,7 @@ module.exports = {
     // player data (behind the wall when the switch is on)
     'GET /api/settings': 'user',
     'GET /api/settings2': 'user',
+    'GET /api/video/hour': 'user',
     'POST /util/selection-export': 'user',
 
     'GET /api/app-config/public': 'public',

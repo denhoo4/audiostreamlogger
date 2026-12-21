@@ -42,3 +42,10 @@ test('/api/ keeps SSE settings', () => {
     assert.match(block, /proxy_buffering off;/);
     assert.match(block, /proxy_read_timeout 1h;/);
 });
+test('/video/ mirrors /audio/: auth_request, no listing, private cache, alias to the video volume', () => {
+    const block = conf.match(/location \/video\/ \{[^}]*\}/)[0];
+    assert.match(block, /auth_request \/_auth_check;/);
+    assert.match(block, /alias \/usr\/src\/app\/video\/;/);
+    assert.match(block, /autoindex off;/);
+    assert.match(block, /add_header Cache-Control "private" always;/);
+});
