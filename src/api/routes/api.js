@@ -208,7 +208,7 @@ router.get('/streams', requireAuth, (req, res) => {
 
 // GET /api/streams/:id/deletion-impact (requireAuth) — ADVISORY snapshot of
 // what a DELETE would destroy: the file count + total bytes under
-// audio/<folder>/ for the stream. Advisory ONLY — the real gate is the
+// audio/<folder>/ for the stream (video streams: video/<folder> + audio/<folder>-audio). Advisory ONLY — the real gate is the
 // typed-folder confirmation in the admin UI. 404 on an unknown id.
 router.get('/streams/:id/deletion-impact', requireAuth, (req, res) => {
     const id = Number(req.params.id);
@@ -222,7 +222,7 @@ router.get('/streams/:id/deletion-impact', requireAuth, (req, res) => {
     }
 
     try {
-        const impact = deletionImpact(stream.folder);
+        const impact = deletionImpact(stream.folder, { kind: stream.kind });
         return res.json(impact);
     } catch (err) {
         console.error('Error computing deletion impact:', err);
@@ -355,7 +355,7 @@ router.put('/streams/:id', requireAuth, (req, res) => {
 
     try {
         if (folderChanged) {
-            renameStreamFolder(existing.folder, body.folder);
+            renameStreamFolder(existing.folder, body.folder, { kind: existing.kind });
         }
 
         const updated = updateStream(id, {
