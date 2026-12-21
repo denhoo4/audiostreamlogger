@@ -68,6 +68,85 @@ function dbQuery(sql) {
 }
 const listDir = (d) => { try { return fs.readdirSync(d).filter((f) => !f.startsWith('.')).sort(); } catch { return []; } };
 
+// ---- 6. existing audio regression: runs with --audio-regression AFTER the browser step,
+// because restarting the recorder also starts a new video attempt (a new .part file
+// makes the finalised test hour non-final again).
+async function audioRegression() {
+    console.log('== audio regression');
+
+    compose('up', '-d', '--no-build', 'recorder');
+    const r = await json('POST', '/api/streams', { name: 'Audio regression', country: 'NL', folder: 'e2e-audio', url: AUDIO_URL, codec: 'mp3', bitrate_kbps: 128 });
+    check(r.status === 201 || (r.status === 409 && dbQuery(`SELECT 1 AS x FROM streams WHERE folder='e2e-audio'`).length === 1), `audio stream created (${r.status})`);
+    const edir = path.join(ROOT, 'audio', 'e2e-audio');
+    const until = Date.now() + 240000;
+    while (Date.now() < until && !listDir(edir).some((f) => f.endsWith('.mp3') && fs.statSync(path.join(edir, f)).size > 100000)) await sleep(5000);
+    const files = listDir(edir);
+    if (!files.length) console.log(compose('logs', '--tail', '40', 'recorder'));
+    check(files.length > 0 && files.every((f) => /\.(mp3|json)$/.test(f)), `audio files are still mp3: ${files.join(', ')}`);
+    const ap = ffprobe(`audio/e2e-audio/${files.find((f) => f.endsWith('.mp3'))}`, ['-show_streams']);
+    check(ap.streams.length === 1 && ap.streams[0].codec_name === 'mp3' && Number(ap.streams[0].bit_rate) === 128000, `audio regression file is mp3 128 kbit/s (${ap.streams[0]?.codec_name}, ${ap.streams[0]?.bit_rate})`);
+    check(!listDir(path.join(ROOT, 'video')).includes('e2e-audio'), 'audio stream has no video folder');
+    const row = dbQuery(`SELECT kind, source_type, derived_from, codec FROM streams WHERE folder='e2e-audio'`)[0];
+    check(row?.kind === 'audio' && row.derived_from === null && row.codec === 'mp3', `audio stream row: ${JSON.stringify(row)}`);
+    compose('stop', 'recorder');
+}
+if (process.argv.includes('--audio-regression')) {
+    const res = await http('POST', '/auth/login', { username: USER, password: PASS });
+    check(res.status === 200, `login (${res.status})`);
+    cookie = (res.headers.getSetCookie?.() || []).map((c) => c.split(';')[0]).join('; ');
+    if (!AUDIO_URL) {
+        console.log('NOT VERIFIED: audio regression stream (set ASL_AUDIO_URL to an mp3 stream to run it)');
+        process.exit(0);
+    }
+    await audioRegression();
+    console.log(`ALL PASSED (${passes} checks)`);
+    process.exit(0);
+}
+
+// ---- 0. migration proof: pre-change DB rows survive unchanged, restart is a no-op
+console.log('== migration proof');
+const oldSnap = JSON.parse(fs.readFileSync(path.join(ROOT, 'old-snapshot.json'), 'utf8'));
+function migrationState() {
+    const out = {};
+    for (const [t, order] of [['streams', 'id'], ['recordings', 'id'], ['jobs', 'id'], ['schedules', 'type']]) {
+        out[t] = dbQuery(`SELECT * FROM ${t} ORDER BY ${order}`);
+    }
+    return out;
+}
+// every old column of every old row must have its old value; new columns hold defaults
+function assertOldRowsUnchanged(state, label) {
+    for (const t of ['streams', 'recordings', 'jobs', 'schedules']) {
+        for (const oldRow of oldSnap[t]) {
+            const key = t === 'schedules' ? 'type' : 'id';
+            const now = state[t].find((r) => r[key] === oldRow[key]);
+            const diff = now ? Object.keys(oldRow).filter((c) => now[c] !== oldRow[c]) : ['<missing>'];
+            check(diff.length === 0, `${label}: ${t} ${key}=${oldRow[key]} unchanged${diff.length ? ` (differs: ${diff})` : ''}`);
+        }
+    }
+}
+const migrated = migrationState();
+assertOldRowsUnchanged(migrated, 'after migration');
+for (const s of migrated.streams.filter((r) => oldSnap.streams.some((o) => o.id === r.id))) {
+    check(s.kind === 'audio' && s.source_type === 'hls' && s.derived_from === null, `old stream ${s.folder}: kind=audio source_type=hls derived_from=NULL`);
+}
+check(migrated.schedules.some((s) => s.type === 'videofinalize'), 'videofinalize schedule seeded on the migrated DB');
+check(dbQuery(`SELECT sql FROM sqlite_master WHERE name='jobs'`)[0].sql.includes('videofinalize'), 'jobs CHECK now allows videofinalize');
+{
+    const before = JSON.stringify(migrated);
+    compose('restart', 'api');
+    for (let i = 0; i < 30; i += 1) {
+        try { const r = await fetch(`${BASE}/`); if (r.status < 500) break; } catch { /* api not up */ }
+        await sleep(2000);
+    }
+    await sleep(5000);
+    const after = migrationState();
+    assertOldRowsUnchanged(after, 'after api restart');
+    // jobs/schedules last_run_at may legitimately advance; compare table definitions and old rows only
+    check(JSON.stringify(after.streams) === JSON.stringify(migrated.streams), 'api restart is a no-op for streams (idempotent migration)');
+    check(before.length > 0, 'migration proof done');
+}
+evidence.migration = { oldStreams: oldSnap.streams.length, oldRecordings: oldSnap.recordings.length };
+
 // ---- 1. login, stream, test-url
 console.log('== login and stream setup');
 {
@@ -125,12 +204,27 @@ info('recorder restarted mid-run to force a .partN file');
 while (!listDir(vdir).some((f) => /\.part2\.mkv$/.test(f)) && Date.now() < deadline) await sleep(5000);
 check(listDir(vdir).some((f) => /\.part2\.mkv$/.test(f)), 'part file .part2.mkv created after the restart');
 check(listDir(adir).some((f) => /\.part2\./.test(f)), 'audio companion also has .part2');
-// wait until no recordings row is still 'recording' for these folders
-const endBy = Date.now() + (TEST_SECS + 240) * 1000;
+// The recorder's 60 s loop starts a new VIDEO_TEST_SECS attempt after each one, so stop the
+// test recorder (project asl-videotest only) after 40 s of part2 to freeze the files.
+await sleep(40000);
+compose('stop', 'recorder');
+info('test recorder stopped after ~40 s of part2');
+// wait until the part2 attempt has ended: every file in both folders stable for 40 s and no
+// 'recording' row left (the worker treats the current hour as closed in this stack, so
+// finalising earlier would merge a file that is still being written)
+const endBy = Date.now() + (TEST_SECS + 300) * 1000;
 const open = () => dbQuery(`SELECT count(*) AS n FROM recordings WHERE status='recording'`)[0]?.n;
-while (open() > 0 && Date.now() < endBy) await sleep(5000);
-check(open() === 0, 'all recordings rows left status recording');
-evidence.rowsAfterRecording = dbQuery(`SELECT folder,file_path,status,size_bytes,width,height,video_codec FROM recordings`);
+const sizes = () => [vdir, adir].flatMap((d) => listDir(d).map((f) => `${f}:${fs.statSync(path.join(d, f)).size}`)).join('|');
+let lastSizes = sizes();
+let stableSince = Date.now();
+while (Date.now() < endBy) {
+    await sleep(5000);
+    const now = sizes();
+    if (now !== lastSizes) { lastSizes = now; stableSince = Date.now(); }
+    if (Date.now() - stableSince > 40000 && open() === 0) break;
+}
+check(open() === 0 && Date.now() - stableSince > 40000, 'part2 attempt ended: files stable and no recordings row left in status recording');
+evidence.rowsAfterRecording = dbQuery(`SELECT stream_folder,file_path,status,size_bytes,width,height,video_codec FROM recordings`);
 
 // ---- 3. jobs
 console.log('== jobs');
@@ -151,7 +245,15 @@ async function runJob(type) {
     fail(`${type} did not finish in time`);
 }
 await runJob('videofinalize');
-await runJob('peakfilegenerator');
+// merge-parts only touches parts older than 2 minutes: wait, then merge + peaks; retry once
+for (let attempt = 1; attempt <= 3; attempt += 1) {
+    const newest = Math.max(0, ...listDir(adir).map((f) => fs.statSync(path.join(adir, f)).mtimeMs));
+    const wait = newest + 130000 - Date.now();
+    if (wait > 0) { info(`waiting ${Math.ceil(wait / 1000)} s so merge-parts accepts the audio parts`); await sleep(wait); }
+    await runJob('peakfilegenerator');
+    if (!listDir(adir).some((f) => /\.part\d+\./.test(f))) break;
+}
+check(!listDir(adir).some((f) => /\.part\d+\./.test(f)), 'audio companion parts merged into one file');
 
 // ---- 4. ffprobe evidence
 console.log('== ffprobe evidence');
@@ -181,21 +283,41 @@ const afiles = listDir(adir).filter((f) => /\.(aac|mp3)$/.test(f));
 check(afiles.length >= 1, `audio companion present: ${afiles.join(', ')}`);
 const afile = afiles.find((f) => f.includes(stem.replace(FOLDER, `${FOLDER}-audio`))) || afiles[0];
 const arel = `audio/${FOLDER}-audio/${afile}`;
-const pk = (rel, sel) => ffprobe(rel, ['-select_streams', sel, '-show_entries', 'packet=size,duration_time', '-of', 'json']).packets || [];
+const pk = (rel, sel) => ffprobe(rel, ['-select_streams', sel, '-show_entries', 'packet=pts_time,size,duration_time', '-of', 'json']).packets || [];
 const aPackets = pk(arel, 'a:0');
 const vaPackets = pk(vrel, 'a:0');
-const sum = (ps) => ps.reduce((t, p) => t + Number(p.duration_time || 0), 0);
-const dA = sum(aPackets);
-const dV = sum(vaPackets);
-check(Math.abs(dA - dV) < 0.1, `companion duration ${dA.toFixed(3)} s vs video audio ${dV.toFixed(3)} s (< 0.1 s apart)`);
-// alignment: the first 20 packet sizes of the companion must appear in the video's audio track
-const head = aPackets.slice(0, 20).map((p) => p.size).join(',');
+// span = end of the last packet - start of the first (a missing duration_time on
+// some Matroska packets would make a plain sum too short)
+const span = (ps) => {
+    const ts = ps.map((p) => Number(p.pts_time)).filter(Number.isFinite);
+    const last = ps[ps.length - 1];
+    return ts.length ? Math.max(...ts) + Number(last?.duration_time || 0.021333) - Math.min(...ts) : 0;
+};
+const dA = span(aPackets);
+const dV = span(vaPackets);
+info(`packets: companion ${aPackets.length}, video audio track ${vaPackets.length}`);
+// start is exact (checked below); the end may differ by up to one GOP because the video is cut on a keyframe (accepted by the user)
+check(Math.abs(dA - dV) < 2.5, `companion duration ${dA.toFixed(3)} s vs video audio ${dV.toFixed(3)} s (diff ${Math.abs(dA - dV).toFixed(3)} s, bound 2.5 s = one GOP)`);
+// alignment: the first 20 packet sizes of the companion must appear in the video's audio
+// track. A raw ADTS .aac packet carries the 7 (or 9 with CRC) byte ADTS header that
+// Matroska strips, so a constant size difference k in {0, 7, 9} is accepted.
 let matchedIndex = -1;
-for (let i = 0; i + 20 <= vaPackets.length; i += 1) {
-    if (vaPackets.slice(i, i + 20).map((p) => p.size).join(',') === head) { matchedIndex = i; break; }
+let headerBytes = null;
+outer: for (const k of [0, 7, 9]) {
+    const head = aPackets.slice(0, 20).map((p) => Number(p.size) - k).join(',');
+    for (let i = 0; i + 20 <= vaPackets.length; i += 1) {
+        if (vaPackets.slice(i, i + 20).map((p) => Number(p.size)).join(',') === head) { matchedIndex = i; headerBytes = k; break outer; }
+    }
 }
-check(matchedIndex >= 0, `first 20 companion packets found in the video file (index ${matchedIndex})`);
-check(matchedIndex * 1024 / 48000 < 0.025, 'companion starts with the video audio (offset < 25 ms)');
+check(matchedIndex >= 0, `first 20 companion packets found in the video file (index ${matchedIndex}, ADTS header ${headerBytes} bytes)`);
+const frameSec = Number(vaPackets[0]?.duration_time || 0.021333);
+check(matchedIndex * frameSec < 0.025, `companion starts with the video audio (offset ${(matchedIndex * frameSec * 1000).toFixed(1)} ms < 25 ms)`);
+// and the full packet sequence is identical up to the shorter end
+const n = Math.min(aPackets.length, vaPackets.length - matchedIndex);
+let same = 0;
+for (let i = 0; i < n; i += 1) if (Number(aPackets[i].size) - headerBytes === Number(vaPackets[i + matchedIndex].size)) same += 1;
+check(same === n, `companion packet sizes identical to the video audio track for all ${n} common packets (${same} equal)`);
+evidence.alignment = { matchedIndex, headerBytes, commonPackets: n, equal: same, companionSeconds: dA, videoAudioSeconds: dV };
 const hourInfo = (await json('GET', `/api/video/hour?folder=${FOLDER}&date=${date}&hour=${hour}`)).data;
 evidence.hourInfo = hourInfo;
 check(hourInfo?.available && hourInfo.final, 'GET /api/video/hour: available and final');
@@ -210,29 +332,51 @@ check((pj.data || pj).length > 0, 'peaks file is not empty');
 
 // ---- 5. nginx
 console.log('== nginx');
-async function serve(url, size) {
-    const r = await http('GET', url, undefined, { Range: 'bytes=0-1023' });
+async function serve(url, size, extra = {}) {
+    const r = await http('GET', url, undefined, { Range: 'bytes=0-1023', ...extra });
     check(r.status === 206, `${url} Range -> 206`);
-    check(/^bytes 0-1023\//.test(r.headers.get('content-range') || ''), 'Content-Range present');
-    check((r.headers.get('accept-ranges') || '') === 'bytes', 'Accept-Ranges: bytes');
-    const full = await http('GET', url);
+    check(/^bytes 0-1023\//.test(r.headers.get('content-range') || ''), `Content-Range: ${r.headers.get('content-range')}`);
+    check(Number(r.headers.get('content-length')) === 1024, 'partial body is 1024 bytes');
+    const mid = Math.floor(size / 2);
+    const r2 = await http('GET', url, undefined, { Range: `bytes=${mid}-`, ...extra });
+    check(r2.status === 206 && (r2.headers.get('content-range') || '') === `bytes ${mid}-${size - 1}/${size}`, `open-ended Range from the middle -> 206 ${r2.headers.get('content-range')}`);
+    await r2.body?.cancel();
+    const full = await http('GET', url, undefined, extra);
     const buf = Buffer.from(await full.arrayBuffer());
     check(full.status === 200 && buf.length === size, `${url} full download = ${size} bytes`);
+    check((full.headers.get('accept-ranges') || '') === 'bytes', 'Accept-Ranges: bytes on the full response');
+    info(`download headers: Content-Type=${full.headers.get('content-type')} Content-Length=${full.headers.get('content-length')} Cache-Control=${full.headers.get('cache-control')} Content-Disposition=${full.headers.get('content-disposition')}`);
+    return { contentType: full.headers.get('content-type'), cacheControl: full.headers.get('cache-control'), contentRange: r.headers.get('content-range') };
 }
-await serve(`/video/${FOLDER}/${file}`, fs.statSync(path.join(vdir, file)).size);
-await serve(`/audio/${FOLDER}-audio/${afile}`, fs.statSync(path.join(adir, afile)).size);
-info('login wall is off in the test stack, so the 401 check is covered by scripts/e2e-auth.sh');
-
-// ---- 6. existing audio regression (optional)
-console.log('== audio regression');
-if (AUDIO_URL) {
-    const r = await json('POST', '/api/streams', { name: 'Audio regression', country: 'NL', folder: 'e2e-audio', url: AUDIO_URL, codec: 'mp3', bitrate_kbps: 128 });
-    check(r.status === 201, 'audio stream created');
-    await sleep(90000);
-    const files = listDir(path.join(ROOT, 'audio', 'e2e-audio'));
-    check(files.length > 0 && files.every((f) => /\.(mp3|json)$/.test(f)), `audio files are still mp3: ${files.join(', ')}`);
-} else {
-    notVerified.push('audio regression stream (set ASL_AUDIO_URL to an mp3 stream to run it)');
+const vurl = `/video/${FOLDER}/${file}`;
+const aurl = `/audio/${FOLDER}-audio/${afile}`;
+evidence.nginx = {
+    video: await serve(vurl, fs.statSync(path.join(vdir, file)).size),
+    audio: await serve(aurl, fs.statSync(path.join(adir, afile)).size),
+};
+// 401 without a player session: switch the login wall on in the throwaway DB only,
+// check, log in as a throwaway player user, check again, switch it off.
+{
+    const put = (b) => json('PUT', '/api/admin/auth/settings', b);
+    check((await put({ requireLogin: true })).status === 200, 'login wall switched on (test DB)');
+    const bare = async (u) => (await fetch(`${BASE}${u}`, { headers: { Range: 'bytes=0-1023' } })).status;
+    check(await bare(vurl) === 401, `${vurl} without a session -> 401`);
+    check(await bare(aurl) === 401, `${aurl} without a session -> 401`);
+    check((await http('GET', vurl, undefined, { Range: 'bytes=0-1023' })).status === 401, 'admin cookie alone does not open /video/ (401)');
+    const email = 'e2e-video-player@example.test';
+    const pw = 'e2e-video-' + Math.random().toString(36).slice(2) + 'Aa1!';
+    const cu = await json('POST', '/api/admin/auth/users', { email, password: pw });
+    check(cu.status === 201, `throwaway player user created (${cu.status})`);
+    const lr = await fetch(`${BASE}/auth/app/login`, { method: 'POST', headers: { Origin: BASE, 'Content-Type': 'application/json' }, body: JSON.stringify({ email, password: pw }) });
+    check(lr.status === 200, `player login (${lr.status})`);
+    const ucookie = (lr.headers.getSetCookie?.() || []).map((c) => c.split(';')[0]).join('; ');
+    const withUser = await fetch(`${BASE}${vurl}`, { headers: { Range: 'bytes=0-1023', Cookie: ucookie } });
+    check(withUser.status === 206, `${vurl} with a player session -> 206`);
+    await withUser.body?.cancel();
+    check((await put({ requireLogin: false })).status === 200, 'login wall switched off again');
+    const users = (await json('GET', '/api/admin/auth/users')).data || [];
+    const u = users.find((x) => x.email === email);
+    if (u) await http('DELETE', `/api/admin/auth/users/${u.id}`);
 }
 
 fs.writeFileSync(path.join(ROOT, 'state.json'), JSON.stringify({

@@ -55,6 +55,10 @@ fail() { echo "FAIL: $*" >&2; exit 1; }
 # Delete only inside /tmp/asl-videotest, never anything else.
 safe_rm_root() {
     [ "$ROOT" = "/tmp/asl-videotest" ] || fail "refusing to delete $ROOT"
+    # Container-written files are owned by root: remove them with a throwaway container
+    # that only mounts /tmp/asl-videotest, then remove what is left.
+    docker run --rm -v "$ROOT:/t" --entrypoint sh jrottenberg/ffmpeg:5.1-alpine \
+        -c 'find /t -mindepth 1 -delete' >/dev/null 2>&1 || true
     case "$ROOT" in /tmp/asl-videotest) rm -rf -- "$ROOT" ;; esac
 }
 
@@ -79,6 +83,9 @@ if [ -e "$ROOT" ] && [ -n "$(ls -A "$ROOT" 2>/dev/null)" ]; then
     fi
 fi
 mkdir -p "$ROOT/audio" "$ROOT/video" "$ROOT/data"
+say "seed a pre-change (848aeb5) database for the migration proof"
+node "$REPO/scripts/e2e-seed-old-db.mjs" "$ROOT"
+chmod -R a+rwX "$ROOT/data"
 
 say "pick a free port in 19703..19799"
 PORT=""
@@ -149,5 +156,7 @@ if [ "$BROWSER" = "1" ]; then
     fi
     NODE_PATH="$PW/node_modules" node "$REPO/scripts/e2e-video-browser.mjs" | tee "$EVIDENCE_DIR/e2e-browser.log"
 fi
+say "existing audio regression"
+node "$REPO/scripts/e2e-video-checks.mjs" --audio-regression | tee "$EVIDENCE_DIR/e2e-audio-regression.log"
 RESULT=0
 echo "E2E DONE"
