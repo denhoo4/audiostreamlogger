@@ -112,7 +112,25 @@ function ffprobeStreamInfoArgs(inPath) {
     ];
 }
 
+/**
+ * argv to cut `src` to its first `keepSeconds` into `tmp` (stream copy; FLAC is
+ * re-encoded losslessly, see below).
+ * `ext` is the dotted extension ('.aac', '.mp3', ...). A raw ADTS .aac needs an
+ * explicit adts muxer (same recipe the part merge uses); the other containers
+ * infer the format from the tmp name, which must carry the same extension.
+ */
+function ffmpegTrimArgs(src, tmp, keepSeconds, ext) {
+    if (ext === '.aac') {
+        return ['-y', '-v', 'error', '-i', src, '-t', String(keepSeconds), '-c', 'copy', '-f', 'adts', tmp];
+    }
+    // A stream-copied FLAC keeps the source STREAMINFO total_samples, so the
+    // container would still report the old length. FLAC is lossless, so a
+    // re-encode of the cut is bit-exact and writes a correct header.
+    const codec = ext === '.flac' ? 'flac' : 'copy';
+    return ['-y', '-v', 'error', '-i', src, '-map', '0:a', '-t', String(keepSeconds), '-c', codec, tmp];
+}
 module.exports = {
+    ffmpegTrimArgs,
     ffprobeStreamInfoArgs,
     audiowaveformArgs,
     ffprobeDurationArgs,

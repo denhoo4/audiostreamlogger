@@ -105,3 +105,14 @@ test('an unsupported codec is never stream-copied', () => {
     assert.strictEqual(d.mode, 'encode');
     assert.strictEqual(d.ext, 'mp3');
 });
+
+test('planMerges: with a recording overlap the previous hour is not merged until its file is done', () => {
+    const { planMerges: plan } = require('../handlers/merge-parts');
+    const entries = [
+        { folder: 'a', name: 'a-2020-01-01-08.aac', mtimeMs: 0 },
+        { folder: 'a', name: 'a-2020-01-01-08.part2.aac', mtimeMs: 0 },
+    ];
+    assert.strictEqual(plan(entries, new Date(2020, 0, 1, 9, 2, 0), {}, 180).length, 0);
+    assert.strictEqual(plan(entries, new Date(2020, 0, 1, 9, 3, 0), {}, 180).length, 1);
+    assert.strictEqual(plan(entries, new Date(2020, 0, 1, 9, 2, 0), {}, 0).length, 1);
+});

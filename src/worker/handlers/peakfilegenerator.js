@@ -16,6 +16,12 @@
  * fill duration_seconds (ffprobe) + size_bytes (fs.statSync) on its recordings
  * row via upsertRecordingMeta. A per-file metadata failure is logged + counted
  * and NEVER fails the job, mirroring the per-file audiowaveform handling.
+ *
+ * 63/60: the recorder records RECORD_MINUTES (default 63) per hour. Per file this
+ * handler probes the duration once, cuts a file longer than KEEP_MINUTES (default
+ * 60) + 2 s back to KEEP_MINUTES (trim-hour.js, stream copy, never pads a shorter
+ * file) and only then generates the peaks. Files of an hour whose recorder
+ * process may still be writing (hour end + overlap + 60 s) are skipped.
  */
 const fs = require('fs');
 const path = require('path');
@@ -29,6 +35,8 @@ const { extractFileDateTime, parseRecordingParts, isIgnoredEntry } = require('..
 const { upsertRecordingMetaBatch, splitStamp } = require('../recordings-db');
 const { AUDIO_DIR } = require('./paths');
 const { runMerges, currentHourStamp } = require('./merge-parts');
+const { trimToHour } = require('./trim-hour');
+const { parseWindow, isHourClosed } = require('../hour-window');
 
 // Allowlisted recording extensions the two-level walk picks up (FEAT-002/FEAT-003).
 // audiowaveform/ffprobe infer the format from the extension and the §4 probe
@@ -38,6 +46,9 @@ const AUDIO_EXTS = new Set(['.mp3', '.opus', '.flac', '.aac']);
 
 // At most this many ffprobe/ffmpeg/audiowaveform children run at once.
 const CONCURRENCY = 2;
+// A finished file counts as "too long" only above keep + this many seconds, so
+// legacy hours of 3600.x s and rounding noise are never touched.
+const TRIM_TOLERANCE_SECONDS = 2;
 // Metadata rows are flushed to the DB in transactions of at most this size.
 const META_BATCH_SIZE = 25;
 
@@ -112,9 +123,12 @@ function needsProbe(row, stat) {
  * Run the peakfilegenerator once. Resolves with a summary string; a top-level
  * directory-read failure rejects -> failed.
  */
-async function runPeakfileGenerator(db) {
+async function runPeakfileGenerator(db, options = {}) {
     const log = [];
-    const currentDateTime = currentHourStamp(new Date());
+    const window = parseWindow();
+    const keepSeconds = options.keepSeconds ?? window.keepSeconds;
+    const overlapSeconds = options.overlapSeconds ?? window.overlapSeconds;
+    const now = options.now ?? new Date();
 
     // MEDIUM-3: read the streams folders from the DB. These are the per-stream
     // subdirectory names the two-level walk expects to find under AUDIO_DIR.
@@ -139,13 +153,15 @@ async function runPeakfileGenerator(db) {
         audioDir: AUDIO_DIR,
         streamFolders,
         streamsByFolder,
-        now: new Date(),
+        now,
         log,
         probeDurationSeconds: (file, ext) => module.exports.probeDurationSeconds(file, ext),
+        hourSeconds: keepSeconds,
+        overlapSeconds,
     });
 
     const counters = {
-        generated: 0, errors: 0, skipped: 0, unmerged: 0, metaFilled: 0, metaErrors: 0, probesSkipped: 0,
+        generated: 0, errors: 0, skipped: 0, unmerged: 0, metaFilled: 0, metaErrors: 0, probesSkipped: 0, trimmed: 0,
     };
 
     // Two-level walk. A top-level read failure throws -> the job fails.
@@ -197,8 +213,9 @@ async function runPeakfileGenerator(db) {
                 counters.skipped += 1;
                 continue;
             }
-            // Skip files of the current hour (still being recorded).
-            if (fileDateTime === currentDateTime) {
+            // Skip hours whose file may still be growing (the current hour, and
+            // the previous one until its overlap window has passed).
+            if (!isHourClosed(fileDateTime, now, overlapSeconds)) {
                 continue;
             }
             const parts = parseRecordingParts(file);
@@ -229,7 +246,45 @@ async function runPeakfileGenerator(db) {
         await runPooled(work, CONCURRENCY, async ({ file, fileExt, filename, parts }) => {
             const filePath = path.join(outputFolder, file);
             const jsonFilePath = path.join(outputFolder, `${filename}.json`);
-
+            // FEAT-003 + trim: decide from the recordings row whether the file
+            // needs a probe, probe once, cut it to keepSeconds when it is longer
+            // (never pad a shorter one), and only then generate the peaks so the
+            // waveform and the stored duration match the final file.
+            let metaEntry = null;
+            if (parts !== null) {
+                try {
+                    let stat = fs.statSync(filePath);
+                    const split = splitStamp(parts.stamp);
+                    const row = split === null ? undefined : rowsBySlot.get(`${split.date}-${split.hour}`);
+                    const limit = keepSeconds + TRIM_TOLERANCE_SECONDS;
+                    const rowTooLong = row !== undefined && row.duration_seconds > limit;
+                    if (needsProbe(row, stat) || rowTooLong) {
+                        let durationSeconds = await module.exports.probeDurationSeconds(filePath, fileExt);
+                        if (durationSeconds > limit) {
+                            await module.exports.trimToHour(filePath, fileExt, keepSeconds);
+                            fs.rmSync(jsonFilePath, { force: true });
+                            durationSeconds = await module.exports.probeDurationSeconds(filePath, fileExt);
+                            stat = fs.statSync(filePath);
+                            counters.trimmed += 1;
+                            log.push(`Trimmed ${file} to ${keepSeconds}s (was longer than ${limit}s).`);
+                        }
+                        metaEntry = {
+                            folder,
+                            stamp: parts.stamp,
+                            durationSeconds,
+                            sizeBytes: stat.size,
+                            part: parts.part,
+                            // The true on-disk extension so an INSERT builds the real-ext file_path.
+                            ext: fileExt.slice(1),
+                        };
+                    } else {
+                        counters.probesSkipped += 1;
+                    }
+                } catch (error) {
+                    log.push(`Error filling recording metadata for ${filePath}: ${error.message}`);
+                    counters.metaErrors += 1;
+                }
+            }
             if (!fs.existsSync(jsonFilePath)) {
                 try {
                     // .aac cannot be read by audiowaveform directly, so it takes
@@ -246,44 +301,18 @@ async function runPeakfileGenerator(db) {
                     counters.errors += 1;
                 }
             }
-
-            // FEAT-003: fill duration + size on the recordings row, but only
-            // when the row is missing, has no duration or the file changed.
-            // A per-file metadata failure is logged + counted, never fatal.
-            if (parts === null) {
-                return;
-            }
-            try {
-                const stat = fs.statSync(filePath);
-                const split = splitStamp(parts.stamp);
-                const row = split === null ? undefined : rowsBySlot.get(`${split.date}-${split.hour}`);
-                if (!needsProbe(row, stat)) {
-                    counters.probesSkipped += 1;
-                    return;
-                }
-                const durationSeconds = await module.exports.probeDurationSeconds(filePath, fileExt);
-                pending.push({
-                    folder,
-                    stamp: parts.stamp,
-                    durationSeconds,
-                    sizeBytes: stat.size,
-                    part: parts.part,
-                    // The true on-disk extension so an INSERT builds the real-ext file_path.
-                    ext: fileExt.slice(1),
-                });
+            if (metaEntry !== null) {
+                pending.push(metaEntry);
                 if (pending.length >= META_BATCH_SIZE) {
                     flush();
                 }
-            } catch (error) {
-                log.push(`Error filling recording metadata for ${filePath}: ${error.message}`);
-                counters.metaErrors += 1;
             }
         });
         flush();
     }
 
     log.push(
-        `Peakfile done: ${counters.generated} generated, ${counters.skipped} skipped (no date pattern), ${counters.unmerged} skipped (unmerged parts), ${counters.errors} error(s); ${counters.metaFilled} recording row(s) metadata-filled, ${counters.probesSkipped} probes skipped (row unchanged), ${counters.metaErrors} metadata error(s).`
+        `Peakfile done: ${counters.generated} generated, ${counters.skipped} skipped (no date pattern), ${counters.unmerged} skipped (unmerged parts), ${counters.errors} error(s), ${counters.trimmed} trimmed to ${keepSeconds}s; ${counters.metaFilled} recording row(s) metadata-filled, ${counters.probesSkipped} probes skipped (row unchanged), ${counters.metaErrors} metadata error(s).`
     );
     return log.join('\n');
 }
@@ -292,6 +321,7 @@ module.exports = {
     runPeakfileGenerator,
     probeDurationSeconds,
     generateAacPeak,
+    trimToHour,
     currentHourStamp,
     needsProbe,
 };

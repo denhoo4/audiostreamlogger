@@ -25,6 +25,7 @@ const { parseRecordingParts, isIgnoredEntry } = require('../filename-utils');
 const { updateRecordingAfterMerge } = require('../recordings-db');
 const { resolveEncoding, outputOptionsFor, CODECS, SAMPLE_RATE, OPUS_SAMPLE_RATE } = require('./merge-encoding');
 
+const { parseWindow, isHourClosed } = require('../hour-window');
 const AUDIO_EXTS = new Set(['.mp3', '.opus', '.flac', '.aac']);
 // A part still being written (or just closed) must not be merged.
 const MIN_PART_AGE_MS = 2 * 60 * 1000;
@@ -37,7 +38,7 @@ const DURATION_TOLERANCE_SECONDS = 1;
 const DURATION_TOLERANCE_RATIO = 0.002;
 // A merged hour never exceeds this (a source re-sending audio on reconnect can
 // make the parts sum to slightly more than an hour). Overridable for tests.
-const HOUR_SECONDS = 3600;
+const HOUR_SECONDS = parseWindow().keepSeconds;
 
 /** Local-hour stamp "YYYY-MM-DD-HH" (same format as the recorder's filenames). */
 function currentHourStamp(now) {
@@ -58,7 +59,7 @@ function currentHourStamp(now) {
  * numerically by part (part10 after part2). streamsByFolder: { folder: row }.
  * Returns [{ folder, stamp, files: [name...], stream }] sorted for stable runs.
  */
-function planMerges(entries, now, streamsByFolder = {}) {
+function planMerges(entries, now, streamsByFolder = {}, overlapSeconds = 0) {
     const current = currentHourStamp(now);
     const groups = new Map();
     for (const entry of entries) {
@@ -76,6 +77,10 @@ function planMerges(entries, now, streamsByFolder = {}) {
     const plans = [];
     for (const group of groups.values()) {
         if (group.stamp === current) {
+            continue;
+        }
+        // With a recording overlap the hour's last file keeps growing past the hour end.
+        if (overlapSeconds > 0 && !isHourClosed(group.stamp, now, overlapSeconds, 0)) {
             continue;
         }
         if (!group.items.some((i) => i.part >= 2)) {
@@ -383,9 +388,9 @@ function collectEntries(audioDir, streamFolders, log) {
  * Phase 1 of the peakfilegenerator job: merge every eligible past hour.
  * Returns { merged, failed }. Failures are logged, never thrown.
  */
-async function runMerges({ db, audioDir, streamFolders, streamsByFolder, now, log, probeDurationSeconds, hourSeconds }) {
+async function runMerges({ db, audioDir, streamFolders, streamsByFolder, now, log, probeDurationSeconds, hourSeconds, overlapSeconds = 0 }) {
     const counters = { merged: 0, failed: 0 };
-    const plans = planMerges(collectEntries(audioDir, streamFolders, log), now, streamsByFolder);
+    const plans = planMerges(collectEntries(audioDir, streamFolders, log), now, streamsByFolder, overlapSeconds);
     const mergedLabels = [];
     for (const plan of plans) {
         const result = await mergeHour(plan, { audioDir, probeDurationSeconds, log, hourSeconds });

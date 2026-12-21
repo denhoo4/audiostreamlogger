@@ -87,3 +87,20 @@ test('audiowaveformStdinArgs returns the exact argv reading WAV from stdin', () 
     assert.strictEqual(args[3], '-');
     assert.strictEqual(args[5], '/a/out".json');
 });
+
+const { ffmpegTrimArgs } = require('../handlers/exec-args');
+test('ffmpegTrimArgs: .aac is stream-copied as raw adts', () => {
+    assert.deepStrictEqual(ffmpegTrimArgs('/a/in.aac', '/a/.t.aac', 3600, '.aac'), [
+        '-y', '-v', 'error', '-i', '/a/in.aac', '-t', '3600', '-c', 'copy', '-f', 'adts', '/a/.t.aac',
+    ]);
+});
+test('ffmpegTrimArgs: mp3/opus are stream-copied, audio stream only', () => {
+    for (const ext of ['.mp3', '.opus']) {
+        assert.deepStrictEqual(ffmpegTrimArgs(`/a/in${ext}`, `/a/.t${ext}`, 3600, ext), [
+            '-y', '-v', 'error', '-i', `/a/in${ext}`, '-map', '0:a', '-t', '3600', '-c', 'copy', `/a/.t${ext}`,
+        ]);
+    }
+});
+test('ffmpegTrimArgs: .flac is re-encoded losslessly so the header length is correct', () => {
+    assert.ok(ffmpegTrimArgs('/a/in.flac', '/a/.t.flac', 3600, '.flac').join(' ').includes('-c flac'));
+});
