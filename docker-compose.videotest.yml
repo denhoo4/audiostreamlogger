@@ -1,0 +1,48 @@
+# TEST-ONLY override for the isolated video stack (scripts/e2e-video.sh).
+# Never use this file for production. Always run it with the project name
+# asl-videotest and an env file under /tmp/asl-videotest:
+#
+#   docker compose -p asl-videotest --env-file /tmp/asl-videotest/.env \
+#     -f docker-compose.yml -f docker-compose.videotest.yml up -d --build --wait
+#
+# Volume entries with the same container path replace the ones in
+# docker-compose.yml, so nothing under the real ./audio, ./video or ./data is
+# mounted. The frontend is published on 127.0.0.1 only.
+services:
+  recorder:
+    volumes:
+      - /tmp/asl-videotest/audio:/usr/src/app/audio
+      - /tmp/asl-videotest/video:/usr/src/app/video
+      - /tmp/asl-videotest/data:/usr/src/app/data
+    environment:
+      - TZ=Europe/Amsterdam
+      - RECORD_MINUTES=${RECORD_MINUTES:-63}
+      # Test only: every video attempt ends after this many seconds.
+      - VIDEO_TEST_SECS=${VIDEO_TEST_SECS:-180}
+    # host.docker.internal: lets the local fallback HLS stream be reached.
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+  worker:
+    volumes:
+      - /tmp/asl-videotest/audio:/usr/src/app/audio
+      - /tmp/asl-videotest/video:/usr/src/app/video
+      - /tmp/asl-videotest/data:/usr/src/app/data
+    environment:
+      - TZ=Europe/Amsterdam
+      - RECORD_MINUTES=${RECORD_MINUTES:-63}
+      - KEEP_MINUTES=${KEEP_MINUTES:-1}
+      # Test only: treat the current hour as finished so jobs process it now.
+      - TEST_TREAT_HOURS_CLOSED=1
+  api:
+    volumes:
+      - /tmp/asl-videotest/audio:/usr/src/app/audio
+      - /tmp/asl-videotest/video:/usr/src/app/video
+      - /tmp/asl-videotest/data:/usr/src/app/data
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+  frontend:
+    volumes:
+      - /tmp/asl-videotest/audio:/usr/src/app/audio:ro
+      - /tmp/asl-videotest/video:/usr/src/app/video:ro
+    ports: !override
+      - "127.0.0.1:${PORT:-19703}:80"
