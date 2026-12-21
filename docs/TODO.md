@@ -173,8 +173,10 @@ content type would only make the Test misleading. Workaround: use the HLS varian
 - [ ] Restarting the worker mid-job fails that job ("worker restarted mid-job"); the
       next scheduled run catches up (shutdown waits up to 10 s first).
 
-- [ ] Video logger (proposal, waiting for the user's answers on platforms, ToS,
-      retention and quality): [VIDEO-LOGGER-PROPOSAL.md](VIDEO-LOGGER-PROPOSAL.md).
+- [ ] Video logger: proposal revised with the user's decisions (HLS only, stream
+      copy, one product with a derived audio version and a one-click audio/video
+      switch). Open: trim accuracy, waveform for video, the 3 minute overlap, backoff
+      and DASH message: [VIDEO-LOGGER-PROPOSAL.md](VIDEO-LOGGER-PROPOSAL.md).
 ## Recently done
 
 - 2026-10-23: every hour is recorded as 63 minutes (`RECORD_MINUTES`) and trimmed to
