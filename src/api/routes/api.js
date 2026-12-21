@@ -275,7 +275,11 @@ router.post('/streams', requireAuth, (req, res) => {
 router.post('/streams/test-url', requireAuth, async (req, res) => {
     const body = req.body || {};
     try {
-        const result = await probeStreamUrl(body.url);
+        const result = await probeStreamUrl(body.url, {
+            kind: body.kind,
+            source_type: body.source_type,
+            resolver_config: body.resolver_config,
+        });
         return res.json(result);
     } catch (err) {
         if (err instanceof ProbeInputError) {
