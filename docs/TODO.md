@@ -178,6 +178,9 @@ content type would only make the Test misleading. Workaround: use the HLS varian
       copy, one product with a derived audio version and a one-click audio/video
       switch). Open: trim accuracy, waveform for video, the 3 minute overlap, backoff
       and DASH message: [VIDEO-LOGGER-PROPOSAL.md](VIDEO-LOGGER-PROPOSAL.md).
+      In progress on branch `feature/video-logger` (not pushed): spike done with the
+      real 3FM stream ([VIDEO-LOGGER-SPIKE.md](VIDEO-LOGGER-SPIKE.md)), data model
+      and API done; recorder, worker and frontend still open.
 ## Recently done
 
 - 2026-10-23: every hour is recorded as 63 minutes (`RECORD_MINUTES`) and trimmed to
