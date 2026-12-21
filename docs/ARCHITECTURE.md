@@ -21,8 +21,16 @@ Mantine 9, wavesurfer.js 8 (exact pins live in each `package.json`).
 Records every configured stream with ffmpeg. The model is deliberately simple:
 
 - At the hourly tick (cron at minute `recorder_minute`, default 0) each stream
-  gets one ffmpeg with `-t <seconds until the next hour>`, writing straight to
-  `<folder>-<YYYY-MM-DD-HH>.<ext>`.
+  gets one ffmpeg with `-t <seconds until the next hour + overlap>`, writing
+  straight to `<folder>-<YYYY-MM-DD-HH>.<ext>`. The overlap is
+  `RECORD_MINUTES - 60` minutes (default 63, so 3 minutes; `RECORD_MINUTES=60`
+  restores the exact-hour behaviour). The file of hour H therefore keeps growing
+  until H+1:03, and the worker later trims it to 60 minutes (see the worker). A
+  second cron at minute 0 (`rollover`) starts the next hour, because nothing ends
+  at :00 any more. For about 3 minutes per hour each stream has **two ffmpeg
+  processes** (the tail of hour H and the start of H+1); the old one is parked in
+  a `tails` map and only killed when it outlives hour end + overlap + 30 s.
+  That costs a little extra network and, for transcoded streams, CPU.
 - A **60 s supervision loop** re-reads the streams (so new and edited streams are
   picked up) and starts every stream that has no running ffmpeg. If the hour's
   primary file already exists the new capture goes into
@@ -33,9 +41,9 @@ Records every configured stream with ffmpeg. The model is deliberately simple:
   removed and consumes no part number, so a dead URL leaves nothing behind.
 - Every ffmpeg input has an input stall timeout (`-rw_timeout`, 20 s, which also
   covers HLS playlist/segment fetches) so a silent source ends the process and the
-  loop restarts it. If a stream still has an ffmpeg from the previous hour at the
-  next start, it is logged (as an error), SIGTERMed (SIGKILL after 5 s) and
-  replaced.
+  loop restarts it. A previous-hour ffmpeg that is still alive after its overlap
+  window (hung source, or an HLS source whose `-t` counts media time, such as
+  StuBru) is logged at INFO, SIGTERMed (SIGKILL after 5 s) and replaced.
 - It writes a `recordings` row per hour-slot (`recording` on the first start,
   `partial` once a part is started, size/`complete` when an attempt ends; the row
   is dropped again when an hour ends without any file) and shuts down cleanly on
@@ -51,7 +59,9 @@ Records every configured stream with ffmpeg. The model is deliberately simple:
 The previous "fragment" model (hidden `.inprogress/` capture, a `state.json`
 sidecar, a finalise step padding the hour to exactly 3600 s with silence, a
 `.live/` preview) is gone; see [HISTORY.md](HISTORY.md). A successful hour is
-about 60 minutes minus a few start-up seconds, and a gap is **not** padded. The
+recorded as 63 minutes and trimmed to 60 minutes by the worker (about 60 minutes
+minus a few start-up seconds when the stream started late), and a gap is **not**
+padded. The
 live hour is simply the growing primary file. The DB columns
 `recordings.gap_seconds`/`has_silence` still exist (and the analysis endpoints
 still sum them) but nothing writes them any more.
@@ -83,16 +93,26 @@ across all types:
   sample format they are joined without re-encoding (byte concatenation for raw
   ADTS `.aac`, the ffmpeg concat demuxer with `-c copy` otherwise), else the hour
   is re-encoded to the stream's configured codec from the DB. The merged hour is
-  capped at 3600 s (a source's burst-on-connect buffer can overlap the join), is
-  written to a `.merge-tmp-*` file and renamed, and on any failure the parts stay
-  for the next run. Phase 2 generates `audiowaveform` peak files for the final
-  files only: hours that still have unmerged parts are skipped, and so is the
-  current in-progress hour (the browser decodes that one client-side; see the
-  peak-file model below).
+  capped at `KEEP_MINUTES` (3600 s; a source's burst-on-connect buffer can overlap
+  the join), is written to a `.merge-tmp-*` file and renamed, and on any failure
+  the parts stay for the next run. Phase 2 handles the final files only: hours
+  that still have unmerged parts are skipped, and so is every hour whose recorder
+  process may still be writing (the current hour, and the previous hour until
+  hour end + overlap + 60 s; the browser decodes the live hour client-side, see
+  the peak-file model below). Per file it probes the duration once, **trims** a
+  file longer than `KEEP_MINUTES` + 2 s back to `KEEP_MINUTES` (stream copy via
+  a `.trim-tmp-*` file and a rename; FLAC is re-encoded losslessly so its header
+  length is right; a shorter file is never touched or padded), and then
+  generates the `audiowaveform` peak file from the trimmed file, so the stored
+  duration and the waveform both describe 60 minutes. Existing recordings keep
+  their row duration and are not re-probed. A failed trim keeps the original and
+  is retried at the next run. Until the trim (about :05) an hour file is ~5% larger
+  and needs one temporary extra copy on disk.
 - **reconcile** — a two-way disk↔DB sync: inserts missing `recordings` rows, removes
   orphans, and fixes drifted status/segment counts (a folded hour is always
-  `complete`). It never removes or restatuses rows with status `recording` or the
-  current hour, so a stale `recording` row survives it (see TODO). Schedulable like
+  `complete`). It never restatuses a `recording` row that has a file, and it
+  keeps the current hour; a past-hour `recording` row without a file is removed.
+  Schedulable like
   the others, with a Run-now control in the admin Jobs tab.
 
 Default schedules (seeded on first start, editable in the Jobs tab): peakfilegenerator

@@ -20,6 +20,10 @@ services:
       - ./data:/usr/src/app/data
     environment:
       - TZ=Europe/Amsterdam
+      # Each hour is recorded RECORD_MINUTES long (3 min overlap into the next
+      # hour by default); the worker trims the finished file to KEEP_MINUTES.
+      # RECORD_MINUTES=60 turns the overlap off. See .env.example.
+      - RECORD_MINUTES=${RECORD_MINUTES:-63}
     depends_on:
       api:
         condition: service_healthy
@@ -47,6 +51,11 @@ services:
       - ./data:/usr/src/app/data
     environment:
       - TZ=Europe/Amsterdam
+      # Each hour is recorded RECORD_MINUTES long (3 min overlap into the next
+      # hour by default); the worker trims the finished file to KEEP_MINUTES.
+      # RECORD_MINUTES=60 turns the overlap off. See .env.example.
+      - RECORD_MINUTES=${RECORD_MINUTES:-63}
+      - KEEP_MINUTES=${KEEP_MINUTES:-60}
     depends_on:
       api:
         condition: service_healthy

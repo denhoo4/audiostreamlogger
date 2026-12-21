@@ -55,6 +55,8 @@ nginx 1.29).
    | `PORT` | `9703` | Host port the web UI is published on. |
    | `SESSION_SECRET` | insecure dev secret | Signs the admin session cookie. Set a real value; if it is empty the api falls back to a dev secret and logs a warning. |
    | `COOKIE_SECURE` | `false` | Set to `true` once you serve over HTTPS (admin cookie only; the player cookie follows the configured public base URL). |
+   | `RECORD_MINUTES` | `63` | Minutes the recorder runs ffmpeg per hourly file (60-70). The 3 extra minutes overlap into the next hour; the worker's peakfile job cuts every file back to `KEEP_MINUTES`. `60` turns the overlap off. |
+   | `KEEP_MINUTES` | `60` | Minutes kept per file after the trim (worker). Shorter hours are never padded. |
    | `TRUST_PROXY_HOPS` | `1` | Reverse proxies in front of the api: `1` = just the bundled nginx, `2` = behind a TLS proxy such as Nginx Proxy Manager. Needed for correct client IPs (rate limits) with the player login. |
 
    `AUTH_ALLOW_DISCOVERY_OVERRIDE` exists for the automated login e2e test only

@@ -422,4 +422,18 @@ allow-list with pending approval and allowed domains; secrets in `app_config`, n
 in a backup. A security review led to requiring the `exp` claim in the OIDC id_token.
 Setup and rollout: [AUTH-SETUP.md](AUTH-SETUP.md).
 
+## 63-minute recording, trimmed to 60 (2026-10-23)
+Decision: every hourly ffmpeg records `RECORD_MINUTES` (default 63) and the
+peakfilegenerator job cuts the finished file back to `KEEP_MINUTES` (default 60).
+Why: with `-t` ending exactly at the hour boundary, the next hour's ffmpeg always
+started a few seconds late (probe, start-up), so each hour lost its first seconds,
+and HLS sources that deliver back-filled media made m2o produce a `.part2`. The
+3 minute overlap gives every hour a full 60 minutes of material to cut from.
+Consequences: two ffmpeg per stream for ~3 minutes per hour (a `tails` map in the
+recorder, a `rollover` cron at :00), a worker hour-closed guard, and a trim step
+in phase 2. Alternatives rejected: a separate trim job phase (the duration would
+be probed twice), re-encoding the cut (lossy and slow; only FLAC is re-encoded,
+because it is lossless and stream copy keeps a stale header length), and padding
+short hours (a gap stays a gap). `RECORD_MINUTES=60` is the rollback switch.
+Existing recordings are not touched.
 See [TODO.md](TODO.md) for what remains open after all of this.
