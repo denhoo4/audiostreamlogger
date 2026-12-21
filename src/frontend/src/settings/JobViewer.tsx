@@ -42,6 +42,7 @@ const DISPLAY_TYPES: JobRecord["type"][] = [
   "cleaner",
   "peakfilegenerator",
   "reconcile",
+  "videofinalize",
 ];
 
 /**
@@ -69,7 +70,7 @@ function latestPerType(jobs: JobRecord[]): JobRecord[] {
 /**
  * Live job viewer (design §6.4). Opens an EventSource on /api/jobs/stream, keeps
  * the job list in sync as snapshot/job events arrive, and renders only the most
- * recent job of each type (cleaner, peakfilegenerator, reconcile) with its
+ * recent job of each type (cleaner, peakfilegenerator, reconcile, videofinalize) with its
  * status badge, trigger source, timestamps, and captured output. The
  * EventSource is closed on unmount.
  *

@@ -69,6 +69,10 @@ test('recordings has the exact documented column list', () => {
         'has_silence',
         'created_at',
         'updated_at',
+        'width',
+        'height',
+        'video_codec',
+        'av_offset_ms',
     ]);
 });
 

@@ -126,3 +126,12 @@ test('a disabled schedule never enqueues', () => {
         .get().n;
     assert.strictEqual(count, 0, 'a disabled schedule must not enqueue');
 });
+test('the seeded videofinalize schedule (hourly, minute 6) enqueues once', () => {
+    db.exec('DELETE FROM jobs');
+    const now = new Date(2026, 5, 10, 14, 7, 0, 0); // 1 min after a 14:06 fire
+    evaluateOnce('videofinalize', now);
+    evaluateOnce('videofinalize', new Date(2026, 5, 10, 14, 8, 0, 0));
+    const rows = db.prepare("SELECT * FROM jobs WHERE type = 'videofinalize'").all();
+    assert.strictEqual(rows.length, 1);
+    assert.strictEqual(rows[0].trigger_source, 'schedule');
+});

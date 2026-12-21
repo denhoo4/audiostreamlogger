@@ -48,7 +48,7 @@ test('migrates old jobs/schedules CHECK and keeps data + ids', () => {
         const { sql } = db
             .prepare("SELECT sql FROM sqlite_master WHERE name = ?")
             .get(t);
-        assert.ok(sql.includes('reconcile'), `${t} DDL has reconcile`);
+        assert.ok(sql.includes('reconcile') && sql.includes('videofinalize'), `${t} DDL has reconcile and videofinalize`);
     }
     const rec = db
         .prepare("SELECT * FROM schedules WHERE type = 'reconcile'")
@@ -103,4 +103,46 @@ test('second applySchema is a no-op', () => {
         db.prepare('SELECT COUNT(*) AS n FROM jobs').get().n,
         2
     );
+});
+test('a DB that has reconcile but not videofinalize is rebuilt once, rows and ids kept', () => {
+    const db = new DatabaseSync(':memory:');
+    db.exec(`
+CREATE TABLE jobs (
+  id             INTEGER PRIMARY KEY AUTOINCREMENT,
+  type           TEXT    NOT NULL CHECK (type IN ('cleaner','peakfilegenerator','reconcile')),
+  trigger_source TEXT    NOT NULL CHECK (trigger_source IN ('manual','schedule')),
+  status         TEXT    NOT NULL DEFAULT 'pending'
+                   CHECK (status IN ('pending','running','done','failed','skipped')),
+  output         TEXT    NOT NULL DEFAULT '',
+  created_at     TEXT    NOT NULL DEFAULT (datetime('now')),
+  started_at     TEXT,
+  finished_at    TEXT
+);
+CREATE TABLE schedules (
+  type        TEXT    PRIMARY KEY CHECK (type IN ('cleaner','peakfilegenerator','reconcile')),
+  enabled     INTEGER NOT NULL DEFAULT 1 CHECK (enabled IN (0,1)),
+  frequency   TEXT    NOT NULL DEFAULT 'hourly'
+                CHECK (frequency IN ('hourly','daily','weekly')),
+  minute      INTEGER NOT NULL DEFAULT 0  CHECK (minute BETWEEN 0 AND 59),
+  hour        INTEGER NOT NULL DEFAULT 0  CHECK (hour BETWEEN 0 AND 23),
+  day_of_week INTEGER NOT NULL DEFAULT 0  CHECK (day_of_week BETWEEN 0 AND 6),
+  last_run_at TEXT
+);
+INSERT INTO jobs (type, trigger_source, status, output) VALUES ('reconcile','manual','done','x'),('cleaner','schedule','done','y');
+INSERT INTO schedules (type, minute) VALUES ('reconcile', 33);`);
+    applySchema(db);
+    seedJobConfig(db);
+    assert.deepStrictEqual(
+        db.prepare('SELECT id, type, output FROM jobs ORDER BY id').all().map((j) => ({ ...j })),
+        [
+            { id: 1, type: 'reconcile', output: 'x' },
+            { id: 2, type: 'cleaner', output: 'y' },
+        ]
+    );
+    assert.strictEqual(db.prepare("SELECT minute FROM schedules WHERE type='reconcile'").get().minute, 33);
+    assert.strictEqual(db.prepare("SELECT minute FROM schedules WHERE type='videofinalize'").get().minute, 6);
+    db.exec("INSERT INTO jobs (type, trigger_source) VALUES ('videofinalize','manual')");
+    const before = db.prepare('SELECT name, sql FROM sqlite_master ORDER BY name').all();
+    applySchema(db);
+    assert.deepStrictEqual(db.prepare('SELECT name, sql FROM sqlite_master ORDER BY name').all(), before);
 });

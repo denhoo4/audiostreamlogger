@@ -16,6 +16,7 @@ const SCHEDULE_DEFAULTS = [
     { type: 'cleaner', frequency: 'hourly', minute: 10, hour: 0, enabled: 1 },
     { type: 'peakfilegenerator', frequency: 'hourly', minute: 5, hour: 0, enabled: 1 },
     { type: 'reconcile', frequency: 'daily', minute: 30, hour: 3, enabled: 1 },
+    { type: 'videofinalize', frequency: 'hourly', minute: 6, hour: 0, enabled: 1 },
 ];
 
 const CONFIG_DEFAULTS = [

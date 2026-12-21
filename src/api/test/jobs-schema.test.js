@@ -93,13 +93,13 @@ test('applySchema is idempotent (a second call does not throw or wipe data)', ()
     db.exec('DELETE FROM jobs');
 });
 
-test('seedJobConfig seeds the three schedules and three config scalars', () => {
+test('seedJobConfig seeds the four schedules and three config scalars', () => {
     seedJobConfig(db);
 
     const scheduleCount = db
         .prepare('SELECT COUNT(*) AS n FROM schedules')
         .get().n;
-    assert.strictEqual(scheduleCount, 3, 'three seeded schedules');
+    assert.strictEqual(scheduleCount, 4, 'four seeded schedules');
 
     const cleaner = db
         .prepare('SELECT * FROM schedules WHERE type = ?')
@@ -122,6 +122,12 @@ test('seedJobConfig seeds the three schedules and three config scalars', () => {
     assert.strictEqual(reconcile.hour, 3);
     assert.strictEqual(reconcile.minute, 30);
     assert.strictEqual(reconcile.enabled, 1);
+    const vf = db
+        .prepare('SELECT * FROM schedules WHERE type = ?')
+        .get('videofinalize');
+    assert.strictEqual(vf.frequency, 'hourly');
+    assert.strictEqual(vf.minute, 6);
+    assert.strictEqual(vf.enabled, 1);
 
     const cfg = (key) =>
         db.prepare('SELECT value FROM app_config WHERE key = ?').get(key).value;
@@ -146,7 +152,7 @@ test('seedJobConfig is idempotent: a second seed never duplicates or overwrites 
     const scheduleCount = db
         .prepare('SELECT COUNT(*) AS n FROM schedules')
         .get().n;
-    assert.strictEqual(scheduleCount, 3, 'no duplicate schedule rows');
+    assert.strictEqual(scheduleCount, 4, 'no duplicate schedule rows');
 
     const cleaner = db
         .prepare('SELECT minute FROM schedules WHERE type = ?')

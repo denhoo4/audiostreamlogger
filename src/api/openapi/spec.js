@@ -708,7 +708,7 @@ function buildOpenApiDocument() {
             body: {
                 content: json(
                     z.object({
-                        type: z.enum(['cleaner', 'peakfilegenerator', 'reconcile']),
+                        type: z.enum(['cleaner', 'peakfilegenerator', 'reconcile', 'videofinalize']),
                     })
                 ),
             },
@@ -740,7 +740,7 @@ function buildOpenApiDocument() {
         security: authed,
         request: {
             params: z.object({
-                type: z.enum(['cleaner', 'peakfilegenerator', 'reconcile']),
+                type: z.enum(['cleaner', 'peakfilegenerator', 'reconcile', 'videofinalize']),
             }),
             body: { content: json(ScheduleUpdate) },
         },
