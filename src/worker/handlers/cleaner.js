@@ -20,7 +20,7 @@ const path = require('path');
 const { validateRetentionHours } = require('../settings-utils');
 const { parseRecordingParts, isIgnoredEntry } = require('../filename-utils');
 const { deleteRecordingByFile } = require('../recordings-db');
-const { AUDIO_DIR } = require('./paths');
+const { AUDIO_DIR, VIDEO_DIR } = require('./paths');
 
 const DEFAULT_RETENTION_HOURS = 2;
 
@@ -48,19 +48,25 @@ function resolveRetentionHours(db) {
  */
 function resolveStreamOverrides(db) {
     const overrides = new Map();
-    try {
-        const rows = db
-            .prepare(
-                'SELECT folder, retention_hours FROM streams WHERE retention_hours IS NOT NULL'
-            )
-            .all();
-        for (const row of rows) {
-            if (validateRetentionHours(row.retention_hours).ok) {
-                overrides.set(row.folder, row.retention_hours);
+    // A derived audio stream (the audio track of a video stream) follows its
+    // parent's retention, so both files of one hour are deleted together.
+    const queries = [
+        `SELECT s.folder AS folder, COALESCE(p.retention_hours, s.retention_hours) AS retention_hours
+           FROM streams s LEFT JOIN streams p ON p.id = s.derived_from
+          WHERE COALESCE(p.retention_hours, s.retention_hours) IS NOT NULL`,
+        'SELECT folder, retention_hours FROM streams WHERE retention_hours IS NOT NULL',
+    ];
+    for (const sql of queries) {
+        try {
+            for (const row of db.prepare(sql).all()) {
+                if (validateRetentionHours(row.retention_hours).ok) {
+                    overrides.set(row.folder, row.retention_hours);
+                }
             }
+            break;
+        } catch {
+            /* older schema without the column(s): try the simpler query, then global retention */
         }
-    } catch {
-        /* older schema without the column: global retention applies */
     }
     return overrides;
 }
@@ -190,6 +196,17 @@ function runCleaner(db) {
         log,
         counters
     );
+
+    // Video root: same per-stream thresholds. The folder may not exist (no video
+    // stream yet); any other read error is logged and never fails the job.
+    try {
+        deleteOldFilesPerStream(db, VIDEO_DIR, thresholdTime, overrideThresholds, log, counters);
+    } catch (err) {
+        if (err.code !== 'ENOENT') {
+            log.push(`Error reading video directory ${VIDEO_DIR}: ${err.message}`);
+            counters.errors += 1;
+        }
+    }
 
     log.push(
         `Cleaner done: ${counters.deleted} file(s) deleted, ${counters.errors} per-file error(s); ${counters.rowsRemoved} recordings row(s) removed, ${counters.rowErrors} row error(s).`
