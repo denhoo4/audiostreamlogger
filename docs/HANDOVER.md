@@ -19,6 +19,15 @@ live under `docs/` (this file, `HISTORY.md`, `ARCHITECTURE.md`, `TODO.md`,
 convention. For what is still open, defer to [TODO.md](TODO.md); don't track it
 here.
 
+## Video logger branch
+`feature/video-logger` is a local branch that is **not pushed**: pushing deploys to
+production. Run the isolated stack (`scripts/e2e-video.sh`, see
+[TESTING.md](TESTING.md)) before anything else; it uses the compose project
+`asl-videotest` and `/tmp/asl-videotest` only. Do not touch the real `./audio`,
+`./data`, `.env`, port 9703 or the `audiostreamlogger-*` image tags during tests.
+The first `docker compose up` on a host without `./video` makes that directory
+root-owned; the recorder and worker run as root, but check it before production.
+
 ## Language
 
 - The user converses in **Dutch**. Speak Dutch with the user.

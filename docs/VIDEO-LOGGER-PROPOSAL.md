@@ -1,7 +1,12 @@
 # Proposal: video logger
 
-Status: proposal, no code written. Date: 2026-10-23. Revised after the user answered
+Status: MVP implemented on the local branch `feature/video-logger` (not pushed); stack-level verification is in [TESTING.md](TESTING.md). Date: 2026-10-23. Revised after the user answered
 the open questions (section 2).
+Deviations in the implementation: the database is the existing SQLite file (no other
+database); there is no separate master switch or disk budget for video; video runs in
+the existing recorder and worker containers (no new services); the capture and final
+container is `.mkv` instead of `.ts`/`.mp4` (see [VIDEO-LOGGER-SPIKE.md](VIDEO-LOGGER-SPIKE.md));
+a stream that is down when the next hour starts has no late-start fallback.
 Related: [ARCHITECTURE.md](ARCHITECTURE.md), [TODO.md](TODO.md), [HISTORY.md](HISTORY.md).
 
 This document describes how to record video from HLS streams (for example Radio 2 and

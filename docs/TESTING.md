@@ -213,6 +213,48 @@ stack's tags), and for the frontend run `nginx -t` in the built image. A new
 recorder module needs a matching `COPY` line in `Dockerfile.recorder`; a
 `require` of every module inside the built recorder image proves it.
 
+## Isolated video stack
+The video logger is tested end to end in a throwaway compose project so a local
+run can never touch the real `./audio`, `./video`, `./data` or `.env` and never
+replaces the images of a running stack.
+```bash
+bash scripts/e2e-video.sh [--reset] [--keep] [--no-browser] [--fallback-url URL]
+```
+- Project name `asl-videotest` (images `asl-videotest-<service>`), override file
+  `docker-compose.videotest.yml`, data under `/tmp/asl-videotest/{audio,video,data}`,
+  a generated throwaway `.env` (random `SESSION_SECRET`), frontend on
+  `127.0.0.1:19703..19799` (first free port). Nothing is published on 9703.
+- The script runs `docker ps` first, refuses a non-empty `/tmp/asl-videotest`
+  unless `--reset`, only deletes inside that directory, and always tears down
+  (trap): `compose down -v`, remove the directory (unless `--keep`), and compare
+  the ids of the `audiostreamlogger-*` images before and after.
+- Test-only knobs of the override: recorder `VIDEO_TEST_SECS` (each video attempt
+  ends after this many seconds, default 180, loud warning at boot), worker
+  `TEST_TREAT_HOURS_CLOSED=1` (the current hour counts as finished) and
+  `KEEP_MINUTES=1`. They are not in `docker-compose.yml` and must never be set in
+  production.
+- `scripts/e2e-video-checks.mjs` creates the 3FM stream (`source_type=npo`), forces
+  a `.part2` by restarting the test recorder, triggers `videofinalize` and
+  `peakfilegenerator`, and checks ffprobe output (codecs, duration, companion
+  duration within 0.1 s, first 20 audio packets aligned, `av_offset_ms` within 25 ms
+  of the file), the peak file, and nginx (206, `Content-Range`, `Accept-Ranges`, full
+  download) for `/video/` and `/audio/`. When 3FM is unreachable use
+  `--fallback-url` with a local HLS stream (the override adds
+  `host.docker.internal`); the evidence then says 3FM was not verified.
+- `scripts/e2e-video-browser.mjs` drives `/snap/bin/chromium` through
+  `playwright-core` (installed under `/tmp/asl-videotest/pw`), first checks
+  `canPlayType` for H.264, then asserts both switch directions stay within 0.1 s
+  (plus the switch duration) and writes screenshots to
+  `.agents/tasks/video-logger-2026-10-23/screens/`. Its selectors were written
+  against the component code and have not been run against the live UI yet.
+- Set `ASL_AUDIO_URL` to an mp3 stream to add the audio regression check.
+Unit suites: `node --test` in `src/api`, `src/recorder`, `src/worker` (the ffmpeg
+tests need the worker image: `docker build -f Dockerfile.worker -t asl-videotest-worker-unit .`
+then `docker run --rm --entrypoint node asl-videotest-worker-unit --test`), and
+`npx vitest run` in `src/frontend`.
+`src/api/test/notify-monitor.test.js` has 6 failures that exist on `main` too (fixed
+timestamps versus the machine date).
+
 ## Coverage
 
 Coverage is **report-only** today — it is surfaced so we can see the baseline,
