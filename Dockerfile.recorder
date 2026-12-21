@@ -29,6 +29,7 @@ COPY src/recorder/cleanup-attempt.js ./
 COPY src/recorder/boot-cleanup.js ./
 COPY src/recorder/video-options.js ./
 COPY src/recorder/detect-video.js ./
+COPY src/recorder/video-recorder.js ./
 COPY src/recorder/resolvers/ ./resolvers/
 
 # Ensure the audio directory exists

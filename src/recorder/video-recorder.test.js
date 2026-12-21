@@ -1,0 +1,241 @@
+const test = require('node:test');
+const assert = require('node:assert');
+const fs = require('node:fs');
+const os = require('node:os');
+const path = require('node:path');
+const { EventEmitter } = require('node:events');
+const { createVideoRecorder, parseVideoTestSecs, redact } = require('./video-recorder');
+
+const SECRET = 'https://cdn.example.test/live/master.m3u8?token=SECRET123';
+const DETECTED = { videoCodec: 'h264', width: 1920, height: 1080, audioCodec: 'aac', audioExt: 'aac' };
+
+// Fake fluent-ffmpeg command: records every call, run() is driven by the test.
+class FakeCommand extends EventEmitter {
+    constructor() {
+        super();
+        this.calls = [];
+        this.killed = null;
+    }
+    input(u) { this.calls.push(['input', u]); return this; }
+    inputOptions(...a) { this.calls.push(['inputOptions', ...a]); return this; }
+    output(p) { this.calls.push(['output', p]); return this; }
+    outputOptions(o) { this.calls.push(['outputOptions', o]); return this; }
+    duration(n) { this.calls.push(['duration', n]); return this; }
+    run() { this.ran = true; }
+    kill(sig) { this.killed = sig; }
+}
+
+function setup(over = {}) {
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), 'videorec-'));
+    const videoBase = path.join(root, 'video');
+    const audioBase = path.join(root, 'audio');
+    const logs = [];
+    const db = [];
+    const cmds = [];
+    const log = {
+        info: (...a) => logs.push(a.join(' ')),
+        warn: (...a) => logs.push(a.join(' ')),
+        error: (...a) => logs.push(a.join(' ')),
+    };
+    const recordingsDb = {
+        upsertRecordingStart: (_d, a) => db.push(['start', a.folder, a.stamp, a.ext]),
+        markSegment: (_d, a) => db.push(['segment', a.folder, a.attempt]),
+        markComplete: (_d, a) => db.push(['complete', a.folder, a.sizeBytes]),
+        deleteRecordingRow: (_d, a) => db.push(['delete', a.folder]),
+        setVideoInfo: (_d, a) => db.push(['info', a.folder, a.videoCodec, a.width, a.height]),
+    };
+    const running = new Map();
+    const tails = new Map();
+    const rec = createVideoRecorder({
+        ffmpegFactory: () => { const c = new FakeCommand(); cmds.push(c); return c; },
+        videoBase, audioBase, running, tails,
+        overlapSeconds: 180,
+        dbWrite: (_l, fn) => fn({}),
+        recordingsDb,
+        resolveStreamUrl: async () => ({ url: SECRET }),
+        detectVideo: async () => DETECTED,
+        cleanupEmptyAttempt: async () => ({ kept: true, reason: 'ok' }),
+        sleep: async () => {},
+        now: () => new Date(2026, 9, 23, 14, 10, 0),
+        log,
+        ...over,
+    });
+    return { root, videoBase, audioBase, logs, db, cmds, running, tails, rec };
+}
+const ITEM = { name: '3FM', folder: '3fm', audio_folder: '3fm-audio', kind: 'video', source_type: 'npo', url: 'https://www.npo3fm.nl/live' };
+const tick = () => new Promise((r) => setImmediate(r));
+
+test('video start: ONE ffmpeg, two outputs, exact options and -t per output', async () => {
+    const t = setup();
+    await t.rec.startIfIdle(ITEM);
+    assert.strictEqual(t.cmds.length, 1);
+    const c = t.cmds[0];
+    assert.ok(c.ran);
+    const v = path.join(t.videoBase, '3fm', '3fm-2026-10-23-14.mkv');
+    const a = path.join(t.audioBase, '3fm-audio', '3fm-audio-2026-10-23-14.aac');
+    assert.deepStrictEqual(c.calls, [
+        ['input', SECRET],
+        ['inputOptions', '-rw_timeout', '20000000'],
+        ['inputOptions', '-user_agent', '3FM Logger'],
+        ['output', v],
+        ['outputOptions', ['-c', 'copy', '-map_metadata', '0', '-fflags', '+bitexact']],
+        ['duration', 50 * 60 + 180],
+        ['output', a],
+        ['outputOptions', ['-vn', '-c:a', 'copy', '-map_metadata', '0', '-fflags', '+bitexact', '-f', 'adts']],
+        ['duration', 50 * 60 + 180],
+    ]);
+    assert.ok(!JSON.stringify(c.calls).includes('-map"'), 'no -map');
+    assert.deepStrictEqual(t.db.filter((r) => r[0] === 'start'), [['start', '3fm', '2026-10-23-14', 'mkv'], ['start', '3fm-audio', '2026-10-23-14', 'aac']]);
+    assert.deepStrictEqual(t.db.find((r) => r[0] === 'info'), ['info', '3fm', 'h264', 1920, 1080]);
+    assert.ok(t.running.has('3fm'));
+});
+
+test('the resolved URL never appears in the logs', async () => {
+    const t = setup();
+    await t.rec.startIfIdle(ITEM);
+    t.cmds[0].emit('start', `ffmpeg -i ${SECRET}`);
+    t.cmds[0].emit('error', new Error(`Server returned 403 for ${SECRET}`));
+    await tick(); await tick();
+    assert.ok(t.logs.length > 0);
+    assert.ok(!t.logs.join('\n').includes('SECRET123'));
+    assert.ok(!t.logs.join('\n').includes('cdn.example.test'));
+});
+
+test('the resolver runs again for every attempt', async () => {
+    let n = 0;
+    const t = setup({ resolveStreamUrl: async () => ({ url: `${SECRET}&n=${++n}` }) });
+    await t.rec.startIfIdle(ITEM);
+    t.cmds[0].emit('error', new Error('x'));
+    await tick(); await tick();
+    // failed start sets backoff; clear it to simulate the later 60s loop
+    t.rec.backoff.clear();
+    await t.rec.startIfIdle(ITEM);
+    assert.strictEqual(n, 2);
+    assert.ok(t.cmds[1].calls[0][1].endsWith('n=2'));
+});
+
+test('resolve retries 3 times 10 s apart, then gives up and backs off', async () => {
+    const sleeps = [];
+    let tries = 0;
+    const t = setup({
+        resolveStreamUrl: async () => { tries++; throw new Error(`boom ${SECRET}`); },
+        sleep: async (ms) => { sleeps.push(ms); },
+    });
+    await t.rec.startIfIdle(ITEM);
+    assert.strictEqual(tries, 3);
+    assert.deepStrictEqual(sleeps, [10000, 10000]);
+    assert.strictEqual(t.cmds.length, 0);
+    assert.strictEqual(t.running.size, 0);
+    assert.strictEqual(t.rec.backoff.get('3fm').failures, 1);
+    assert.ok(!t.logs.join('\n').includes('SECRET123'));
+    // within the backoff window nothing is attempted
+    await t.rec.startIfIdle(ITEM);
+    assert.strictEqual(tries, 3);
+});
+
+test('mid-hour restart writes aligned .part2 files for video and audio', async () => {
+    const t = setup();
+    fs.mkdirSync(path.join(t.videoBase, '3fm'), { recursive: true });
+    fs.mkdirSync(path.join(t.audioBase, '3fm-audio'), { recursive: true });
+    fs.writeFileSync(path.join(t.videoBase, '3fm', '3fm-2026-10-23-14.mkv'), 'x');
+    fs.writeFileSync(path.join(t.audioBase, '3fm-audio', '3fm-audio-2026-10-23-14.aac'), 'x');
+    await t.rec.startIfIdle(ITEM);
+    const outs = t.cmds[0].calls.filter((c) => c[0] === 'output').map((c) => path.basename(c[1]));
+    assert.deepStrictEqual(outs, ['3fm-2026-10-23-14.part2.mkv', '3fm-audio-2026-10-23-14.part2.aac']);
+    assert.deepStrictEqual(t.db.filter((r) => r[0] === 'segment'), [['segment', '3fm', 1], ['segment', '3fm-audio', 1]]);
+});
+
+test('part numbers stay aligned when only one folder has parts', async () => {
+    const t = setup();
+    fs.mkdirSync(path.join(t.videoBase, '3fm'), { recursive: true });
+    fs.mkdirSync(path.join(t.audioBase, '3fm-audio'), { recursive: true });
+    for (const n of ['3fm-2026-10-23-14.mkv', '3fm-2026-10-23-14.part2.mkv']) fs.writeFileSync(path.join(t.videoBase, '3fm', n), 'x');
+    fs.writeFileSync(path.join(t.audioBase, '3fm-audio', '3fm-audio-2026-10-23-14.aac'), 'x');
+    await t.rec.startIfIdle(ITEM);
+    const outs = t.cmds[0].calls.filter((c) => c[0] === 'output').map((c) => path.basename(c[1]));
+    assert.deepStrictEqual(outs, ['3fm-2026-10-23-14.part3.mkv', '3fm-audio-2026-10-23-14.part3.aac']);
+});
+
+test('unsupported audio codec: warning, video only, single output', async () => {
+    const t = setup({ detectVideo: async () => ({ ...DETECTED, audioCodec: 'opus', audioExt: null }) });
+    await t.rec.startIfIdle(ITEM);
+    assert.strictEqual(t.cmds[0].calls.filter((c) => c[0] === 'output').length, 1);
+    assert.ok(t.logs.some((l) => /cannot be extracted/.test(l)));
+    assert.ok(!t.db.some((r) => r[1] === '3fm-audio'));
+});
+
+test('VIDEO_TEST_SECS shortens -t of both outputs and prevents an immediate restart', async () => {
+    const t = setup({ testSecs: 180 });
+    await t.rec.startIfIdle(ITEM);
+    assert.deepStrictEqual(t.cmds[0].calls.filter((c) => c[0] === 'duration'), [['duration', 180], ['duration', 180]]);
+    const realNow = Date.now;
+    Date.now = () => realNow() + 5 * 60 * 1000;
+    try {
+        t.cmds[0].emit('end');
+        await tick(); await tick();
+    } finally {
+        Date.now = realNow;
+    }
+    assert.strictEqual(t.cmds.length, 1);
+    assert.strictEqual(t.running.size, 0);
+});
+
+test('exit: both files are checked and both folders synced; empty attempt leaves no row', async () => {
+    const checked = [];
+    const t = setup({ cleanupEmptyAttempt: async (p) => { checked.push(path.basename(p)); return { kept: false, reason: 'empty' }; } });
+    await t.rec.startIfIdle(ITEM);
+    t.cmds[0].emit('error', new Error('exit 1'));
+    await tick(); await tick();
+    assert.deepStrictEqual(checked, ['3fm-2026-10-23-14.mkv', '3fm-audio-2026-10-23-14.aac']);
+    assert.deepStrictEqual(t.db.filter((r) => r[0] === 'delete'), [['delete', '3fm'], ['delete', '3fm-audio']]);
+    assert.strictEqual(t.running.size, 0);
+});
+
+test('probe failure: nothing is spawned, a backoff is recorded', async () => {
+    const t = setup({ detectVideo: async () => null });
+    await t.rec.startIfIdle(ITEM);
+    assert.strictEqual(t.cmds.length, 0);
+    assert.strictEqual(t.running.size, 0);
+    assert.strictEqual(t.rec.backoff.get('3fm').failures, 1);
+});
+
+test('a running recording is not started twice', async () => {
+    const t = setup();
+    await Promise.all([t.rec.startIfIdle(ITEM), t.rec.startIfIdle(ITEM)]);
+    assert.strictEqual(t.cmds.length, 1);
+});
+
+test('invalid folder is skipped', async () => {
+    const t = setup();
+    await t.rec.startIfIdle({ ...ITEM, folder: '../x' });
+    assert.strictEqual(t.cmds.length, 0);
+});
+
+test('parseVideoTestSecs: off by default, positive integers only', () => {
+    assert.strictEqual(parseVideoTestSecs({}), null);
+    assert.strictEqual(parseVideoTestSecs({ VIDEO_TEST_SECS: '' }), null);
+    assert.strictEqual(parseVideoTestSecs({ VIDEO_TEST_SECS: '180' }), 180);
+    assert.strictEqual(parseVideoTestSecs({ VIDEO_TEST_SECS: '0' }), null);
+    assert.strictEqual(parseVideoTestSecs({ VIDEO_TEST_SECS: 'abc' }), null);
+});
+
+test('redact strips URLs', () => {
+    assert.strictEqual(redact(`fail ${SECRET} end`), 'fail <url> end');
+});
+
+test('real fluent-ffmpeg places -t after each output', async () => {
+    const t = setup({ ffmpegFactory: () => require('fluent-ffmpeg')() });
+    // capture the command before run() would spawn ffmpeg
+    const ff = require('fluent-ffmpeg');
+    const origRun = ff.prototype.run;
+    let args;
+    ff.prototype.run = function () { args = this._getArguments(); };
+    try {
+        await t.rec.startIfIdle(ITEM);
+    } finally {
+        ff.prototype.run = origRun;
+    }
+    const s = args.join(' ');
+    assert.match(s, /-c copy -map_metadata 0 -fflags \+bitexact -t 3180 \S+\.mkv/);
+    assert.match(s, /-vn -c:a copy -map_metadata 0 -fflags \+bitexact -f adts -t 3180 \S+\.aac/);
+});
