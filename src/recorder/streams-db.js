@@ -4,14 +4,44 @@ const { DatabaseSync } = require('node:sqlite');
 // point the read-only reads at a temp DB (mirrors the worker's DB_PATH override).
 const DB_PATH = process.env.DB_PATH || '/usr/src/app/data/app.db';
 const SERVICE_NAME = 'recorder';
+// Columns of the pre-video schema; used when the api has not migrated yet.
+const LEGACY_SQL = 'SELECT country, name, folder, url, codec, bitrate_kbps, bit_depth FROM streams';
+// Video-aware read: derived audio rows (derived_from set) are never recorded on
+// their own, the video process writes their files; their folder is exposed on
+// the video row as audio_folder.
+const VIDEO_SQL = `SELECT s.id, s.country, s.name, s.folder, s.url, s.codec, s.bitrate_kbps, s.bit_depth,
+        s.kind, s.source_type, s.resolver_config, s.derived_from,
+        (SELECT d.folder FROM streams d WHERE d.derived_from = s.id LIMIT 1) AS audio_folder
+   FROM streams s WHERE s.derived_from IS NULL`;
+
+function parseConfig(raw) {
+  if (raw && typeof raw === 'object') return raw;
+  if (typeof raw !== 'string' || raw === '') return null;
+  try {
+    const v = JSON.parse(raw);
+    return v && typeof v === 'object' ? v : null;
+  } catch {
+    return null;
+  }
+}
+
 function readStreams() {
   try {
     const db = new DatabaseSync(DB_PATH, { readOnly: true });
     try {
       db.exec('PRAGMA busy_timeout = 5000');
-      const rows = db.prepare(
-        'SELECT country, name, folder, url, codec, bitrate_kbps, bit_depth FROM streams'
-      ).all();
+      let rows;
+      try {
+        rows = db.prepare(VIDEO_SQL).all().map((r) => ({
+          ...r,
+          kind: r.kind || 'audio',
+          source_type: r.source_type || 'hls',
+          resolver_config: parseConfig(r.resolver_config),
+        }));
+      } catch {
+        // Old schema (no kind/derived_from columns yet): behave exactly as before.
+        rows = db.prepare(LEGACY_SQL).all();
+      }
       return rows;
     } finally {
       db.close();
@@ -21,7 +51,6 @@ function readStreams() {
     return [];
   }
 }
-
 // Read the recorder schedule minute from the shared DB (read-only), mirroring
 // readStreams()' not-ready posture (NFR-4): open the :ro handle, SELECT the
 // app_config row, parse + validate 0..59, return a number. On a not-ready DB,

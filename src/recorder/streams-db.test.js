@@ -132,3 +132,39 @@ test('readRecorderMinute: falls back to 0 when the DB is not ready (no file/tabl
     // A missing file makes the read-only open throw -> caught -> default 0.
     assert.strictEqual(readRecorderMinute(), 0);
 });
+
+test('readStreams: video-aware columns, derived rows skipped, audio_folder exposed', () => {
+    try { fs.rmSync(TMP_DB, { force: true }); } catch { /* ignore */ }
+    const db = new DatabaseSync(TMP_DB);
+    try {
+        db.exec(`CREATE TABLE streams (
+          id INTEGER PRIMARY KEY, country TEXT, name TEXT, folder TEXT, url TEXT,
+          codec TEXT NOT NULL DEFAULT 'mp3', bitrate_kbps INTEGER, bit_depth INTEGER,
+          kind TEXT NOT NULL DEFAULT 'audio', source_type TEXT NOT NULL DEFAULT 'hls',
+          resolver_config TEXT, derived_from INTEGER)`);
+        db.exec(`INSERT INTO streams (id, country, name, folder, url, kind, source_type, resolver_config) VALUES
+          (1, 'nl', 'Radio 1', 'radio1', 'http://a', 'audio', 'hls', NULL),
+          (2, 'nl', '3FM', '3fm', 'https://www.npo3fm.nl/live', 'video', 'npo', '{"profileName":"hls"}')`);
+        db.exec(`INSERT INTO streams (id, country, name, folder, url, kind, derived_from)
+          VALUES (3, 'nl', '3FM (audio)', '3fm-audio', 'https://www.npo3fm.nl/live', 'audio', 2)`);
+    } finally {
+        db.close();
+    }
+    const streams = readStreams();
+    assert.deepStrictEqual(streams.map((s) => s.folder), ['radio1', '3fm']);
+    assert.strictEqual(streams[0].kind, 'audio');
+    assert.strictEqual(streams[0].audio_folder, null);
+    assert.strictEqual(streams[1].kind, 'video');
+    assert.strictEqual(streams[1].source_type, 'npo');
+    assert.deepStrictEqual(streams[1].resolver_config, { profileName: 'hls' });
+    assert.strictEqual(streams[1].audio_folder, '3fm-audio');
+    assert.strictEqual(streams[1].id, 2);
+});
+
+test('readStreams: old schema without video columns falls back to the legacy list', () => {
+    buildStreamsDb([{ country: 'nl', name: 'Radio 1', folder: 'radio1', url: 'http://a', codec: 'mp3' }]);
+    const streams = readStreams();
+    assert.strictEqual(streams.length, 1);
+    assert.strictEqual(streams[0].folder, 'radio1');
+    assert.strictEqual(streams[0].kind, undefined);
+});

@@ -66,4 +66,14 @@ function bootCleanup(audioBase, streams) {
     return result;
 }
 
-module.exports = { bootCleanup };
+// Sweep the audio tree and the video tree. Video streams also own a derived audio
+// folder (`audio_folder`) that the same ffmpeg process writes into.
+function bootCleanupAll({ audioBase, videoBase }, streams) {
+    const list = (streams || []).filter(Boolean);
+    const videos = list.filter((s) => s.kind === 'video');
+    const audioFolders = list.map((s) => ({ folder: s.kind === 'video' ? s.audio_folder : s.folder }));
+    const a = bootCleanup(audioBase, audioFolders);
+    const v = bootCleanup(videoBase, videos);
+    return { dirs: a.dirs + v.dirs, files: a.files + v.files };
+}
+module.exports = { bootCleanup, bootCleanupAll };

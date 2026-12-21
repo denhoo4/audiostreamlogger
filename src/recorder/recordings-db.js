@@ -154,6 +154,22 @@ function deleteRecordingRow(db, { folder, stamp }) {
         ).run(folder, parts.date, parts.hour);
     });
 }
+// Video hours: store what is being captured on the hour row (the columns come
+// from the api migration; callers wrap this in dbWrite so an old schema only logs).
+function setVideoInfo(db, { folder, stamp, videoCodec, width, height }) {
+    const parts = parseStamp(stamp);
+    if (!parts) {
+        throw new Error(`recorder: cannot parse hour stamp ${JSON.stringify(stamp)}`);
+    }
+    return withBusyRetry(() => {
+        db.prepare(
+            `UPDATE recordings
+                SET video_codec = ?, width = ?, height = ?, updated_at = datetime('now')
+              WHERE stream_folder = ? AND date = ? AND hour = ?`
+        ).run(videoCodec || null, Number.isFinite(width) ? width : null, Number.isFinite(height) ? height : null,
+            folder, parts.date, parts.hour);
+    });
+}
 // Publishes "the recorder is alive" for the api's Telegram monitor, which cannot
 // read this container's /tmp/heartbeat. Upserts app_config.recorder_last_heartbeat.
 function writeHeartbeat(db, now = new Date()) {
@@ -174,6 +190,7 @@ module.exports = {
     markSegment,
     markComplete,
     deleteRecordingRow,
+    setVideoInfo,
     DB_PATH,
     SERVICE_NAME,
 };
