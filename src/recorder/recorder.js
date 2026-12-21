@@ -12,6 +12,7 @@ const { detectSource, isCopyEligible } = require('./detect-source');
 const { decideStart, scanHour, isStaleEntry } = require('./supervise');
 const { cleanupEmptyAttempt } = require('./cleanup-attempt');
 const { bootCleanup } = require('./boot-cleanup');
+const { parseRecordMinutes, overlapSeconds, isTailExpired } = require('./record-window');
 
 // Last-resort process-level safety net: a single stray async rejection must never
 // kill the recorder (a dead recorder records nothing for every stream). These
@@ -74,6 +75,14 @@ const STALE_KILL_GRACE_MS = 5000;
 // synchronously BEFORE any await/spawn and removed only after the attempt is
 // cleaned up, so the hourly tick and the 60s loop can never start two ffmpegs.
 const running = new Map();
+// Previous-hour ffmpegs still inside their overlap window (RECORD_MINUTES > 60),
+// keyed by folder. They end by their own -t; reapTails() only kills a hung one.
+const tails = new Map();
+// Each hour's ffmpeg runs this many seconds past the hour boundary; the worker
+// trims the finished file back to KEEP_MINUTES.
+const RECORD_MINUTES = parseRecordMinutes();
+const OVERLAP_SECONDS = overlapSeconds();
+log.info(`recorder: recording RECORD_MINUTES=${RECORD_MINUTES} per hour (overlap ${OVERLAP_SECONDS}s past the hour boundary).`);
 let shuttingDown = false;
 let currentMinute = readRecorderMinute();
 
@@ -157,11 +166,23 @@ async function startIfIdle(item) {
         if (!isStaleEntry(existing, currentHourStamp(new Date()))) {
             return;
         }
-        // A previous-hour ffmpeg is still alive (hung source): kill it and start fresh.
-        log.error(`recorder: ${item.name} (folder ${folder}) had a previous-hour ffmpeg still running; killed it.`);
+        // The previous hour's ffmpeg is still in its overlap window: park it as a
+        // tail (it ends by its own -t) and start the new hour next to it.
         running.delete(folder);
-        existing.intentionalStop = true;
-        killStale(existing.command);
+        const olderTail = tails.get(folder);
+        if (olderTail && olderTail !== existing) {
+            log.info(`recorder: ${item.name} (folder ${folder}) older tail ffmpeg (${olderTail.stamp}) still running; stopping it.`);
+            tails.delete(folder);
+            olderTail.intentionalStop = true;
+            killStale(olderTail.command);
+        }
+        if (isTailExpired(existing, Date.now(), OVERLAP_SECONDS)) {
+            log.info(`recorder: ${item.name} (folder ${folder}) previous-hour ffmpeg (${existing.stamp}) still running past its window; stopping it.`);
+            existing.intentionalStop = true;
+            killStale(existing.command);
+        } else {
+            tails.set(folder, existing);
+        }
     }
     // Mark running synchronously, before the first await.
     const entry = { command: null, intentionalStop: false, stamp: currentHourStamp(new Date()) };
@@ -205,7 +226,7 @@ async function startIfIdle(item) {
             dbWrite('segment', (db) => recordingsDb.markSegment(db, { folder, stamp, attempt: decision.partNumber - 1 }));
         }
         const startedAt = Date.now();
-        const command = spawnFfmpeg(item, outPath, secondsLeft, detected);
+        const command = spawnFfmpeg(item, outPath, secondsLeft + OVERLAP_SECONDS, detected);
         entry.command = command;
         let settled = false;
         const onExit = async (reason, clean) => {
@@ -225,6 +246,9 @@ async function startIfIdle(item) {
             // Only remove our own entry: a stale-kill may have replaced it.
             if (running.get(folder) === entry) {
                 running.delete(folder);
+            }
+            if (tails.get(folder) === entry) {
+                tails.delete(folder);
             }
             if (entry.intentionalStop || shuttingDown) {
                 log.info(`recorder: ffmpeg for ${item.name} (folder ${folder}) stopped (${reason}).`);
@@ -250,6 +274,9 @@ async function startIfIdle(item) {
         if (!spawned && running.get(folder) === entry) {
             running.delete(folder);
         }
+        if (!spawned && tails.get(folder) === entry) {
+            tails.delete(folder);
+        }
     }
 }
 
@@ -262,12 +289,27 @@ function startAll(reason) {
     });
 }
 
+// Stop previous-hour ffmpegs that outlived their overlap window (hung source).
+// Normal tails end by their own -t and never reach this.
+function reapTails() {
+    const now = Date.now();
+    for (const [folder, entry] of tails) {
+        if (isTailExpired(entry, now, OVERLAP_SECONDS)) {
+            log.info(`recorder: folder ${folder} previous-hour ffmpeg (${entry.stamp}) still running past its window; stopping it.`);
+            tails.delete(folder);
+            entry.intentionalStop = true;
+            killStale(entry.command);
+        }
+    }
+}
+
 // The 60s supervision pass: re-read streams (picks up added/edited ones), start
 // any that are not running, and write the heartbeat.
 function superviseTick() {
     writeHeartbeat();
     dbWrite('heartbeat', (db) => recordingsDb.writeHeartbeat(db));
     try {
+        reapTails();
         startAll('loop');
     } catch (err) {
         log.error('recorder: error during supervision pass:', err);
@@ -287,6 +329,9 @@ function recordingTick() {
 }
 
 let task = cron.schedule(`${currentMinute} * * * *`, recordingTick);
+// With an overlap nothing ends at :00 any more, so start the new hour explicitly.
+// startIfIdle is idempotent; this may coincide with the recorder_minute tick.
+let rolloverTask = cron.schedule('0 * * * *', () => startAll('rollover'));
 
 // Hot-reschedule: re-read recorder_minute from the DB and replace the cron task
 // when it changed (first re-reads sooner, then every 5 minutes).
@@ -330,9 +375,10 @@ function shutdown(signal) {
         return;
     }
     shuttingDown = true;
-    log.info(`recorder: received ${signal}, shutting down gracefully (finalizing ${running.size} active recording(s)).`);
+    log.info(`recorder: received ${signal}, shutting down gracefully (finalizing ${running.size + tails.size} active recording(s)).`);
     try {
         task.stop();
+        rolloverTask.stop();
     } catch (err) {
         log.error('recorder: error stopping cron task during shutdown:', err);
     }
@@ -357,12 +403,24 @@ function shutdown(signal) {
             log.error(`recorder: error finalizing recording for ${folder} during shutdown:`, err);
         }
     }
+    for (const [folder, entry] of tails) {
+        if (!entry.command) {
+            tails.delete(folder);
+            continue;
+        }
+        entry.intentionalStop = true;
+        try {
+            entry.command.kill('SIGTERM');
+        } catch (err) {
+            log.error(`recorder: error finalizing tail recording for ${folder} during shutdown:`, err);
+        }
+    }
     const finish = () => {
         log.info('recorder: shutdown complete, exiting 0.');
         process.exit(0);
     };
     const poll = setInterval(() => {
-        if (running.size === 0) {
+        if (running.size === 0 && tails.size === 0) {
             clearInterval(poll);
             finish();
         }
@@ -370,8 +428,8 @@ function shutdown(signal) {
     poll.unref();
     setTimeout(() => {
         clearInterval(poll);
-        if (running.size > 0) {
-            log.error(`recorder: ${running.size} recording(s) did not finalize within ${SHUTDOWN_GRACE_MS}ms; exiting 0 anyway.`);
+        if (running.size + tails.size > 0) {
+            log.error(`recorder: ${running.size + tails.size} recording(s) did not finalize within ${SHUTDOWN_GRACE_MS}ms; exiting 0 anyway.`);
         }
         finish();
     }, SHUTDOWN_GRACE_MS).unref();

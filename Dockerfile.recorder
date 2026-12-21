@@ -24,6 +24,7 @@ COPY src/recorder/encoding.js ./
 COPY src/recorder/detect-source.js ./
 COPY src/recorder/folder-utils.js ./
 COPY src/recorder/supervise.js ./
+COPY src/recorder/record-window.js ./
 COPY src/recorder/cleanup-attempt.js ./
 COPY src/recorder/boot-cleanup.js ./
 
