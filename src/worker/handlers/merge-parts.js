@@ -25,7 +25,7 @@ const { parseRecordingParts, isIgnoredEntry } = require('../filename-utils');
 const { updateRecordingAfterMerge } = require('../recordings-db');
 const { resolveEncoding, outputOptionsFor, CODECS, SAMPLE_RATE, OPUS_SAMPLE_RATE } = require('./merge-encoding');
 
-const { parseWindow, isHourClosed } = require('../hour-window');
+const { parseWindow, isHourClosed, treatHoursClosed } = require('../hour-window');
 const AUDIO_EXTS = new Set(['.mp3', '.opus', '.flac', '.aac']);
 // A part still being written (or just closed) must not be merged.
 const MIN_PART_AGE_MS = 2 * 60 * 1000;
@@ -76,7 +76,8 @@ function planMerges(entries, now, streamsByFolder = {}, overlapSeconds = 0) {
 
     const plans = [];
     for (const group of groups.values()) {
-        if (group.stamp === current) {
+        // TEST_TREAT_HOURS_CLOSED=1 (test only) lets the current hour be merged too.
+        if (group.stamp === current && !treatHoursClosed()) {
             continue;
         }
         // With a recording overlap the hour's last file keeps growing past the hour end.
