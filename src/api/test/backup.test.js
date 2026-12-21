@@ -348,3 +348,21 @@ test('a backup round-trips the per-stream retention_hours; absent stays valid', 
     const legacy = { ...built, streams: [{ ...built.streams[0], retention_hours: undefined }] };
     assert.strictEqual(validateBackup(legacy).streams[0].valid, true);
 });
+test('backup: video stream exports without quality fields, derived rows are not exported', () => {
+    const backup = buildBackup({
+        streams: [
+            { id: 1, country: 'NL', name: 'Visual', folder: 'visual', url: 'https://x/live', kind: 'video', source_type: 'npo', resolver_config: { profileName: 'hls' }, codec: 'aac', bitrate_kbps: null, bit_depth: null, retention_hours: 24, derived_from: null },
+            { id: 2, country: 'NL', name: 'Visual (audio)', folder: 'visual-audio', url: 'https://x/live', kind: 'audio', codec: 'aac', derived_from: 1 },
+            { id: 3, country: 'NL', name: 'Radio', folder: 'radio', url: 'https://x/a', codec: 'mp3', bitrate_kbps: 160, bit_depth: null, retention_hours: null, kind: 'audio', derived_from: null },
+        ],
+    });
+    assert.strictEqual(backup.streams.length, 2);
+    assert.deepStrictEqual(backup.streams[0], {
+        country: 'NL', name: 'Visual', folder: 'visual', url: 'https://x/live', retention_hours: 24,
+        kind: 'video', source_type: 'npo', resolver_config: { profileName: 'hls' },
+    });
+    assert.strictEqual(backup.streams[1].codec, 'mp3');
+    assert.ok(!('kind' in backup.streams[1]));
+    const { validateBackup } = require('../lib/backup');
+    assert.ok(validateBackup(JSON.parse(JSON.stringify(backup))).streams.every((s) => s.valid));
+});

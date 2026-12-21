@@ -90,7 +90,7 @@ function getJson(pathname) {
     }));
 }
 
-test('GET /api/settings is public and returns only {country,name,folder,url}', async () => {
+test('GET /api/settings is public and returns only {country,name,folder,url,codec,kind,audio_folder}', async () => {
     const res = await getJson('/api/settings');
     assert.strictEqual(res.status, 200);
     assert.ok(Array.isArray(res.body));
@@ -99,10 +99,12 @@ test('GET /api/settings is public and returns only {country,name,folder,url}', a
     for (const s of res.body) {
         assert.deepStrictEqual(
             Object.keys(s).sort(),
-            ['codec', 'country', 'folder', 'name', 'url']
+            ['audio_folder', 'codec', 'country', 'folder', 'kind', 'name', 'url']
         );
         // The player derives the file extension from codec (codec === ext).
         assert.strictEqual(s.codec, 'mp3');
+        assert.strictEqual(s.kind, 'audio');
+        assert.strictEqual(s.audio_folder, s.folder);
         // No admin-only fields leak to the public projection.
         assert.ok(!('id' in s));
         assert.ok(!('created_at' in s));

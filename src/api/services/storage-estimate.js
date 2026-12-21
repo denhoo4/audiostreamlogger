@@ -37,6 +37,9 @@ const DEFAULT_LOSSY_KBPS = 160;
 // fallback (see header). Scaled up for higher bit depths.
 const FLAC_ESTIMATED_KBPS = 900;
 const FLAC_REFERENCE_BIT_DEPTH = 16;
+// Theoretical video throughput (video + audio, e.g. 1080p25 H.264 from a
+// broadcaster) used until a probe or real recordings give a better number.
+const DEFAULT_VIDEO_KBPS = 5000;
 
 /** Convert a kbps throughput to bytes per hour (kbps → bits/s → bytes/hour). */
 function kbpsToBytesPerHour(kbps) {
@@ -51,6 +54,11 @@ function kbpsToBytesPerHour(kbps) {
  * codec falls back to the lossy default so a value is always returned.
  */
 function theoreticalBytesPerHour(stream) {
+    if (stream && stream.kind === 'video') {
+        // Video is stored as delivered; use the probed bitrate when known.
+        const probed = Number(stream.probe_json && stream.probe_json.bitrate_kbps);
+        return kbpsToBytesPerHour(probed > 0 ? probed : DEFAULT_VIDEO_KBPS);
+    }
     const codec = (stream && stream.codec) || 'mp3';
 
     if (codec === 'flac') {
@@ -123,6 +131,7 @@ function estimateStorage({ streams, measuredByFolder, retentionHours }) {
 module.exports = {
     estimateStorage,
     theoreticalBytesPerHour,
-    DEFAULT_LOSSY_KBPS,
+        DEFAULT_LOSSY_KBPS,
+    DEFAULT_VIDEO_KBPS,
     FLAC_ESTIMATED_KBPS,
 };

@@ -30,6 +30,20 @@ const BACKUP_VERSION = 1;
  */
 function pickStreamFields(stream) {
     const s = stream || {};
+    if (s.kind === 'video') {
+        // A video stream has no encoding choices; its derived audio stream is
+        // not exported and is recreated when the video stream is imported.
+        return {
+            country: s.country,
+            name: s.name,
+            folder: s.folder,
+            url: s.url,
+            retention_hours: s.retention_hours,
+            kind: 'video',
+            source_type: s.source_type,
+            resolver_config: s.resolver_config ?? null,
+        };
+    }
     return {
         country: s.country,
         name: s.name,
@@ -41,7 +55,6 @@ function pickStreamFields(stream) {
         retention_hours: s.retention_hours,
     };
 }
-
 /** Keep only allowlisted keys from a config object; returns a new object. */
 function pickSafeConfig(configObj) {
     const out = {};
@@ -68,7 +81,7 @@ function buildBackup({ streams, config, exported_at } = {}) {
     return {
         version: BACKUP_VERSION,
         exported_at: exported_at || new Date().toISOString(),
-        streams: streamList.map(pickStreamFields),
+        streams: streamList.filter((st) => !st || st.derived_from == null).map(pickStreamFields),
         app_config: pickSafeConfig(config),
     };
 }

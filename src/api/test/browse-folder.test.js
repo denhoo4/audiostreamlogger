@@ -88,3 +88,12 @@ test('folderContent lists only primary files and ignores a hidden .live dir', as
         fs.rmSync(path.join(folderPath, f), { recursive: true, force: true });
     }
 });
+test('buildSettings2 shows a video stream once (derived audio row hidden)', async () => {
+    const { buildSettings2 } = require('../services/browse');
+    const { createStream } = require('../services/streams');
+    createStream({ country: 'NL', name: 'Visual', folder: 'visual', url: 'https://x/live', kind: 'video' });
+    const tree = await buildSettings2();
+    const names = JSON.stringify(tree);
+    assert.ok(names.includes('Visual'));
+    assert.ok(!names.includes('Visual (audio)'));
+});

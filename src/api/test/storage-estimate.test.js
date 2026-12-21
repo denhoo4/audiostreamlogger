@@ -192,3 +192,19 @@ test('a per-stream retention_hours overrides the global window for that stream o
     assert.strictEqual(result.perStream[1].projectedBytes, 2000);
     assert.strictEqual(result.totalProjectedBytes, 12000);
 });
+test('video streams: probed bitrate, else the default video bitrate', () => {
+    const { theoreticalBytesPerHour, DEFAULT_VIDEO_KBPS } = require('../services/storage-estimate');
+    assert.strictEqual(
+        theoreticalBytesPerHour({ kind: 'video', probe_json: { bitrate_kbps: 3000 } }),
+        (3000 * 1000 / 8) * 3600
+    );
+    assert.strictEqual(
+        theoreticalBytesPerHour({ kind: 'video', probe_json: null }),
+        (DEFAULT_VIDEO_KBPS * 1000 / 8) * 3600
+    );
+    // audio streams are unchanged
+    assert.strictEqual(
+        theoreticalBytesPerHour({ kind: 'audio', codec: 'mp3', bitrate_kbps: 160 }),
+        (160 * 1000 / 8) * 3600
+    );
+});

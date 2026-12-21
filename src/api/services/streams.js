@@ -47,87 +47,216 @@ function resolveQuality({ codec, bitrate_kbps, bit_depth }) {
     };
 }
 
+// Single column list for every streams SELECT (admin view incl. video fields).
+const STREAM_COLUMNS =
+    'id, country, name, folder, url, codec, bitrate_kbps, bit_depth, retention_hours, sort_order, kind, source_type, resolver_config, derived_from, video_container, probe_json, created_at, updated_at';
+// Suffix of the derived audio stream's folder / name for a video stream.
+const AUDIO_FOLDER_SUFFIX = '-audio';
+const AUDIO_NAME_SUFFIX = ' (audio)';
+function parseJson(text) {
+    if (typeof text !== 'string' || text === '') {
+        return null;
+    }
+    try {
+        return JSON.parse(text);
+    } catch {
+        return null;
+    }
+}
+/** Turn the stored JSON text columns into objects (null when absent/invalid). */
+function toStream(row) {
+    if (!row) {
+        return row;
+    }
+    return {
+        ...row,
+        resolver_config: parseJson(row.resolver_config),
+        probe_json: parseJson(row.probe_json),
+    };
+}
+const serializeConfig = (value) =>
+    value === undefined || value === null ? null : JSON.stringify(value);
+/** Folder of the derived audio stream that belongs to a video folder. */
+function derivedAudioFolder(videoFolder) {
+    return `${videoFolder}${AUDIO_FOLDER_SUFFIX}`;
+}
 /** List all streams with id + timestamps (admin view), ordered by sort_order. */
 function listStreams() {
     return db
         .prepare(
-            'SELECT id, country, name, folder, url, codec, bitrate_kbps, bit_depth, retention_hours, sort_order, created_at, updated_at FROM streams ORDER BY sort_order IS NULL, sort_order, id'
+            `SELECT ${STREAM_COLUMNS} FROM streams ORDER BY sort_order IS NULL, sort_order, id`
         )
-        .all();
+        .all()
+        .map(toStream);
 }
-
 /** Fetch a single stream by id, or undefined. */
 function getStream(id) {
-    return db
-        .prepare(
-            'SELECT id, country, name, folder, url, codec, bitrate_kbps, bit_depth, retention_hours, sort_order, created_at, updated_at FROM streams WHERE id = ?'
-        )
-        .get(id);
+    return toStream(
+        db.prepare(`SELECT ${STREAM_COLUMNS} FROM streams WHERE id = ?`).get(id)
+    );
 }
-
 /** Fetch a single stream by its unique folder, or undefined (backup import). */
 function getStreamByFolder(folder) {
-    return db
-        .prepare(
-            'SELECT id, country, name, folder, url, codec, bitrate_kbps, bit_depth, retention_hours, sort_order, created_at, updated_at FROM streams WHERE folder = ?'
-        )
-        .get(folder);
+    return toStream(
+        db.prepare(`SELECT ${STREAM_COLUMNS} FROM streams WHERE folder = ?`).get(folder)
+    );
 }
-
+/** The derived audio stream of a video stream id, or undefined. */
+function getDerivedStream(videoId) {
+    return toStream(
+        db
+            .prepare(`SELECT ${STREAM_COLUMNS} FROM streams WHERE derived_from = ?`)
+            .get(videoId)
+    );
+}
+const nextSortOrder =
+    '(SELECT COALESCE(MAX(sort_order), 0) + 1 FROM streams)';
 /**
  * Insert a new stream. Pre-checks for a duplicate folder and throws
  * DuplicateFolderError if one exists. Returns the created row. Quality fields
  * default to the behaviour-preserving mp3 encoding when omitted (design §7).
+ *
+ * kind='video' creates TWO rows in one transaction: the video stream and its
+ * derived audio stream `<folder>-audio` (the audio track of the recording).
+ * The video row keeps no encoding choices (codec 'aac' placeholder, NULL
+ * bitrate); the returned row carries `derived: {id, folder}`.
  */
-function createStream({ country, name, folder, url, codec, bitrate_kbps, bit_depth, retention_hours }) {
+function createStream({
+    country,
+    name,
+    folder,
+    url,
+    codec,
+    bitrate_kbps,
+    bit_depth,
+    retention_hours,
+    kind,
+    source_type,
+    resolver_config,
+}) {
+    const isVideo = kind === 'video';
+    const audioFolder = derivedAudioFolder(folder);
     const clash = db
         .prepare('SELECT id FROM streams WHERE folder = ?')
         .get(folder);
-    if (clash) {
+    if (clash || (isVideo && db.prepare('SELECT id FROM streams WHERE folder = ?').get(audioFolder))) {
         throw new DuplicateFolderError();
     }
-
-    const quality = resolveQuality({ codec, bitrate_kbps, bit_depth });
-
-    const result = db
-        .prepare(
-            `INSERT INTO streams (country, name, folder, url, codec, bitrate_kbps, bit_depth, retention_hours, sort_order)
-             VALUES (?, ?, ?, ?, ?, ?, ?, ?, (SELECT COALESCE(MAX(sort_order), 0) + 1 FROM streams))`
-        )
-        .run(
-            country,
-            name,
-            folder,
-            url,
-            quality.codec,
-            quality.bitrate_kbps,
-            quality.bit_depth,
-            retention_hours ?? null
-        );
-    return getStream(Number(result.lastInsertRowid));
+    if (!isVideo) {
+        const quality = resolveQuality({ codec, bitrate_kbps, bit_depth });
+        const result = db
+            .prepare(
+                `INSERT INTO streams (country, name, folder, url, codec, bitrate_kbps, bit_depth, retention_hours, sort_order)
+                 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ${nextSortOrder})`
+            )
+            .run(
+                country,
+                name,
+                folder,
+                url,
+                quality.codec,
+                quality.bitrate_kbps,
+                quality.bit_depth,
+                retention_hours ?? null
+            );
+        return getStream(Number(result.lastInsertRowid));
+    }
+    db.exec('BEGIN');
+    try {
+        const videoResult = db
+            .prepare(
+                `INSERT INTO streams (country, name, folder, url, codec, bitrate_kbps, bit_depth, retention_hours, kind, source_type, resolver_config, sort_order)
+                 VALUES (?, ?, ?, ?, 'aac', NULL, NULL, ?, 'video', ?, ?, ${nextSortOrder})`
+            )
+            .run(
+                country,
+                name,
+                folder,
+                url,
+                retention_hours ?? null,
+                source_type || 'hls',
+                serializeConfig(resolver_config)
+            );
+        const videoId = Number(videoResult.lastInsertRowid);
+        const derivedResult = db
+            .prepare(
+                `INSERT INTO streams (country, name, folder, url, codec, bitrate_kbps, bit_depth, retention_hours, kind, derived_from, sort_order)
+                 VALUES (?, ?, ?, ?, 'aac', NULL, NULL, NULL, 'audio', ?, ${nextSortOrder})`
+            )
+            .run(country, `${name}${AUDIO_NAME_SUFFIX}`, audioFolder, url, videoId);
+        db.exec('COMMIT');
+        return {
+            ...getStream(videoId),
+            derived: { id: Number(derivedResult.lastInsertRowid), folder: audioFolder },
+        };
+    } catch (err) {
+        db.exec('ROLLBACK');
+        throw err;
+    }
 }
-
 /**
  * Update an existing stream and bump updated_at. Returns the updated row, or
  * null if no row with that id exists. Throws DuplicateFolderError if the new
  * folder collides with a different row. Quality fields default to the mp3
  * encoding when omitted (design §7).
+ *
+ * A video stream never touches its quality columns; its derived audio stream
+ * follows country/name/folder/url (the folder move on disk is done by
+ * stream-lifecycle before this runs).
  */
-function updateStream(id, { country, name, folder, url, codec, bitrate_kbps, bit_depth, retention_hours }) {
+function updateStream(id, { country, name, folder, url, codec, bitrate_kbps, bit_depth, retention_hours, source_type, resolver_config }) {
     const existing = getStream(id);
     if (!existing) {
         return null;
     }
-
     const clash = db
         .prepare('SELECT id FROM streams WHERE folder = ? AND id != ?')
         .get(folder, id);
     if (clash) {
         throw new DuplicateFolderError();
     }
-
+    // undefined = keep the existing override; explicit null clears it.
+    const retention = retention_hours === undefined ? existing.retention_hours : retention_hours;
+    if (existing.kind === 'video') {
+        const derived = getDerivedStream(id);
+        const audioFolder = derivedAudioFolder(folder);
+        if (
+            derived &&
+            db
+                .prepare('SELECT id FROM streams WHERE folder = ? AND id != ?')
+                .get(audioFolder, derived.id)
+        ) {
+            throw new DuplicateFolderError();
+        }
+        db.exec('BEGIN');
+        try {
+            db.prepare(
+                "UPDATE streams SET country = ?, name = ?, folder = ?, url = ?, retention_hours = ?, source_type = ?, resolver_config = ?, updated_at = datetime('now') WHERE id = ?"
+            ).run(
+                country,
+                name,
+                folder,
+                url,
+                retention,
+                source_type || existing.source_type,
+                resolver_config === undefined
+                    ? serializeConfig(existing.resolver_config)
+                    : serializeConfig(resolver_config),
+                id
+            );
+            if (derived) {
+                db.prepare(
+                    "UPDATE streams SET country = ?, name = ?, folder = ?, url = ?, updated_at = datetime('now') WHERE id = ?"
+                ).run(country, `${name}${AUDIO_NAME_SUFFIX}`, audioFolder, url, derived.id);
+            }
+            db.exec('COMMIT');
+        } catch (err) {
+            db.exec('ROLLBACK');
+            throw err;
+        }
+        return getStream(id);
+    }
     const quality = resolveQuality({ codec, bitrate_kbps, bit_depth });
-
     db.prepare(
         "UPDATE streams SET country = ?, name = ?, folder = ?, url = ?, codec = ?, bitrate_kbps = ?, bit_depth = ?, retention_hours = ?, updated_at = datetime('now') WHERE id = ?"
     ).run(
@@ -138,19 +267,18 @@ function updateStream(id, { country, name, folder, url, codec, bitrate_kbps, bit
         quality.codec,
         quality.bitrate_kbps,
         quality.bit_depth,
-        // undefined = keep the existing override; explicit null clears it.
-        retention_hours === undefined ? existing.retention_hours : retention_hours,
+        retention,
         id
     );
     return getStream(id);
 }
-
 /**
  * Delete a stream by id. Returns true if a row was removed, false if the id did
  * not exist.
  */
 function deleteStream(id) {
     const result = db.prepare('DELETE FROM streams WHERE id = ?').run(id);
+    db.prepare('DELETE FROM streams WHERE derived_from = ?').run(id);
     return result.changes > 0;
 }
 
@@ -202,6 +330,9 @@ module.exports = {
     listStreams,
     getStream,
     getStreamByFolder,
+    getDerivedStream,
+    derivedAudioFolder,
+    STREAM_COLUMNS,
     createStream,
     updateStream,
     deleteStream,

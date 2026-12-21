@@ -89,11 +89,20 @@ async function folderContent(folderPath) {
  * Build the /settings2 response: DB streams + per-folder audio scan -> tree.
  */
 async function buildSettings2() {
-    const streams = listStreams();
-
+        const all = listStreams();
+    const derivedFolderOf = new Map(
+        all.filter((s) => s.derived_from != null).map((s) => [s.derived_from, s.folder])
+    );
+    // Derived audio streams are browsed through their video stream; a video
+    // stream lists the hours of its derived audio folder (the audio version).
+    const streams = all.filter((s) => s.derived_from == null);
     const stations = await Promise.all(
         streams.map(async (stream) => {
-            const folderPath = path.join(AUDIO_BASE_DIR, stream.folder);
+            const scanFolder =
+                stream.kind === 'video'
+                    ? derivedFolderOf.get(stream.id) || `${stream.folder}-audio`
+                    : stream.folder;
+            const folderPath = path.join(AUDIO_BASE_DIR, scanFolder);
             const logs = await folderContent(folderPath);
             // Only the fields buildBrowseTree needs; no leaking `test` field.
             return { name: stream.name, logs };

@@ -139,6 +139,72 @@ function validateQuality(stream) {
     return null;
 }
 
+const KINDS = ['audio', 'video'];
+const SOURCE_TYPES = ['hls', 'npo'];
+const RESOLVER_KEY_RE = /^[A-Za-z0-9_-]{1,32}$/;
+const RESOLVER_CONFIG_KEYS = ['profileName', 'drmType'];
+const MAX_RESOLVER_CONFIG_CHARS = 500;
+/** Optional `kind`: absent/null = audio, otherwise 'audio' | 'video'. */
+function validateKind(stream) {
+    const value = stream.kind;
+    if (!isPresent(value)) {
+        return null;
+    }
+    if (typeof value !== 'string' || !KINDS.includes(value)) {
+        return { field: 'kind', error: 'invalid kind' };
+    }
+    return null;
+}
+/**
+ * Optional `source_type`: absent/null = 'hls'. The 'npo' resolver turns a page
+ * URL into an HLS URL and is only meaningful for video streams (MVP).
+ */
+function validateSourceType(stream) {
+    const value = stream.source_type;
+    if (!isPresent(value)) {
+        return null;
+    }
+    if (typeof value !== 'string' || !SOURCE_TYPES.includes(value)) {
+        return { field: 'source_type', error: 'invalid source_type' };
+    }
+    if (value === 'npo' && stream.kind !== 'video') {
+        return { field: 'source_type', error: 'source_type npo requires kind video' };
+    }
+    return null;
+}
+/**
+ * Optional `resolver_config`: null/absent or a plain object with only the
+ * allowlisted keys (profileName, drmType), each a short [A-Za-z0-9_-] string,
+ * at most 500 chars as JSON.
+ */
+function validateResolverConfig(stream) {
+    const value = stream.resolver_config;
+    if (!isPresent(value)) {
+        return null;
+    }
+    const bad = { field: 'resolver_config', error: 'invalid resolver_config' };
+    if (typeof value !== 'object' || Array.isArray(value)) {
+        return bad;
+    }
+    for (const [key, v] of Object.entries(value)) {
+        if (!RESOLVER_CONFIG_KEYS.includes(key) || typeof v !== 'string' || !RESOLVER_KEY_RE.test(v)) {
+            return bad;
+        }
+    }
+    if (JSON.stringify(value).length > MAX_RESOLVER_CONFIG_CHARS) {
+        return bad;
+    }
+    return null;
+}
+/** A video stream has no encoding choices: the source is copied as delivered. */
+function validateVideoHasNoQuality(stream) {
+    for (const field of ['codec', 'bitrate_kbps', 'bit_depth']) {
+        if (isPresent(stream[field])) {
+            return { field, error: `${field} not allowed for a video stream` };
+        }
+    }
+    return null;
+}
 const MAX_RETENTION_HOURS = 8760;
 /**
  * Validate the optional per-stream retention override (hours). Absent/null
@@ -170,7 +236,10 @@ function validateStream(stream) {
         validateName(s.name) ||
         validateFolder(s.folder) ||
         validateUrl(s.url) ||
-        validateQuality(s) ||
+        validateKind(s) ||
+        validateSourceType(s) ||
+        validateResolverConfig(s) ||
+        (s.kind === 'video' ? validateVideoHasNoQuality(s) : validateQuality(s)) ||
         validateRetention(s) ||
         null
     );
@@ -184,6 +253,11 @@ module.exports = {
     validateCountry,
     validateQuality,
     validateRetention,
+    validateKind,
+    validateSourceType,
+    validateResolverConfig,
+    KINDS,
+    SOURCE_TYPES,
     MAX_RETENTION_HOURS,
     CODECS,
     VALID_COUNTRY_CODES,

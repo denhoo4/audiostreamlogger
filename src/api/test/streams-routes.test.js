@@ -354,3 +354,95 @@ test('create/update persist retention_hours; null clears; invalid is 400', async
     const plain = await reqJson('POST', '/api/streams', { ...GOOD, folder: 'ret_plain' });
     assert.strictEqual(plain.body.retention_hours, null);
 });
+// ── video streams (FEAT-001 T1.2) ───────────────────────────────────────────
+const VIDEO = {
+    country: 'NL',
+    name: 'NPO 3FM visual',
+    folder: 'npo3fm-video',
+    url: 'https://www.npo3fm.nl/live',
+    kind: 'video',
+    source_type: 'npo',
+    resolver_config: { profileName: 'hls', drmType: 'unencrypted' },
+};
+test('POST kind=video creates the video row and the derived audio row', async () => {
+    const res = await reqJson('POST', '/api/streams', VIDEO);
+    assert.strictEqual(res.status, 201);
+    assert.strictEqual(res.body.kind, 'video');
+    assert.strictEqual(res.body.source_type, 'npo');
+    assert.deepStrictEqual(res.body.resolver_config, { profileName: 'hls', drmType: 'unencrypted' });
+    assert.strictEqual(res.body.derived.folder, 'npo3fm-video-audio');
+    const list = (await reqJson('GET', '/api/streams')).body;
+    assert.strictEqual(list.length, 2);
+    const derived = list.find((s) => s.folder === 'npo3fm-video-audio');
+    assert.strictEqual(derived.kind, 'audio');
+    assert.strictEqual(derived.derived_from, res.body.id);
+    assert.strictEqual(derived.url, VIDEO.url);
+    assert.strictEqual(derived.retention_hours, null);
+    assert.ok(derived.sort_order > res.body.sort_order);
+});
+test('POST kind=video rejects codec/bitrate/bit_depth and npo without video', async () => {
+    const q = await reqJson('POST', '/api/streams', { ...VIDEO, codec: 'mp3', bitrate_kbps: 160 });
+    assert.strictEqual(q.status, 400);
+    assert.strictEqual(q.body.field, 'codec');
+    const npo = await reqJson('POST', '/api/streams', { ...GOOD, source_type: 'npo' });
+    assert.strictEqual(npo.status, 400);
+    assert.strictEqual(npo.body.field, 'source_type');
+    assert.strictEqual((await reqJson('POST', '/api/streams', { ...VIDEO, kind: 'tv' })).body.field, 'kind');
+    assert.strictEqual(
+        (await reqJson('POST', '/api/streams', { ...VIDEO, resolver_config: { evil: 'x' } })).body.field,
+        'resolver_config'
+    );
+    assert.strictEqual((await reqJson('GET', '/api/streams')).body.length, 0);
+});
+test('POST kind=video is refused when <folder>-audio is taken, and rolls nothing half-done', async () => {
+    await reqJson('POST', '/api/streams', { ...GOOD, folder: 'npo3fm-video-audio' });
+    const res = await reqJson('POST', '/api/streams', VIDEO);
+    assert.strictEqual(res.status, 409);
+    assert.strictEqual((await reqJson('GET', '/api/streams')).body.length, 1);
+});
+test('video update: kind is immutable, derived follows, derived row is read-only', async () => {
+    const created = (await reqJson('POST', '/api/streams', VIDEO)).body;
+    const derivedId = created.derived.id;
+    const changeKind = await reqJson('PUT', `/api/streams/${created.id}`, { ...VIDEO, kind: 'audio' });
+    assert.strictEqual(changeKind.status, 400);
+    assert.strictEqual(changeKind.body.error, 'kind cannot change');
+    const { kind, ...rest } = VIDEO;
+    const upd = await reqJson('PUT', `/api/streams/${created.id}`, {
+        ...rest,
+        name: 'NPO 3FM',
+        retention_hours: 48,
+        resolver_config: { profileName: 'hls' },
+    });
+    assert.strictEqual(upd.status, 200);
+    assert.strictEqual(upd.body.kind, 'video');
+    assert.strictEqual(upd.body.retention_hours, 48);
+    assert.strictEqual(upd.body.codec, 'aac');
+    const derived = (await reqJson('GET', '/api/streams')).body.find((s) => s.id === derivedId);
+    assert.strictEqual(derived.name, 'NPO 3FM (audio)');
+    assert.strictEqual(derived.retention_hours, null);
+    const putDerived = await reqJson('PUT', `/api/streams/${derivedId}`, { ...GOOD, folder: 'npo3fm-video-audio' });
+    assert.strictEqual(putDerived.status, 409);
+    assert.strictEqual((await reqJson('DELETE', `/api/streams/${derivedId}`)).status, 409);
+    assert.strictEqual((await reqJson('GET', '/api/streams')).body.length, 2);
+});
+test('an audio stream cannot become npo and audio behaviour is unchanged', async () => {
+    const created = (await reqJson('POST', '/api/streams', GOOD)).body;
+    assert.strictEqual(created.kind, 'audio');
+    assert.strictEqual(created.source_type, 'hls');
+    assert.strictEqual(created.codec, 'mp3');
+    const bad = await reqJson('PUT', `/api/streams/${created.id}`, { ...GOOD, source_type: 'npo' });
+    assert.strictEqual(bad.status, 400);
+});
+test('GET /api/settings lists non-derived streams with kind and audio_folder', async () => {
+    await reqJson('POST', '/api/streams', GOOD);
+    await reqJson('POST', '/api/streams', VIDEO);
+    const res = await reqJson('GET', '/api/settings');
+    assert.strictEqual(res.status, 200);
+    assert.deepStrictEqual(
+        res.body.map((s) => [s.folder, s.kind, s.audio_folder]),
+        [
+            ['test_stream', 'audio', 'test_stream'],
+            ['npo3fm-video', 'video', 'npo3fm-video-audio'],
+        ]
+    );
+});

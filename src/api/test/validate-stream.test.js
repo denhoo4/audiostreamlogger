@@ -253,3 +253,20 @@ test('validateStream surfaces an invalid retention_hours', () => {
         'retention_hours'
     );
 });
+test('video validation: kind, source_type, resolver_config, no quality fields', () => {
+    const { validateStream } = require('../lib/validate-stream');
+    const base = { country: 'NL', name: 'x', folder: 'x', url: 'https://a/b' };
+    assert.strictEqual(validateStream({ ...base, kind: 'video', source_type: 'npo', resolver_config: { profileName: 'hls', drmType: 'unencrypted' } }), null);
+    assert.strictEqual(validateStream({ ...base, kind: 'video' }), null);
+    assert.strictEqual(validateStream({ ...base, kind: 'tv' }).field, 'kind');
+    assert.strictEqual(validateStream({ ...base, kind: 'video', source_type: 'ftp' }).field, 'source_type');
+    assert.strictEqual(validateStream({ ...base, source_type: 'npo' }).field, 'source_type');
+    assert.strictEqual(validateStream({ ...base, kind: 'video', codec: 'mp3', bitrate_kbps: 128 }).field, 'codec');
+    assert.strictEqual(validateStream({ ...base, kind: 'video', bit_depth: 16 }).field, 'bit_depth');
+    for (const bad of ['x', [], { evil: 'a' }, { profileName: 'a b' }, { profileName: 5 }, { profileName: 'a'.repeat(33) }]) {
+        assert.strictEqual(validateStream({ ...base, kind: 'video', resolver_config: bad }).field, 'resolver_config', JSON.stringify(bad));
+    }
+    // audio streams are validated exactly as before
+    assert.strictEqual(validateStream({ ...base, codec: 'mp3', bitrate_kbps: 128 }), null);
+    assert.strictEqual(validateStream({ ...base, kind: 'audio', codec: 'flac', bit_depth: 16 }), null);
+});
