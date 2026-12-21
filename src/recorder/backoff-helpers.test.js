@@ -67,3 +67,17 @@ test('segmentOutputName: .partN segments carry the per-stream extension', () => 
     assert.strictEqual(segmentOutputName('radio1', '2026-10-23-14', 1, 'opus'), 'radio1-2026-10-23-14.part2.opus');
     assert.strictEqual(segmentOutputName('radio1', '2026-10-23-14', 2, 'flac'), 'radio1-2026-10-23-14.part3.flac');
 });
+
+test('videoStartBackoffMs: 0 -> 0, then 1, 2, 5, 10 min, capped', () => {
+    const { videoStartBackoffMs } = require('./backoff-helpers');
+    assert.strictEqual(videoStartBackoffMs(0), 0);
+    assert.strictEqual(videoStartBackoffMs(undefined), 0);
+    assert.deepStrictEqual([1, 2, 3, 4, 9].map(videoStartBackoffMs), [60000, 120000, 300000, 600000, 600000]);
+});
+
+test('nextVideoFailures: a run of >= 60s resets, anything shorter increments', () => {
+    const { nextVideoFailures } = require('./backoff-helpers');
+    assert.strictEqual(nextVideoFailures(3, 60000), 0);
+    assert.strictEqual(nextVideoFailures(3, 59999), 4);
+    assert.strictEqual(nextVideoFailures(0, null), 1);
+});

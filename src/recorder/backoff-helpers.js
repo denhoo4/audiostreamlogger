@@ -43,4 +43,34 @@ function segmentOutputName(folder, stamp, attempt, ext = 'mp3') {
     return `${folder}-${stamp}.part${n + 1}.${ext}`;
 }
 
-module.exports = { backoffDelayMs, shouldRestartWithinHour, segmentOutputName };
+// Start backoff for VIDEO streams only (audio keeps the plain 60s loop): after
+// `failures` consecutive failed starts wait 1, 2, 5, then 10 minutes (capped).
+const VIDEO_BACKOFF_STEPS_MS = [60000, 120000, 300000, 600000];
+// A run of at least this long counts as a healthy start and resets the counter.
+const VIDEO_HEALTHY_RUN_MS = 60 * 1000;
+
+// Delay before the next start attempt; 0 failures -> no delay.
+function videoStartBackoffMs(failures) {
+    const n = Number.isFinite(failures) && failures > 0 ? Math.floor(failures) : 0;
+    if (n === 0) {
+        return 0;
+    }
+    return VIDEO_BACKOFF_STEPS_MS[Math.min(n, VIDEO_BACKOFF_STEPS_MS.length) - 1];
+}
+
+// New failure count after an attempt that ran `runMs` (null = never started).
+function nextVideoFailures(failures, runMs) {
+    if (Number.isFinite(runMs) && runMs >= VIDEO_HEALTHY_RUN_MS) {
+        return 0;
+    }
+    return (Number.isFinite(failures) && failures > 0 ? Math.floor(failures) : 0) + 1;
+}
+
+module.exports = {
+    backoffDelayMs,
+    shouldRestartWithinHour,
+    segmentOutputName,
+    videoStartBackoffMs,
+    nextVideoFailures,
+    VIDEO_HEALTHY_RUN_MS,
+};

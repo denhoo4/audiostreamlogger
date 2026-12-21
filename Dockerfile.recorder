@@ -27,9 +27,12 @@ COPY src/recorder/supervise.js ./
 COPY src/recorder/record-window.js ./
 COPY src/recorder/cleanup-attempt.js ./
 COPY src/recorder/boot-cleanup.js ./
+COPY src/recorder/video-options.js ./
+COPY src/recorder/detect-video.js ./
+COPY src/recorder/resolvers/ ./resolvers/
 
 # Ensure the audio directory exists
-RUN mkdir -p /usr/src/app/audio
+RUN mkdir -p /usr/src/app/audio /usr/src/app/video
 
 # Command to run the recorder script
 CMD ["node", "recorder.js"]
