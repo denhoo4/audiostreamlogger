@@ -5,7 +5,7 @@
  * tests exercise it directly with plain arrays. Covered:
  *   - disk-only slot            -> inserts
  *   - db-only row               -> removes
- *   - db-only row guarded by    -> NOT removed  (current-hour OR status 'recording')
+ *   - db-only row guarded by    -> NOT removed  (current hour; a past-hour 'recording' row without a file is removed)
  *   - drifted status/count      -> updates
  *   - current-hour slot         -> never in updates
  *   - matching both sides       -> empty inserts/removes/updates (idempotent)
@@ -71,12 +71,21 @@ test("db-only row that is the current-hour slot -> NOT removed", () => {
     assert.strictEqual(plan.updates.length, 0);
 });
 
-test("db-only row with status 'recording' -> NOT removed", () => {
+test("db-only past-hour row with status 'recording' (no file) -> removed", () => {
     const plan = reconcilePlan(
         [row('radio1', '2026-10-23', '09', { status: 'recording' })],
-        []
+        [],
+        { currentStamp: '2026-10-23-10' }
     );
-    assert.strictEqual(plan.removes.length, 0, "'recording' row is guarded");
+    assert.deepStrictEqual(plan.removes, [{ stream_folder: 'radio1', date: '2026-10-23', hour: '09' }]);
+});
+test("db-only current-hour row with status 'recording' (no file yet) -> kept", () => {
+    const plan = reconcilePlan(
+        [row('radio1', '2026-10-23', '09', { status: 'recording' })],
+        [],
+        { currentStamp: '2026-10-23-09' }
+    );
+    assert.strictEqual(plan.removes.length, 0);
 });
 
 test('segment_count drift on a folded legacy .partN hour -> update stays complete', () => {

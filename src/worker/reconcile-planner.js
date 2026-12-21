@@ -42,9 +42,11 @@
  * Design decision 3 — current-hour / 'recording' guard: the slot that is actively
  * being recorded is mid-write — its files and derived status are in flux — so it
  * is NEVER removed and NEVER restatused. A slot is guarded when its 'date-hour'
- * equals options.currentStamp OR when its existingRow.status === 'recording'.
- * Guarded slots are excluded from both `removes` and `updates` (a brand-new slot
- * for the current hour can still be inserted — there is no row to disturb yet).
+ * equals options.currentStamp OR (for `updates` only) when its existingRow.status
+ * === 'recording'. A 'recording' row of a PAST hour that has no file on disk is
+ * stale and IS removed; with a file it is still never restatused. Guarded slots
+ * are excluded from `removes` / `updates` (a brand-new slot for the current hour
+ * can still be inserted — there is no row to disturb yet).
  */
 
 /** Fold parsed scanned files into one derived slot per 'folder|date|hour'. */
@@ -158,7 +160,9 @@ function reconcilePlan(existingRows, scannedFiles, options = {}) {
         if (foldedByKey.has(key)) {
             continue;
         }
-        if (isGuardedSlot(row, row, currentStamp)) {
+        // A 'recording' row of a PAST hour without a file is stale (the attempt
+        // left nothing behind): only the current hour is protected here.
+        if (isGuardedSlot(row, null, currentStamp)) {
             continue;
         }
         removes.push({
