@@ -8,9 +8,9 @@ see [HISTORY.md](HISTORY.md); for how the system fits together see
 [ARCHITECTURE.md](ARCHITECTURE.md); for working style and preferences see
 [HANDOVER.md](HANDOVER.md).
 
-Last updated: 2026-10-23 (documentation review pass: README and all docs checked
-against the code and the running stack; TODO restructured into open / recently done
-/ failure modes, resolved narratives moved to HISTORY).
+Last updated: 2026-10-23 (63-minute recording trimmed to 60 minutes, chores worked
+off: stale `recording` rows, INFO log for the previous-hour kill, frontend README,
+Dependabot comment).
 
 ## Open now (most important first)
 
@@ -40,6 +40,12 @@ frontend container). Still to do by the user, in this order
       stays `healthy` during the :05 job; `.partN` files are merged at :05 into one
       file per hour of at most 3600 s with the waveform afterwards; the Streams
       table shows hours growing for the streams that stopped on 2026-12-07.
+- [ ] Production check of the 63/60 recording (see Recently done, 2026-10-23): at
+      xx:00-xx:04 each stream has two ffmpeg processes (`docker compose exec recorder
+      ps -eo etimes,args | grep ffmpeg`; the old one has `-t` about 3780 s) and the old
+      one is gone by xx:04; after the :05 job the worker log shows `N trimmed to
+      3600s`, files are at most ~3600 s (`ffprobe`, or `duration_seconds` in the
+      DB) and the waveform matches; disk use per hour is ~5% higher until the trim.
 
 ### 2. Stale `recording` rows in the `recordings` table
 Found with Z100 (source answered HTTP 502): rows with status `recording` and no
@@ -51,13 +57,16 @@ creates them: when an attempt leaves no file, `syncRow` calls
 `deleteRecordingRow` (only deletes status `recording`). They survive because
 `reconcile` (`reconcile-planner.js`) never removes or restatuses a row with status
 `recording`, and the cleaner only deletes rows of files it unlinks.
-- [ ] Fix: let reconcile (and/or the cleaner) drop `recording` rows without a file
-      once their hour is past (keep the guard for the current hour).
+- [x] Fix: reconcile drops `recording` rows without a file once their hour is past
+      (the guard stays for the current hour). Done 2026-10-23; the stale rows
+      disappear at the next 03:30 reconcile (or a manual Run now).
 - [ ] Not verified after the simple recorder: a persistently failing source (the
       60 s loop retries it every minute, ~1460 log lines in 8 h, no backoff).
       Consider a backoff or an attempts-per-hour cap if the noise matters.
 
 ### 3. StuBru (HLS) hours are ~57 min, not late
+(With the 63-minute recording the "killed it" line is INFO now and the extra 3 minutes
+give StuBru more material to cut from; re-measure its hour length after deploy.)
 Re-measured 2026-12-15: StuBru now starts at +8 s, but every hour is 3408-3412 s
 long (all other streams 3598-3600 s), so the recording is ~190 s SHORT of media. The
 source is HLS with a discontinuity in its playlist (consistent with ad insertion; not
@@ -78,18 +87,17 @@ Needs the login wall (done) and its own design pass; do not start without one.
   the admin; email sending and self-registration are not part of it.
 
 ### 5. m2o gets a ~30 s `.part2` at the end of most hours
-Its HLS source delivers ~30 s of back-filled media at connect, so ffmpeg reaches `-t`
+Expected to be solved by the 63-minute recording (ffmpeg reaches `-t` inside the
+overlap window and the next hour is already running); verify in production, then
+delete this item. Its HLS source delivers ~30 s of back-filled media at connect, so ffmpeg reaches `-t`
 about 30 s before the wall-clock hour ends, the 60 s loop then starts a short part2,
 and the worker merges and caps it every hour (log: `capped 3630s to 3600s`). Harmless
 (the file is shifted ~30 s) but one extra merge per hour; the fix would be a larger
 remaining-time floor for starting a part (`MIN_REMAINING_SECONDS` in `supervise.js`
 is 30 s).
 
-### 6. "Previous-hour ffmpeg killed" is logged as ERROR
-The line `had a previous-hour ffmpeg still running; killed it` is logged at error level
-~22x/day for StuBru and ~20x/day for Latvijas Radio 5 (HLS, transcoded). For them it is
-the normal way an hour ends, so it should be INFO (or only ERROR when the process was
-really hung).
+### 6. (done 2026-10-23) "Previous-hour ffmpeg killed" is no longer logged as ERROR
+See Recently done.
 
 ### 7. New streams to add (researched 2026-12-15, not yet added)
 - **Beijing Music Radio 97.4 FM** (country CN): best candidate is the official BRTV HLS
@@ -160,10 +168,8 @@ content type would only make the Test misleading. Workaround: use the HLS varian
       `/api/analysis/gaps` is unused by the UI. Remove them in one pass with a
       migration decision.
 - [ ] `recorder_minute` has no Settings field (only the DB or a backup import).
-- [ ] `src/frontend/README.md` is stale (Dutch, still describes a `frontend-react/`
-      folder, wavesurfer v7 and a "no backend change" setup); rewrite or delete.
-- [ ] `.github/dependabot.yml` has a comment naming `nginx:1.27-bookworm`; the
-      Dockerfile uses `nginx:1.29-bookworm`.
+- [x] `src/frontend/README.md` rewritten (done 2026-10-23).
+- [x] `.github/dependabot.yml` comment now names `nginx:1.29-bookworm` (done 2026-10-23).
 - [ ] Restarting the worker mid-job fails that job ("worker restarted mid-job"); the
       next scheduled run catches up (shutdown waits up to 10 s first).
 
@@ -171,6 +177,16 @@ content type would only make the Test misleading. Workaround: use the HLS varian
       retention and quality): [VIDEO-LOGGER-PROPOSAL.md](VIDEO-LOGGER-PROPOSAL.md).
 ## Recently done
 
+- 2026-10-23: every hour is recorded as 63 minutes (`RECORD_MINUTES`) and trimmed to
+  60 (`KEEP_MINUTES`) by the peakfilegenerator job; see HISTORY. Chores: stale
+  `recording` rows are removed by reconcile, the previous-hour kill is logged at INFO
+  (the process now ends by its own `-t`; a leftover is stopped after hour end +
+  overlap + 30 s), frontend README rewritten, Dependabot comment fixed. Skipped on
+  purpose: items needing the user or production (1, 7, 8, 9, 11), a backoff for failing
+  sources (behaviour change), StuBru investigation (3), starred hours (4), the DASH
+  message (10) and the larger tech-debt items in 12 (shared settings module,
+  `file_path` convention, fragment-model leftovers, `recorder_minute` field, worker
+  restart mid-job) because each needs a decision or a design.
 - 2026-12-15: documentation review pass (this change): README and all docs under
   `docs/` re-verified against the code, compose files, Dockerfiles, nginx and the
   running stack.
@@ -207,10 +223,13 @@ Operational notes that still bite in practice:
   hourly job.
 - **The live hour shows only the primary file** (part 1) until the worker merges the
   parts of that hour after it has ended.
-- **A source can make the hour shorter or longer than 60 min.** There is no silence
-  padding: a successful hour is ~60 min minus a few start-up seconds; HLS sources with
-  discontinuities (StuBru) or back-filled media (m2o) deviate (items 3 and 5); the
-  merge caps at 3600 s.
+- **A source can make the hour shorter than 60 min.** There is no silence padding: a
+  late-started or interrupted hour stays short; HLS sources with discontinuities
+  (StuBru) deviate (item 3). Hours are recorded 63 minutes and trimmed to 60 (the
+  merge caps at 3600 s too); a file is only cut when longer, never padded. While an
+  hour is still inside its 3 minute overlap (xx:00-xx:03) the player treats it as a
+  finished hour (no waveform yet, fixed 3600 s) although the file still grows; this
+  is transient. `RECORD_MINUTES=60` disables the overlap.
 - **Streams that hang or die.** A silent source ends after the 20 s stall timeout
   (an HLS hang after two attempts, ~40 s) and is restarted by the loop; a dead URL is
   retried every minute and leaves no file (item 2). Provider server URLs go away: use
