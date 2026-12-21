@@ -10,7 +10,8 @@ see [HISTORY.md](HISTORY.md); for how the system fits together see
 
 Last updated: 2026-10-23 (63-minute recording trimmed to 60 minutes, chores worked
 off: stale `recording` rows, INFO log for the previous-hour kill, frontend README,
-Dependabot comment).
+Dependabot comment; video logger implemented on a local branch and verified end
+to end in the isolated stack with the real NPO 3FM stream).
 
 ## Open now (most important first)
 
@@ -174,10 +175,24 @@ content type would only make the Test misleading. Workaround: use the HLS varian
 - [ ] Restarting the worker mid-job fails that job ("worker restarted mid-job"); the
       next scheduled run catches up (shutdown waits up to 10 s first).
 
-- [ ] Video logger: proposal revised with the user's decisions (HLS only, stream
-      copy, one product with a derived audio version and a one-click audio/video
-      switch). Open: trim accuracy, waveform for video, the 3 minute overlap, backoff
-      and DASH message: [VIDEO-LOGGER-PROPOSAL.md](VIDEO-LOGGER-PROPOSAL.md).
+- [ ] Video logger (branch `feature/video-logger`, local only, not pushed).
+      Done: spike with the real 3FM stream, data model and API, recorder, worker
+      `videofinalize`, frontend switch and download, isolated-stack tooling
+      (`scripts/e2e-video.sh`, `docker-compose.videotest.yml`) and docs. Verified
+      end to end on 2026-10-23 in the isolated stack: migration of a pre-video DB,
+      real 3FM recording with a `.part2`, merge and trim, ffprobe and packet
+      alignment, nginx Range/401, H.264 playback and the audio/video switch in
+      Chromium, audio regression (report:
+      `.agents/tasks/video-logger-2026-10-23/e2e-report.md`). Open: no late-start
+      fallback when the stream is down at the hour boundary, a merged derived audio
+      hour with several parts is capped at `KEEP_MINUTES`, the Video option needs a
+      new Load after the hour is finalised, `./video` is created root-owned on first
+      `up`, a non-zero `av_offset_ms` is only covered by unit tests (3FM gives 0),
+      the Matroska muxer adds `encoder=Lavf` and `DURATION` tags, nginx serves
+      `.mkv`/`.aac` as `application/octet-stream`, 6 `notify-monitor` test
+      failures that also exist on `main`. Proposal:
+      [VIDEO-LOGGER-PROPOSAL.md](VIDEO-LOGGER-PROPOSAL.md); spike:
+      [VIDEO-LOGGER-SPIKE.md](VIDEO-LOGGER-SPIKE.md).
 ## Recently done
 
 - 2026-10-23: every hour is recorded as 63 minutes (`RECORD_MINUTES`) and trimmed to

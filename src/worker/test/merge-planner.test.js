@@ -35,6 +35,18 @@ test('never plans the current hour', () => {
     assert.deepStrictEqual(plans, []);
 });
 
+test('TEST_TREAT_HOURS_CLOSED=1 plans the current hour (test-only knob)', () => {
+    process.env.TEST_TREAT_HOURS_CLOSED = '1';
+    try {
+        const plans = planMerges(
+            [e('radio1-2020-01-01-10.mp3'), e('radio1-2020-01-01-10.part2.mp3')],
+            NOW
+        );
+        assert.strictEqual(plans.length, 1);
+    } finally {
+        delete process.env.TEST_TREAT_HOURS_CLOSED;
+    }
+});
 test('waits until every file is at least 2 minutes old', () => {
     const fresh = NOW.getTime() - 30 * 1000;
     const plans = planMerges(

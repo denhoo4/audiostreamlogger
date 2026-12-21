@@ -142,6 +142,25 @@ Telegram notifications for stream down, missing hour, full disk, failed job and
 unhealthy recorder, admin password). Full detail lives in
 [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md).
 
+## Video streams (local branch, not yet released)
+Besides audio, a stream can be a **video** stream: an HLS URL (`Direct HLS`) or an
+NPO radio page (`NPO radio page`, resolved to a fresh stream URL for each
+recording). The video is stored as it arrives (stream copy, no re-encoding) in
+`./video/<folder>/`, with its original metadata. Each video stream also gets an
+audio version (the audio track of the same recording, listed as `<folder>-audio`)
+that plays in the normal player with a waveform. In the player a switch changes
+between audio and video at the same position, and `Download video` saves the file.
+Retention follows the global setting or the stream's own value; the audio version
+follows its video stream. The video hour is processed by the `videofinalize` job
+(hourly at :06). An hour may be a few seconds longer or shorter than 60 minutes
+because cuts are made on keyframes. Details and limits:
+[docs/ARCHITECTURE.md](docs/ARCHITECTURE.md). The isolated end-to-end run
+(`scripts/e2e-video.sh`) is described in [docs/TESTING.md](docs/TESTING.md); until
+it has been run, treat the stack-level behaviour as unverified.
+The compose file mounts `./video` for all services. `VIDEO_TEST_SECS` and
+`TEST_TREAT_HOURS_CLOSED` exist for the isolated test stack only; never set them
+in production.
+
 ## Data on disk
 
 - `./audio/<folder>/<folder>-YYYY-MM-DD-HH.<ext>` — recordings (timezone
@@ -151,6 +170,8 @@ unhealthy recorder, admin password). Full detail lives in
   `<folder>-<stamp>.partN.<ext>`, and the worker merges the parts into the single
   file (hourly, before the waveform is made, capped at 3600 s). An hour is
   therefore about 60 minutes minus a few start-up seconds; a gap is not padded.
+- `./video/<folder>/<folder>-YYYY-MM-DD-HH.mkv` — video recordings (only with video
+  streams, see above); `.partN` files are merged by the worker.
 - `./data/app.db` — the one SQLite database. Bind-mounted, so it survives rebuilds.
   Only `data/.gitkeep` is tracked in git.
 

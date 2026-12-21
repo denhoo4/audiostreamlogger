@@ -56,7 +56,7 @@ before(async () => {
         filename: probeModulePath,
         loaded: true,
         exports: {
-            probeStreamUrl: (url) => probeImpl(url),
+            probeStreamUrl: (url, opts) => probeImpl(url, opts),
             ProbeInputError,
         },
     };
@@ -190,4 +190,23 @@ test('authenticated + unexpected probe throw → 200 advisory {reachable:false}'
     assert.strictEqual(res.status, 200);
     assert.strictEqual(res.body.reachable, false);
     assert.strictEqual(res.body.detail, 'probe failed');
+});
+test('the route passes kind, source_type and resolver_config to the probe', async () => {
+    let seen;
+    probeImpl = async (url, opts) => {
+        seen = { url, opts };
+        return { reachable: true, detail: 'reachable video stream: 1080p25 h264 + aac' };
+    };
+    const body = {
+        url: 'https://www.npo3fm.nl/live',
+        kind: 'video',
+        source_type: 'npo',
+        resolver_config: { profileName: 'hls' },
+    };
+    const res = await reqJson('POST', '/api/streams/test-url', body);
+    assert.strictEqual(res.status, 200);
+    assert.deepStrictEqual(seen, {
+        url: body.url,
+        opts: { kind: 'video', source_type: 'npo', resolver_config: { profileName: 'hls' } },
+    });
 });

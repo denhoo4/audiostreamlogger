@@ -24,6 +24,7 @@ const realFs = require('fs');
 const path = require('path');
 const dbHandle = require('../db');
 const { audioBaseDir } = require('../lib/audio-dir');
+const { videoBaseDir } = require('../lib/video-dir');
 const { isValidFolder, isContainedPath } = require('../lib/folder-utils');
 const { parseRecordingFilename } = require('../lib/recording-name');
 const { amsterdamSlot } = require('../lib/amsterdam-slot');
@@ -59,14 +60,28 @@ class UnsafeFolderError extends Error {
  * UnsafeFolderError otherwise — the caller never reaches an fs op with an
  * unsafe path.
  */
-function safeFolderPath(folder) {
-    const base = audioBaseDir();
+function safeFolderPath(folder, base = audioBaseDir()) {
     if (!isValidFolder(folder) || !isContainedPath(base, folder)) {
         throw new UnsafeFolderError(`unsafe folder: ${folder}`);
     }
     return path.join(base, folder);
 }
 
+/** Folder of the derived audio stream of a video folder (see services/streams.js). */
+const derivedAudioFolder = (videoFolder) => `${videoFolder}-audio`;
+/**
+ * The (folder, base dir) pairs a stream owns on disk: one for audio, two for a
+ * video stream (video/<folder> and audio/<folder>-audio).
+ */
+function dirsFor(folder, kind) {
+    if (kind === 'video') {
+        return [
+            { folder, base: videoBaseDir() },
+            { folder: derivedAudioFolder(folder), base: audioBaseDir() },
+        ];
+    }
+    return [{ folder, base: audioBaseDir() }];
+}
 /**
  * Is `stream` (by its folder) recording the CURRENT Amsterdam-local hour-slot
  * RIGHT NOW? Concrete current-slot predicate (NOT a tautology over history): a
@@ -95,29 +110,31 @@ function isRecordingNow(db, folder, now = new Date()) {
  * they are about to destroy. A missing folder reports zeros (nothing on disk).
  * Returns { folder, fileCount, totalBytes }.
  */
-function deletionImpact(folder, { fs = realFs } = {}) {
-    const folderPath = safeFolderPath(folder);
-    let entries;
-    try {
-        entries = fs.readdirSync(folderPath, { withFileTypes: true });
-    } catch (err) {
-        if (err.code === 'ENOENT') {
-            return { folder, fileCount: 0, totalBytes: 0 };
-        }
-        throw err;
-    }
-
+function deletionImpact(folder, { fs = realFs, kind = 'audio' } = {}) {
     let fileCount = 0;
     let totalBytes = 0;
-    for (const entry of entries) {
-        if (!entry.isFile()) {
-            continue;
-        }
-        fileCount += 1;
+    // A video stream owns video/<folder> AND audio/<folder>-audio.
+    for (const dir of dirsFor(folder, kind)) {
+        const folderPath = safeFolderPath(dir.folder, dir.base);
+        let entries;
         try {
-            totalBytes += fs.statSync(path.join(folderPath, entry.name)).size;
-        } catch {
-            // A file vanishing mid-scan is advisory-only; skip it.
+            entries = fs.readdirSync(folderPath, { withFileTypes: true });
+        } catch (err) {
+            if (err.code === 'ENOENT') {
+                continue;
+            }
+            throw err;
+        }
+        for (const entry of entries) {
+            if (!entry.isFile()) {
+                continue;
+            }
+            fileCount += 1;
+            try {
+                totalBytes += fs.statSync(path.join(folderPath, entry.name)).size;
+            } catch {
+                // A file vanishing mid-scan is advisory-only; skip it.
+            }
         }
     }
     return { folder, fileCount, totalBytes };
@@ -148,18 +165,20 @@ function deletionImpact(folder, { fs = realFs } = {}) {
  */
 function deleteStreamWithFolder(id, { fs = realFs, db = dbHandle, now = new Date() } = {}) {
     const stream = db
-        .prepare('SELECT id, folder FROM streams WHERE id = ?')
+                .prepare('SELECT id, folder, kind FROM streams WHERE id = ?')
         .get(id);
     if (!stream) {
         return null;
     }
-
     const folder = stream.folder;
-    // Prove the path is safe BEFORE we touch any row, so a bad folder is a clean
-    // refusal rather than a half-done delete.
-    const folderPath = safeFolderPath(folder);
-
-    if (isRecordingNow(db, folder, now)) {
+    // Prove every path is safe BEFORE we touch any row, so a bad folder is a
+    // clean refusal rather than a half-done delete. A video stream removes both
+    // its video folder and its derived audio folder (and the derived row).
+    const dirs = dirsFor(folder, stream.kind).map((d) => ({
+        ...d,
+        path: safeFolderPath(d.folder, d.base),
+    }));
+    if (dirs.some((d) => isRecordingNow(db, d.folder, now))) {
         throw new StreamRecordingNowError();
     }
 
@@ -167,8 +186,10 @@ function deleteStreamWithFolder(id, { fs = realFs, db = dbHandle, now = new Date
     // (not a FK), so they are deleted explicitly alongside the streams row.
     db.exec('BEGIN');
     try {
-        db.prepare('DELETE FROM recordings WHERE stream_folder = ?').run(folder);
-        db.prepare('DELETE FROM streams WHERE id = ?').run(id);
+                for (const d of dirs) {
+            db.prepare('DELETE FROM recordings WHERE stream_folder = ?').run(d.folder);
+        }
+        db.prepare('DELETE FROM streams WHERE id = ? OR derived_from = ?').run(id, id);
         db.exec('COMMIT');
     } catch (err) {
         db.exec('ROLLBACK');
@@ -177,16 +198,18 @@ function deleteStreamWithFolder(id, { fs = realFs, db = dbHandle, now = new Date
 
     // STEP 2 — folder rm SECOND. The stream is already logically gone; an rm
     // failure here leaves only an orphaned dir (reconcile/retry cleans it).
-    let fsError = null;
-    try {
-        fs.rmSync(folderPath, { recursive: true, force: true });
-    } catch (err) {
-        fsError = err.message;
-        // eslint-disable-next-line no-console
-        console.error(
-            `DELETE stream ${id}: rows removed but folder rm failed for ${folderPath} ` +
-                `(stream is logically deleted; reconcile/retry can clean the orphaned dir): ${err.message}`
-        );
+        let fsError = null;
+    for (const d of dirs) {
+        try {
+            fs.rmSync(d.path, { recursive: true, force: true });
+        } catch (err) {
+            fsError = err.message;
+            // eslint-disable-next-line no-console
+            console.error(
+                `DELETE stream ${id}: rows removed but folder rm failed for ${d.path} ` +
+                    `(stream is logically deleted; reconcile/retry can clean the orphaned dir): ${err.message}`
+            );
+        }
     }
 
     return { removed: true, folder, fsError };
@@ -207,7 +230,7 @@ function deleteStreamWithFolder(id, { fs = realFs, db = dbHandle, now = new Date
  * Returns the rebuilt absolute file_path, or null when the basename does not
  * parse as a recording (the row is left untouched by the caller).
  */
-function rebuildFilePath(oldFilePath, newFolder) {
+function rebuildFilePath(oldFilePath, newFolder, baseDir = audioBaseDir()) {
     const name = path.basename(oldFilePath);
     const parsed = parseRecordingFilename(name);
     if (!parsed) {
@@ -215,7 +238,7 @@ function rebuildFilePath(oldFilePath, newFolder) {
     }
     const partSuffix = parsed.part > 1 ? `.part${parsed.part}` : '';
     const newName = `${newFolder}-${parsed.date}-${parsed.hour}${partSuffix}.${parsed.ext}`;
-    return path.join(audioBaseDir(), newFolder, newName);
+    return path.join(baseDir, newFolder, newName);
 }
 
 /**
@@ -240,7 +263,7 @@ function rebuildFilePath(oldFilePath, newFolder) {
  * After the move + row rebuild, disk and DB agree, so a subsequent reconcile is
  * a true no-op. Returns { from, to, movedFiles, rowsRepointed }.
  */
-function renameStreamFolder(oldFolder, newFolder, { fs = realFs, db = dbHandle, now = new Date() } = {}) {
+function renameInBase(oldFolder, newFolder, base, { fs = realFs, db = dbHandle, now = new Date() } = {}) {
     if (!isValidFolder(newFolder)) {
         throw new RenameValidationError(`invalid folder: ${newFolder}`);
     }
@@ -248,8 +271,8 @@ function renameStreamFolder(oldFolder, newFolder, { fs = realFs, db = dbHandle, 
         throw new RenameValidationError('new folder must differ from the current folder');
     }
 
-    const oldPath = safeFolderPath(oldFolder);
-    const newPath = safeFolderPath(newFolder);
+    const oldPath = safeFolderPath(oldFolder, base);
+    const newPath = safeFolderPath(newFolder, base);
 
     if (fs.existsSync(newPath)) {
         throw new RenameValidationError(`folder already exists on disk: ${newFolder}`);
@@ -315,13 +338,13 @@ function renameStreamFolder(oldFolder, newFolder, { fs = realFs, db = dbHandle, 
             "UPDATE recordings SET stream_folder = ?, file_path = ?, updated_at = datetime('now') WHERE id = ?"
         );
         for (const row of rows) {
-            const rebuilt = rebuildFilePath(row.file_path, newFolder);
+            const rebuilt = rebuildFilePath(row.file_path, newFolder, base);
             // If the stored basename does not parse (unexpected), fall back to a
             // boundary-safe dirname swap so the row still points under newFolder
             // without risking a substring clobber of the stamp.
             const newFilePath =
                 rebuilt ??
-                path.join(audioBaseDir(), newFolder, path.basename(row.file_path));
+                path.join(base, newFolder, path.basename(row.file_path));
             update.run(newFolder, newFilePath, row.id);
             rowsRepointed += 1;
         }
@@ -334,6 +357,44 @@ function renameStreamFolder(oldFolder, newFolder, { fs = realFs, db = dbHandle, 
     return { from: oldFolder, to: newFolder, movedFiles, rowsRepointed };
 }
 
+/**
+ * Rename a stream's folder. For kind 'video' the video folder AND the derived
+ * `<folder>-audio` folder move together; everything is validated before the
+ * first move so a refusal leaves both folders untouched.
+ */
+function renameStreamFolder(oldFolder, newFolder, { kind = 'audio', ...ctx } = {}) {
+    const { fs = realFs, db = dbHandle, now = new Date() } = ctx;
+    if (kind !== 'video') {
+        return renameInBase(oldFolder, newFolder, audioBaseDir(), ctx);
+    }
+    if (!isValidFolder(newFolder)) {
+        throw new RenameValidationError(`invalid folder: ${newFolder}`);
+    }
+    if (newFolder === oldFolder) {
+        throw new RenameValidationError('new folder must differ from the current folder');
+    }
+    const pairs = [
+        { from: oldFolder, to: newFolder, base: videoBaseDir() },
+        { from: derivedAudioFolder(oldFolder), to: derivedAudioFolder(newFolder), base: audioBaseDir() },
+    ];
+    for (const pair of pairs) {
+        safeFolderPath(pair.from, pair.base);
+        if (fs.existsSync(safeFolderPath(pair.to, pair.base))) {
+            throw new RenameValidationError(`folder already exists on disk: ${pair.to}`);
+        }
+        if (isRecordingNow(db, pair.from, now)) {
+            throw new StreamRecordingNowError();
+        }
+    }
+    const [video, audio] = pairs.map((pair) => renameInBase(pair.from, pair.to, pair.base, ctx));
+    return {
+        from: oldFolder,
+        to: newFolder,
+        movedFiles: video.movedFiles,
+        rowsRepointed: video.rowsRepointed + audio.rowsRepointed,
+        derived: audio,
+    };
+}
 module.exports = {
     deletionImpact,
     deleteStreamWithFolder,

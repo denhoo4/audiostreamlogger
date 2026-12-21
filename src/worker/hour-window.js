@@ -60,8 +60,41 @@ function isHourClosed(stamp, now, overlapSeconds, graceSeconds = 60) {
     if (!Number.isFinite(done)) {
         return false;
     }
+    // Test-only knob (default off, logged at worker boot): treat every valid hour
+    // as closed so a just-recorded test file is finalised straight away.
+    if (treatHoursClosed()) {
+        return true;
+    }
     const grace = overlapSeconds > 0 ? graceSeconds * 1000 : 0;
     return now.getTime() >= done + grace;
 }
 
-module.exports = { parseWindow, isHourClosed, hourFileDoneMs };
+// TEST_TREAT_HOURS_CLOSED=1 (test only). Read per call so tests can toggle it.
+function treatHoursClosed(env = process.env) {
+    return env.TEST_TREAT_HOURS_CLOSED === '1';
+}
+
+// 'YYYY-MM-DD-HH' (local) of the hour after `stamp`, or null for a bad stamp.
+function nextStamp(stamp) {
+    const m = /^(\d{4})-(\d{2})-(\d{2})-(\d{2})$/.exec(stamp || '');
+    if (!m) {
+        return null;
+    }
+    const d = new Date(Number(m[1]), Number(m[2]) - 1, Number(m[3]), Number(m[4]) + 1, 0, 0, 0);
+    const p2 = (n) => String(n).padStart(2, '0');
+    return `${d.getFullYear()}-${p2(d.getMonth() + 1)}-${p2(d.getDate())}-${p2(d.getHours())}`;
+}
+
+// Keep-63 fallback for video and derived-audio hours: when the next hour has
+// started (now >= hour end) but no file of the next hour exists in the folder
+// (any extension, incl. .partN), the stream has a gap there, so the full
+// RECORD_MINUTES recording is kept instead of being cut to KEEP_MINUTES.
+function shouldKeepFull({ stamp, now, nextHourFileExists }) {
+    const hourEnd = hourFileDoneMs(stamp, 0);
+    if (!Number.isFinite(hourEnd)) {
+        return false;
+    }
+    return now.getTime() >= hourEnd && !nextHourFileExists;
+}
+
+module.exports = { parseWindow, isHourClosed, hourFileDoneMs, shouldKeepFull, nextStamp, treatHoursClosed };

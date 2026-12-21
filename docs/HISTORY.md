@@ -437,3 +437,24 @@ because it is lossless and stream copy keeps a stale header length), and padding
 short hours (a gap stays a gap). `RECORD_MINUTES=60` is the rollback switch.
 Existing recordings are not touched.
 See [TODO.md](TODO.md) for what remains open after all of this.
+
+## Video logger (2026-10-23, branch `feature/video-logger`, not pushed)
+The user asked for video loggers of HLS streams (Radio 2, NPO 3FM) in the same
+application: audio version from the video's own track, one-click switch at the same
+position, download, source format and original metadata kept, global or per-stream
+retention. The work ran in phases on a local branch (production deploys on push):
+- Spike with the real 3FM stream: master playlist with four H.264 renditions and
+  AAC; ffmpeg without `-map` picks 1080p. Capturing straight to `.mkv` keeps the
+  source stream tags that `.ts` drops, so `.mkv` is the capture and final container
+  ([VIDEO-LOGGER-SPIKE.md](VIDEO-LOGGER-SPIKE.md)).
+- Data model and API: `kind`, derived audio stream, resolvers (`hls`, `npo`), probe,
+  `/api/video/hour`, backup and lifecycle support, nginx `/video/`.
+- Recorder: one ffmpeg, two outputs (video and audio companion), start backoff,
+  part files aligned between both folders.
+- Worker: `videofinalize` job (trim on keyframes, merge parts, `av_offset_ms`,
+  audio repair), cleaner and reconcile passes over `./video`.
+- Frontend: Kind and Source type in Settings, Audio/Video switch, video download.
+- Decisions made without a user answer: an hour may be a few seconds longer or
+  shorter because cuts are on keyframes (accepted by the user); `.mkv` instead of
+  `.mp4`; `av_offset_ms` measured on the audio stream of the final file.
+- Isolated-stack tooling (`scripts/e2e-video*.{sh,mjs}`, `docker-compose.videotest.yml`).

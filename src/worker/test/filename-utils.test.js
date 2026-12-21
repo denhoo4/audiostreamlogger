@@ -106,3 +106,9 @@ test('isIgnoredEntry leaves ordinary names + stream folders alone', () => {
     assert.strictEqual(isIgnoredEntry(undefined), false);
     assert.strictEqual(isIgnoredEntry(null), false);
 });
+
+test('parseRecordingParts accepts the video containers ts/mp4/mkv incl. .partN', () => {
+    assert.deepStrictEqual(parseRecordingParts('3fm-2026-10-23-14.mkv'), { stamp: '2026-10-23-14', part: 1, ext: 'mkv' });
+    assert.deepStrictEqual(parseRecordingParts('3fm-2026-10-23-14.part2.ts'), { stamp: '2026-10-23-14', part: 2, ext: 'ts' });
+    assert.deepStrictEqual(parseRecordingParts('3fm-2026-10-23-14.mp4'), { stamp: '2026-10-23-14', part: 1, ext: 'mp4' });
+});

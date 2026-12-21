@@ -11,8 +11,11 @@ const { resolveEncoding, outputOptionsFor, copyOutputOptions } = require('./enco
 const { detectSource, isCopyEligible } = require('./detect-source');
 const { decideStart, scanHour, isStaleEntry } = require('./supervise');
 const { cleanupEmptyAttempt } = require('./cleanup-attempt');
-const { bootCleanup } = require('./boot-cleanup');
+const { bootCleanupAll } = require('./boot-cleanup');
 const { parseRecordMinutes, overlapSeconds, isTailExpired } = require('./record-window');
+const { createVideoRecorder, parseVideoTestSecs } = require('./video-recorder');
+const { detectVideo } = require('./detect-video');
+const { resolveStreamUrl } = require('./resolvers');
 
 // Last-resort process-level safety net: a single stray async rejection must never
 // kill the recorder (a dead recorder records nothing for every stream). These
@@ -28,6 +31,8 @@ process.on('uncaughtException', (err) => {
 
 // On-disk root under which every stream's audio folder lives.
 const AUDIO_BASE = path.join(__dirname, 'audio');
+// On-disk root for video streams (VIDEO_DIR overrides, e.g. for tests).
+const VIDEO_BASE = process.env.VIDEO_DIR || path.join(__dirname, 'video');
 
 // Recorder's own read-write DB handle. Every recordings write is best-effort and
 // no-ops on a null handle; a DB hiccup never disturbs ffmpeg.
@@ -83,6 +88,14 @@ const tails = new Map();
 const RECORD_MINUTES = parseRecordMinutes();
 const OVERLAP_SECONDS = overlapSeconds();
 log.info(`recorder: recording RECORD_MINUTES=${RECORD_MINUTES} per hour (overlap ${OVERLAP_SECONDS}s past the hour boundary).`);
+// Test knob (video streams only, off by default): record a fixed number of seconds.
+const VIDEO_TEST_SECS = parseVideoTestSecs();
+if (process.env.VIDEO_TEST_SECS && !VIDEO_TEST_SECS) {
+    log.warn(`recorder: ignoring invalid VIDEO_TEST_SECS=${JSON.stringify(process.env.VIDEO_TEST_SECS)} (want a positive integer).`);
+}
+if (VIDEO_TEST_SECS) {
+    log.warn(`recorder: !!! VIDEO_TEST_SECS=${VIDEO_TEST_SECS} is set: video streams record only ${VIDEO_TEST_SECS}s per attempt and do not restart immediately. TEST ONLY, never use in production. !!!`);
+}
 let shuttingDown = false;
 let currentMinute = readRecorderMinute();
 
@@ -150,11 +163,32 @@ function killStale(command) {
     }, STALE_KILL_GRACE_MS).unref();
 }
 
+// Video streams (kind=video) are handled by video-recorder.js; the audio path
+// below is unchanged.
+const videoRecorder = createVideoRecorder({
+    videoBase: VIDEO_BASE,
+    audioBase: AUDIO_BASE,
+    running,
+    tails,
+    overlapSeconds: OVERLAP_SECONDS,
+    testSecs: VIDEO_TEST_SECS,
+    isShuttingDown: () => shuttingDown,
+    killStale,
+    dbWrite,
+    recordingsDb,
+    resolveStreamUrl: (item) => resolveStreamUrl(item),
+    detectVideo,
+    cleanupEmptyAttempt,
+    log,
+});
 // Start one recording for `item` if none is running and the hour has time left.
 // Shared by the hourly cron tick and the 60s loop.
 async function startIfIdle(item) {
     if (shuttingDown) {
         return;
+    }
+    if (item.kind === 'video') {
+        return videoRecorder.startIfIdle(item);
     }
     const { folder } = item;
     if (!isValidFolder(folder) || !isContainedPath(AUDIO_BASE, folder)) {
@@ -440,7 +474,7 @@ process.on('SIGINT', () => shutdown('SIGINT'));
 // --- Boot ---------------------------------------------------------------------
 writeHeartbeat();
 try {
-    const swept = bootCleanup(AUDIO_BASE, readStreams());
+    const swept = bootCleanupAll({ audioBase: AUDIO_BASE, videoBase: VIDEO_BASE }, readStreams());
     if (swept.dirs || swept.files) {
         log.info(`recorder: boot cleanup removed ${swept.dirs} legacy dir(s) and ${swept.files} temp file(s).`);
     }

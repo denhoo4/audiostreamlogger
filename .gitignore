@@ -12,6 +12,7 @@ node_modules/
 
 # Runtime data & config (operator-provided, not committed)
 audio/*
+video/*
 settings.json
 # SQLite database + transient sidecars (keep data/.gitkeep tracked)
 data/*.db

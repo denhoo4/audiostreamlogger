@@ -211,3 +211,21 @@ test('retention_hours defaults to NULL, persists, is kept on undefined and clear
     assert.strictEqual(streams.getStreamByFolder('ret_two').retention_hours, 6);
     assert.strictEqual(withValue.retention_hours, 6);
 });
+test('video stream: createStream makes the pair in one transaction, rename keeps derived in step, delete removes both', () => {
+    db.exec('DELETE FROM streams');
+    const v = streams.createStream({ country: 'NL', name: 'Vis', folder: 'vis', url: 'https://x/live', kind: 'video', retention_hours: 12 });
+    assert.strictEqual(v.derived.folder, 'vis-audio');
+    assert.strictEqual(streams.getDerivedStream(v.id).folder, 'vis-audio');
+    // a clash on the derived folder leaves nothing behind
+    streams.createStream({ country: 'NL', name: 'Taken', folder: 'zzz-audio', url: 'https://x/t' });
+    assert.throws(() => streams.createStream({ country: 'NL', name: 'Zzz', folder: 'zzz', url: 'https://x/z', kind: 'video' }), streams.DuplicateFolderError);
+    assert.strictEqual(streams.getStreamByFolder('zzz'), undefined);
+    const u = streams.updateStream(v.id, { country: 'NL', name: 'Vis2', folder: 'vis2', url: 'https://x/live2', source_type: 'hls' });
+    assert.strictEqual(u.folder, 'vis2');
+    assert.strictEqual(u.retention_hours, 12, 'undefined keeps the override');
+    assert.strictEqual(u.codec, 'aac');
+    const d = streams.getDerivedStream(v.id);
+    assert.deepStrictEqual([d.folder, d.name, d.url], ['vis2-audio', 'Vis2 (audio)', 'https://x/live2']);
+    assert.strictEqual(streams.deleteStream(v.id), true);
+    assert.strictEqual(streams.getDerivedStream(v.id), undefined);
+});

@@ -189,13 +189,21 @@ router.get('/storage-estimate', requireAuth, (req, res) => {
                 ? parsed
                 : DEFAULT_RETENTION_HOURS;
 
-        const streams = listStreams().map((s) => ({
+                const all = listStreams();
+        const byId = new Map(all.map((s) => [s.id, s]));
+        const streams = all.map((s) => ({
             folder: s.folder,
             name: s.name,
+            kind: s.kind,
             codec: s.codec,
             bitrate_kbps: s.bitrate_kbps,
             bit_depth: s.bit_depth,
-            retention_hours: s.retention_hours,
+            probe_json: s.probe_json,
+            // A derived audio stream follows the retention of its video stream.
+            retention_hours:
+                s.derived_from != null && byId.get(s.derived_from)
+                    ? byId.get(s.derived_from).retention_hours
+                    : s.retention_hours,
         }));
         const measuredByFolder = measuredBytesPerHourByFolder();
 

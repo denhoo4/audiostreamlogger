@@ -25,3 +25,7 @@
 .streamNameCell {
   padding-left: var(--mantine-spacing-lg);
 }
+
+.derivedCell {
+  padding-left: 2rem;
+}

@@ -47,15 +47,22 @@ const {
 // settings.json.streams array (no id/timestamps).
 router.get('/settings', requireUser, (req, res) => {
     try {
-        const streams = listStreams().map(
-            ({ country, name, folder, url, codec }) => ({
+        const all = listStreams();
+        const derivedFolderOf = new Map(
+            all.filter((s) => s.derived_from != null).map((s) => [s.derived_from, s.folder])
+        );
+        // Derived audio streams are shown through their video stream only.
+        const streams = all
+            .filter((s) => s.derived_from == null)
+            .map(({ id, country, name, folder, url, codec, kind }) => ({
                 country,
                 name,
                 folder,
                 url,
                 codec,
-            })
-        );
+                kind,
+                audio_folder: kind === 'video' ? derivedFolderOf.get(id) || `${folder}-audio` : folder,
+            }));
         res.json(streams);
     } catch (err) {
         console.error('Error reading streams:', err);
@@ -74,6 +81,7 @@ router.get('/settings2', requireUser, async (req, res) => {
     }
 });
 
+const DERIVED_STREAM_ERROR = 'derived stream, edit the video stream';
 const DEFAULT_APP_TITLE = 'Dé radiologger';
 
 // GET /api/app-config/public (PUBLIC) — runtime branding the player reads
@@ -200,7 +208,7 @@ router.get('/streams', requireAuth, (req, res) => {
 
 // GET /api/streams/:id/deletion-impact (requireAuth) — ADVISORY snapshot of
 // what a DELETE would destroy: the file count + total bytes under
-// audio/<folder>/ for the stream. Advisory ONLY — the real gate is the
+// audio/<folder>/ for the stream (video streams: video/<folder> + audio/<folder>-audio). Advisory ONLY — the real gate is the
 // typed-folder confirmation in the admin UI. 404 on an unknown id.
 router.get('/streams/:id/deletion-impact', requireAuth, (req, res) => {
     const id = Number(req.params.id);
@@ -214,7 +222,7 @@ router.get('/streams/:id/deletion-impact', requireAuth, (req, res) => {
     }
 
     try {
-        const impact = deletionImpact(stream.folder);
+        const impact = deletionImpact(stream.folder, { kind: stream.kind });
         return res.json(impact);
     } catch (err) {
         console.error('Error computing deletion impact:', err);
@@ -240,6 +248,9 @@ router.post('/streams', requireAuth, (req, res) => {
             bitrate_kbps: body.bitrate_kbps,
             bit_depth: body.bit_depth,
             retention_hours: body.retention_hours,
+            kind: body.kind,
+            source_type: body.source_type,
+            resolver_config: body.resolver_config,
         });
         return res.status(201).json(created);
     } catch (err) {
@@ -264,7 +275,11 @@ router.post('/streams', requireAuth, (req, res) => {
 router.post('/streams/test-url', requireAuth, async (req, res) => {
     const body = req.body || {};
     try {
-        const result = await probeStreamUrl(body.url);
+        const result = await probeStreamUrl(body.url, {
+            kind: body.kind,
+            source_type: body.source_type,
+            resolver_config: body.resolver_config,
+        });
         return res.json(result);
     } catch (err) {
         if (err instanceof ProbeInputError) {
@@ -317,7 +332,18 @@ router.put('/streams/:id', requireAuth, (req, res) => {
     }
 
     const body = req.body || {};
-    const invalid = validateStream(body);
+    const existing = getStream(id);
+    if (!existing) {
+        return res.status(404).json({ error: 'stream not found' });
+    }
+    if (existing.derived_from != null) {
+        return res.status(409).json({ error: DERIVED_STREAM_ERROR });
+    }
+    // `kind` is fixed at creation; a missing kind means "unchanged".
+    if (body.kind !== undefined && body.kind !== null && body.kind !== existing.kind) {
+        return res.status(400).json({ error: 'kind cannot change', field: 'kind' });
+    }
+    const invalid = validateStream({ ...body, kind: existing.kind });
     if (invalid) {
         return res.status(400).json(invalid);
     }
@@ -328,16 +354,12 @@ router.put('/streams/:id', requireAuth, (req, res) => {
     // rebuild (stamp-anchored) and enforces the allowlist/not-exists/differs
     // validation + the current-slot live-recorder 409 guard. We run it first so
     // a refusal (409/400) leaves both disk and the streams row untouched.
-    const existing = getStream(id);
-    if (!existing) {
-        return res.status(404).json({ error: 'stream not found' });
-    }
     const folderChanged =
         typeof body.folder === 'string' && body.folder !== existing.folder;
 
     try {
         if (folderChanged) {
-            renameStreamFolder(existing.folder, body.folder);
+            renameStreamFolder(existing.folder, body.folder, { kind: existing.kind });
         }
 
         const updated = updateStream(id, {
@@ -349,6 +371,8 @@ router.put('/streams/:id', requireAuth, (req, res) => {
             bitrate_kbps: body.bitrate_kbps,
             bit_depth: body.bit_depth,
             retention_hours: body.retention_hours,
+            source_type: body.source_type,
+            resolver_config: body.resolver_config,
         });
         if (!updated) {
             return res.status(404).json({ error: 'stream not found' });
@@ -385,6 +409,11 @@ router.delete('/streams/:id', requireAuth, (req, res) => {
     const id = Number(req.params.id);
     if (!Number.isInteger(id) || id <= 0) {
         return res.status(400).json({ error: 'invalid id', field: 'id' });
+    }
+
+    const target = getStream(id);
+    if (target && target.derived_from != null) {
+        return res.status(409).json({ error: DERIVED_STREAM_ERROR });
     }
 
     try {

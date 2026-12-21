@@ -1,0 +1,112 @@
+/**
+ * GET /api/video/hour: availability of the video file of one hour. Temp DB and
+ * a throwaway VIDEO_DIR; the file name always comes from the recordings row.
+ */
+const { test, before, after, beforeEach } = require('node:test');
+const assert = require('node:assert');
+const os = require('node:os');
+const path = require('node:path');
+const fs = require('node:fs');
+const express = require('express');
+const { DatabaseSync } = require('node:sqlite');
+const { applySchema } = require('../db/schema');
+let root;
+let videoDir;
+let db;
+let server;
+let base;
+before(async () => {
+    root = fs.mkdtempSync(path.join(os.tmpdir(), 'asl-videohour-'));
+    videoDir = path.join(root, 'video');
+    process.env.VIDEO_DIR = videoDir;
+    db = new DatabaseSync(path.join(root, 'app.db'));
+    const dbModulePath = require.resolve('../db');
+    require.cache[dbModulePath] = { id: dbModulePath, filename: dbModulePath, loaded: true, exports: db };
+    applySchema(db);
+    const app = express();
+    app.use('/api/video', require('../routes/video'));
+    await new Promise((r) => {
+        server = app.listen(0, '127.0.0.1', r);
+    });
+    base = `http://127.0.0.1:${server.address().port}`;
+});
+after(async () => {
+    await new Promise((r) => server.close(r));
+    db.close();
+    fs.rmSync(root, { recursive: true, force: true });
+    delete process.env.VIDEO_DIR;
+});
+beforeEach(() => {
+    db.exec('DELETE FROM streams; DELETE FROM recordings;');
+    fs.rmSync(videoDir, { recursive: true, force: true });
+    fs.mkdirSync(path.join(videoDir, 'vis'), { recursive: true });
+    db.exec("INSERT INTO streams (country,name,folder,url,kind) VALUES ('NL','Vis','vis','https://x/l','video'),('NL','Radio','radio','https://x/a','audio')");
+});
+const get = async (qs) => {
+    const res = await fetch(`${base}/api/video/hour?${qs}`);
+    return { status: res.status, body: await res.json() };
+};
+function addRow(file, extra = {}) {
+    const r = { status: 'complete', segment_count: 1, duration_seconds: 3601.5, size_bytes: 1, width: 1920, height: 1080, video_codec: 'h264', av_offset_ms: 0, ...extra };
+    db.prepare(
+        'INSERT INTO recordings (stream_folder,date,hour,file_path,status,duration_seconds,size_bytes,segment_count,width,height,video_codec,av_offset_ms) VALUES (?,?,?,?,?,?,?,?,?,?,?,?)'
+    ).run('vis', '2026-10-23', '14', path.join(videoDir, 'vis', file), r.status, r.duration_seconds, r.size_bytes, r.segment_count, r.width, r.height, r.video_codec, r.av_offset_ms);
+}
+const Q = 'folder=vis&date=2026-10-23&hour=14';
+test('final mkv hour: available, final, details from the row, size from disk', async () => {
+    fs.writeFileSync(path.join(videoDir, 'vis', 'vis-2026-10-23-14.mkv'), 'x'.repeat(1234));
+    addRow('vis-2026-10-23-14.mkv');
+    const { status, body } = await get(Q);
+    assert.strictEqual(status, 200);
+    assert.deepStrictEqual(body, {
+        available: true, final: true, url: '/video/vis/vis-2026-10-23-14.mkv', file: 'vis-2026-10-23-14.mkv',
+        ext: 'mkv', container: 'matroska', duration_seconds: 3601.5, size_bytes: 1234, width: 1920, height: 1080,
+        video_codec: 'h264', av_offset_ms: 0, status: 'complete',
+    });
+});
+test('a .ts file, a recording hour, and unmerged parts are available but not final', async () => {
+    fs.writeFileSync(path.join(videoDir, 'vis', 'vis-2026-10-23-14.ts'), 'x');
+    addRow('vis-2026-10-23-14.ts');
+    assert.deepStrictEqual([(await get(Q)).body.available, (await get(Q)).body.final], [true, false]);
+    db.exec('DELETE FROM recordings');
+    fs.writeFileSync(path.join(videoDir, 'vis', 'vis-2026-10-23-14.mkv'), 'x');
+    addRow('vis-2026-10-23-14.mkv', { status: 'recording' });
+    assert.strictEqual((await get(Q)).body.final, false);
+    db.exec('DELETE FROM recordings');
+    addRow('vis-2026-10-23-14.mkv', { status: 'partial', segment_count: 2 });
+    assert.strictEqual((await get(Q)).body.final, false);
+});
+test('row names a .ts that was remuxed to .mkv: the final file is found', async () => {
+    fs.writeFileSync(path.join(videoDir, 'vis', 'vis-2026-10-23-14.mkv'), 'x');
+    addRow('vis-2026-10-23-14.ts');
+    const { body } = await get(Q);
+    assert.deepStrictEqual([body.available, body.file, body.final], [true, 'vis-2026-10-23-14.mkv', true]);
+});
+test('no row, no file, audio folder or unknown folder: available=false', async () => {
+    assert.deepStrictEqual((await get(Q)).body, { available: false, final: false });
+    addRow('vis-2026-10-23-14.mkv'); // row but no file on disk
+    assert.strictEqual((await get(Q)).body.available, false);
+    assert.strictEqual((await get('folder=radio&date=2026-10-23&hour=14')).body.available, false);
+    assert.strictEqual((await get('folder=nope&date=2026-10-23&hour=14')).body.available, false);
+});
+test('strict parameter validation and traversal are rejected with 400', async () => {
+    for (const [qs, field] of [
+        ['date=2026-10-23&hour=14', 'folder'],
+        ['folder=..%2F..%2Fetc&date=2026-10-23&hour=14', 'folder'],
+        ['folder=vis%2F..&date=2026-10-23&hour=14', 'folder'],
+        ['folder=VIS&date=2026-10-23&hour=14', 'folder'],
+        ['folder=vis&date=2026-1-23&hour=14', 'date'],
+        ['folder=vis&date=2026-10-23&hour=24', 'hour'],
+        ['folder=vis&date=2026-10-23&hour=7', 'hour'],
+        ['folder=vis&folder=vis2&date=2026-10-23&hour=14', 'folder'],
+    ]) {
+        const r = await get(qs);
+        assert.strictEqual(r.status, 400, qs);
+        assert.strictEqual(r.body.field, field, qs);
+    }
+});
+test('a hostile file_path in the row cannot escape the video folder', async () => {
+    fs.writeFileSync(path.join(root, 'secret.mkv'), 'x');
+    db.prepare("INSERT INTO recordings (stream_folder,date,hour,file_path,status) VALUES ('vis','2026-10-23','14',?, 'complete')").run('../../secret.mkv');
+    assert.strictEqual((await get(Q)).body.available, false);
+});

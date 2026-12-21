@@ -237,6 +237,65 @@ browser" always wins. A thin shared `src/ui/` layer (`Panel`, `StatusBadge`,
 configured `app_title`. The player's stream picker groups stations under
 non-selectable country `<optgroup>` headers in the configured country order.
 
+## Video logger
+Status: implemented on the local branch `feature/video-logger`; the isolated
+end-to-end run is described in [TESTING.md](TESTING.md). Video and audio loggers are
+one product: same containers, same SQLite database, same UI.
+- **Stream kind.** `streams.kind` is `audio` (default, all existing rows) or `video`
+  and cannot be changed after creation. A video stream has `source_type` (`hls` =
+  direct HLS URL, `npo` = NPO radio page, resolved to a fresh tokenised HLS URL for
+  every attempt) and an optional `resolver_config` (`profileName`, `drmType`). It has
+  no codec, bitrate or bit depth: the source is stream-copied and the probe result
+  is stored in `probe_json` (shown read-only in Settings).
+- **Derived audio stream.** Creating a video stream also creates a hidden audio
+  stream `<folder>-audio` (`derived_from` = the video stream id, same URL, no own
+  retention). It cannot be edited or deleted on its own (409). The player shows it
+  as the audio version of the video stream.
+- **File layout.** `./video/<folder>/<folder>-YYYY-MM-DD-HH[.partN].mkv` holds the
+  video. `./audio/<folder>-audio/<folder>-audio-YYYY-MM-DD-HH[.partN].aac|mp3` holds
+  the audio track, copied sample-exact from the same ffmpeg run (two outputs, one
+  input, `-c copy`, `-map_metadata 0`, `-fflags +bitexact`). The capture container
+  is `.mkv` because MPEG-TS drops the source stream tags
+  ([VIDEO-LOGGER-SPIKE.md](VIDEO-LOGGER-SPIKE.md)). Peak files (`.json`) are made for
+  the audio companion by the normal peakfilegenerator job.
+- **Resolver.** `src/api/lib/resolvers/{index,hls,npo}.js` is copied byte for byte to
+  `src/recorder/resolvers/` (a parity test guards it). Error messages and logs never
+  contain the URL or token (`safeUrlLabel`, `redact()`).
+- **Recorder.** `video-recorder.js` runs for streams with `kind='video'`; the audio
+  code path is unchanged. A failed probe or resolve spawns no ffmpeg and sets a
+  start backoff of 1, 2, 5, then 10 minutes (in memory, per folder). It writes a
+  `recordings` row for both folders. Part numbers are aligned between video and
+  audio.
+- **videofinalize job** (worker, hourly at :06 by default). For a closed hour it
+  trims the video to `KEEP_MINUTES` (+2 s tolerance) with `-c copy`, merges
+  `.partN` files when codec, size and audio layout match (otherwise the parts
+  stay and the run says so), measures `av_offset_ms`, writes width, height, codec
+  and duration to the row, and restores a missing audio companion from the video.
+  Cuts land on keyframes (GOP about 1.9 s on 3FM), so an hour may be a few seconds
+  longer or shorter than 60 minutes. A legacy `.ts` becomes `.mp4` when the codecs
+  allow it, else `.mkv`.
+- **`av_offset_ms`** is the start time of the audio stream in the final video file
+  (>= 0). The player maps `video_time = audio_time + av_offset_ms / 1000` and back.
+- **Retention.** The cleaner has a second pass over `./video`. A video stream uses
+  its own `retention_hours` or the global one, and its derived audio follows the
+  parent through `COALESCE(parent, own)`.
+- **API additions.** `kind`, `source_type`, `resolver_config` on `/api/streams`;
+  `POST /api/streams/test-url` accepts them and returns the detected video
+  summary; `GET /api/video/hour?folder=&date=&hour=` (player route) returns
+  availability, file, size, duration, codec, dimensions and `av_offset_ms`; job type
+  `videofinalize`. Backup export holds video streams without codec fields and
+  skips derived rows; import recreates them.
+- **nginx.** `/video/` is served from the read-only `./video` mount with Range
+  support and the same `auth_request` as `/audio/`.
+- **Player.** A Mantine switch (Audio / Video) sits above the waveform; the Video
+  option is enabled when `GET /api/video/hour` says the hour is final. Switching
+  sets the other media to the matching position, rate and volume and keeps
+  playing if it was playing. `Download video` links to the file under `/video/`.
+- **Known limits.** The next hour is not started late if the stream is down at the
+  hour boundary (no fallback); a merged derived audio hour with several parts is
+  capped at `KEEP_MINUTES` by `merge-parts.js`; the Video option is enabled after
+  the next Load once the hour is finalised.
+
 ## Frontend login wall
 
 Two separate identity systems:

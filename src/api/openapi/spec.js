@@ -89,7 +89,38 @@ const StreamInput = z
                 example: 48,
                 description:
                     'Per-stream retention override in hours (1..8760); ' +
-                    'null/omitted uses the global log_retention.',
+                                        'null/omitted uses the global log_retention.',
+            }),
+        kind: z
+            .enum(['audio', 'video'])
+            .optional()
+            .openapi({
+                example: 'audio',
+                description:
+                    "Stream kind, default 'audio'. A video stream is " +
+                    'recorded as delivered (no codec fields) and gets a ' +
+                    'derived audio stream. Cannot change after creation.',
+            }),
+        source_type: z
+            .enum(['hls', 'npo'])
+            .optional()
+            .openapi({
+                example: 'hls',
+                description:
+                    "'hls' (default) uses url as the stream URL; 'npo' " +
+                    '(video only) treats url as an NPO station page and ' +
+                    'resolves a fresh HLS URL for every recording attempt.',
+            }),
+        resolver_config: z
+            .object({
+                profileName: z.string().optional(),
+                drmType: z.string().optional(),
+            })
+            .nullable()
+            .optional()
+            .openapi({
+                description:
+                    'Resolver settings for source_type npo (profileName, drmType).',
             }),
     })
     .openapi('StreamInput');
@@ -150,7 +181,18 @@ const StreamTestResult = z
 
 const Stream = StreamInput.extend({
     id: z.number().int(),
-    sort_order: z.number().int().nullable(),
+        sort_order: z.number().int().nullable(),
+    derived_from: z.number().int().nullable().openapi({
+        description:
+            'Set on the derived audio stream of a video stream (read-only, ' +
+            'PUT/DELETE answer 409).',
+    }),
+    video_container: z.string().nullable().optional(),
+    probe_json: z.record(z.string(), z.unknown()).nullable().optional(),
+    derived: z
+        .object({ id: z.number().int(), folder: z.string() })
+        .optional()
+        .openapi({ description: 'Only in the response of creating a video stream.' }),
     created_at: z.string(),
     updated_at: z.string(),
 }).openapi('Stream');
@@ -165,7 +207,13 @@ const SettingsEntry = z
             example: 'mp3',
             description:
                 'Recording codec; the player derives the file extension from ' +
-                'it (codec === extension for mp3/opus/aac/flac).',
+                                'it (codec === extension for mp3/opus/aac/flac).',
+        }),
+        kind: z.enum(['audio', 'video']),
+        audio_folder: z.string().openapi({
+            description:
+                'Folder holding the audio files: the stream folder for audio, ' +
+                'the derived <folder>-audio folder for a video stream.',
         }),
     })
     .openapi('SettingsEntry');
@@ -470,6 +518,47 @@ function buildOpenApiDocument() {
             ...serverErr,
         },
     });
+        registry.registerPath({
+        method: 'get',
+        path: '/api/video/hour',
+        tags: ['streams'],
+        summary: 'Video file of one recorded hour (login wall when enabled)',
+        security: userAuthed,
+        request: {
+            query: z.object({
+                folder: z.string().openapi({ example: 'npo3fm-video' }),
+                date: z.string().openapi({ example: '2026-10-23' }),
+                hour: z.string().openapi({ example: '14' }),
+            }),
+        },
+        responses: {
+            200: {
+                description:
+                    'available=false when the hour has no video file; final=false while the file is still being ' +
+                    'recorded, a .ts file or unmerged parts (the player disables the video switch). ' +
+                    'av_offset_ms is the start of the audio in the video file: video position = audio position + av_offset_ms/1000.',
+                content: json(
+                    z.object({
+                        available: z.boolean(),
+                        final: z.boolean(),
+                        url: z.string().optional(),
+                        file: z.string().optional(),
+                        ext: z.string().optional(),
+                        container: z.string().optional(),
+                        duration_seconds: z.number().nullable().optional(),
+                        size_bytes: z.number().nullable().optional(),
+                        width: z.number().nullable().optional(),
+                        height: z.number().nullable().optional(),
+                        video_codec: z.string().nullable().optional(),
+                        av_offset_ms: z.number().nullable().optional(),
+                        status: z.string().optional(),
+                    })
+                ),
+            },
+            400: { description: 'invalid folder, date or hour', content: json(ErrorResponse) },
+            ...serverErr,
+        },
+    });
     registry.registerPath({
         method: 'get',
         path: '/api/app-config/public',
@@ -708,7 +797,7 @@ function buildOpenApiDocument() {
             body: {
                 content: json(
                     z.object({
-                        type: z.enum(['cleaner', 'peakfilegenerator', 'reconcile']),
+                        type: z.enum(['cleaner', 'peakfilegenerator', 'reconcile', 'videofinalize']),
                     })
                 ),
             },
@@ -740,7 +829,7 @@ function buildOpenApiDocument() {
         security: authed,
         request: {
             params: z.object({
-                type: z.enum(['cleaner', 'peakfilegenerator', 'reconcile']),
+                type: z.enum(['cleaner', 'peakfilegenerator', 'reconcile', 'videofinalize']),
             }),
             body: { content: json(ScheduleUpdate) },
         },

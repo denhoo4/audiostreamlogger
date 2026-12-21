@@ -129,7 +129,74 @@ function ffmpegTrimArgs(src, tmp, keepSeconds, ext) {
     const codec = ext === '.flac' ? 'flac' : 'copy';
     return ['-y', '-v', 'error', '-i', src, '-map', '0:a', '-t', String(keepSeconds), '-c', codec, tmp];
 }
+/**
+ * argv to remux (and optionally cut) one video file by stream copy (video
+ * logger). Keeps every stream and the source metadata; `-fflags +bitexact`
+ * keeps the muxer from adding an encoder tag. keepSeconds (or null) is an OUTPUT
+ * `-t`, container 'mp4' adds +faststart. The first keepSeconds are kept; the
+ * start is never touched.
+ */
+function ffmpegVideoFinalizeArgs(src, tmp, { keepSeconds = null, container = 'mkv' } = {}) {
+    return [
+        '-y', '-v', 'error', '-i', src,
+        '-map', '0', '-c', 'copy', '-map_metadata', '0', '-fflags', '+bitexact',
+        ...(keepSeconds ? ['-t', String(keepSeconds)] : []),
+        ...(container === 'mp4' ? ['-movflags', '+faststart'] : []),
+        '-avoid_negative_ts', 'make_zero',
+        tmp,
+    ];
+}
+
+/** argv for one JSON ffprobe of the streams (type/codec/size/start) + format duration. */
+function ffprobeVideoInfoArgs(inPath) {
+    return [
+        '-v', 'error',
+        '-show_entries', 'format=duration:stream=index,codec_type,codec_name,width,height,start_time',
+        '-of', 'json',
+        inPath,
+    ];
+}
+
+/** argv for the per-stream start_time probe (JSON), used for av_offset_ms. */
+function ffprobeStartTimesArgs(inPath) {
+    return ['-v', 'error', '-show_entries', 'stream=codec_type,start_time', '-of', 'json', inPath];
+}
+
+/**
+ * argv to copy the audio track of a video file into a standalone audio file
+ * (repair path for a missing derived audio hour). A raw ADTS .aac needs the
+ * explicit adts muxer.
+ */
+function ffmpegAudioExtractArgs(src, tmp, ext) {
+    return [
+        '-y', '-v', 'error', '-i', src,
+        '-vn', '-c:a', 'copy', '-map_metadata', '0', '-fflags', '+bitexact',
+        ...(ext === '.aac' || ext === 'aac' ? ['-f', 'adts'] : []),
+        tmp,
+    ];
+}
+
+/**
+ * argv to join several parts (concat demuxer list file) and optionally cut the
+ * result in the same pass. Stream copy, all streams, source metadata kept.
+ */
+function ffmpegConcatArgs(listPath, tmp, { keepSeconds = null, container = 'mkv' } = {}) {
+    return [
+        '-y', '-v', 'error', '-f', 'concat', '-safe', '0', '-i', listPath,
+        '-map', '0', '-c', 'copy', '-map_metadata', '0', '-fflags', '+bitexact',
+        ...(keepSeconds ? ['-t', String(keepSeconds)] : []),
+        ...(container === 'mp4' ? ['-movflags', '+faststart'] : []),
+        '-avoid_negative_ts', 'make_zero',
+        tmp,
+    ];
+}
+
 module.exports = {
+    ffmpegVideoFinalizeArgs,
+    ffprobeVideoInfoArgs,
+    ffprobeStartTimesArgs,
+    ffmpegAudioExtractArgs,
+    ffmpegConcatArgs,
     ffmpegTrimArgs,
     ffprobeStreamInfoArgs,
     audiowaveformArgs,

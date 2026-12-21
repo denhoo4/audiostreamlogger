@@ -31,6 +31,10 @@ const https = require('node:https');
 const { execFile } = require('node:child_process');
 const { validateUrl } = require('./validate-stream');
 const { suggestRecording } = require('./codec-detect');
+const { runVideoProbe, VIDEO_PROBE_TIMEOUT_MS } = require('./probe-video');
+const { resolveStreamUrl } = require('./resolvers');
+
+const DASH_DETAIL = 'DASH is not supported, use the HLS (.m3u8) variant';
 
 /** Hard overall timeout for the whole probe (connection + headers). */
 const PROBE_TIMEOUT_MS = 6000;
@@ -109,11 +113,14 @@ function classifyResponse({ status, headers }) {
         };
     }
 
-    return {
+        return {
         reachable: false,
         status,
         ...(contentTypeRaw ? { contentType: contentTypeRaw } : {}),
-        detail: `not an audio stream (content-type: ${contentTypeRaw || 'unknown'})`,
+        detail:
+            contentType === 'application/dash+xml'
+                ? DASH_DETAIL
+                : `not an audio stream (content-type: ${contentTypeRaw || 'unknown'})`,
     };
 }
 
@@ -388,6 +395,54 @@ function probeOnce(urlStr, request, runFfprobe, deadline, redirectsLeft) {
     });
 }
 
+const EMPTY_DETECTION = {
+    detectedCodec: null,
+    detectedBitrateKbps: null,
+    formatName: null,
+};
+/** True for a DASH manifest URL (.mpd), which the recorder cannot use. */
+function isDashUrl(url) {
+    try {
+        return new URL(url).pathname.toLowerCase().endsWith('.mpd');
+    } catch {
+        return false;
+    }
+}
+/**
+ * Test a VIDEO stream: resolve (npo page -> fresh HLS URL), then ffprobe it.
+ * The resolved URL is tokenised and is never returned or logged; failures map
+ * to short fixed-shape details.
+ */
+async function probeVideo(url, { now, source_type, resolver_config, resolve, runVideo }) {
+    const finish = (result) => ({
+        ...EMPTY_DETECTION,
+        ...result,
+        suggested: suggestRecording(result.detectedCodec ?? null, null),
+    });
+    if (isDashUrl(url)) {
+        return finish({ reachable: false, detail: DASH_DETAIL });
+    }
+    let target = url;
+    if (source_type && source_type !== 'hls') {
+        try {
+            ({ url: target } = await resolve({ url, source_type, resolver_config: resolver_config || null }));
+        } catch (err) {
+            const reason = err && err.name === 'ResolveError' ? `: ${err.message}` : '';
+            return finish({ reachable: false, detail: `could not resolve the stream${reason}` });
+        }
+    }
+    const video = await runVideo(target, now() + VIDEO_PROBE_TIMEOUT_MS);
+    if (!video) {
+        return finish({ reachable: false, detail: 'no video stream found (ffprobe failed or timed out)' });
+    }
+    return finish({
+        reachable: true,
+        detail: `reachable video stream: ${video.height}p${video.fps ?? ''} ${video.videoCodec}${video.audioCodec ? ` + ${video.audioCodec}` : ''}`,
+        detectedCodec: video.audioCodec,
+        formatName: 'hls',
+        video,
+    });
+}
 /**
  * Probe whether `url` is a reachable audio stream and, on a terminal 2xx,
  * detect the source codec/bitrate/container via the injected ffprobe seam.
@@ -407,11 +462,23 @@ function probeOnce(urlStr, request, runFfprobe, deadline, redirectsLeft) {
  */
 async function probeStreamUrl(
     url,
-    { request = defaultRequest, now = Date.now, runFfprobe = defaultRunFfprobe } = {}
+    {
+        request = defaultRequest,
+        now = Date.now,
+        runFfprobe = defaultRunFfprobe,
+        kind,
+        source_type,
+        resolver_config,
+        resolve = resolveStreamUrl,
+        runVideo = runVideoProbe,
+    } = {}
 ) {
     const invalid = validateUrl(url);
     if (invalid) {
         throw new ProbeInputError(invalid.error);
+    }
+    if (kind === 'video') {
+        return probeVideo(url, { now, source_type, resolver_config, resolve, runVideo });
     }
     const deadline = now() + PROBE_TIMEOUT_MS;
     const result = await probeOnce(url, request, runFfprobe, deadline, MAX_REDIRECTS);
@@ -441,6 +508,7 @@ module.exports = {
     parseFfprobeJson,
     defaultRunFfprobe,
     ProbeInputError,
-    PROBE_TIMEOUT_MS,
+        PROBE_TIMEOUT_MS,
     MAX_REDIRECTS,
+    DASH_DETAIL,
 };

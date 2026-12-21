@@ -36,7 +36,7 @@ const { upsertRecordingMetaBatch, splitStamp } = require('../recordings-db');
 const { AUDIO_DIR } = require('./paths');
 const { runMerges, currentHourStamp } = require('./merge-parts');
 const { trimToHour } = require('./trim-hour');
-const { parseWindow, isHourClosed } = require('../hour-window');
+const { parseWindow, isHourClosed, shouldKeepFull, nextStamp } = require('../hour-window');
 
 // Allowlisted recording extensions the two-level walk picks up (FEAT-002/FEAT-003).
 // audiowaveform/ffprobe infer the format from the extension and the §4 probe
@@ -141,6 +141,16 @@ async function runPeakfileGenerator(db, options = {}) {
         streamRows = db.prepare('SELECT folder FROM streams').all();
     }
     const streamFolders = new Set(streamRows.map((r) => r.folder));
+    // Video logger: folders of derived audio streams (the audio track of a video
+    // stream) get the keep-63 fallback. Older schemas have no such column.
+    let derivedFolders = new Set();
+    try {
+        derivedFolders = new Set(
+            db.prepare('SELECT folder FROM streams WHERE derived_from IS NOT NULL').all().map((r) => r.folder)
+        );
+    } catch {
+        /* old schema: plain audio behaviour everywhere */
+    }
     const streamsByFolder = Object.fromEntries(streamRows.map((r) => [r.folder, r]));
     log.push(
         `Peakfile run at ${new Date().toISOString()}: ${streamFolders.size} stream folder(s) known, scanning ${AUDIO_DIR}.`
@@ -203,6 +213,20 @@ async function runPeakfileGenerator(db, options = {}) {
                 .map((p) => p.stamp)
         );
 
+        const isDerived = derivedFolders.has(folder);
+        // Keep-63 fallback (derived audio only): the next hour started but left no
+        // file in this folder, so the full recording is kept instead of the cut.
+        const keepFullFor = (stamp) =>
+            isDerived &&
+            shouldKeepFull({
+                stamp,
+                now,
+                nextHourFileExists: recordingFiles.some((f) => {
+                    const p = parseRecordingParts(f);
+                    return p !== null && p.stamp === nextStamp(stamp);
+                }),
+            });
+
         const work = [];
         for (const file of recordingFiles) {
             const fileExt = path.extname(file);
@@ -257,10 +281,11 @@ async function runPeakfileGenerator(db, options = {}) {
                     const split = splitStamp(parts.stamp);
                     const row = split === null ? undefined : rowsBySlot.get(`${split.date}-${split.hour}`);
                     const limit = keepSeconds + TRIM_TOLERANCE_SECONDS;
-                    const rowTooLong = row !== undefined && row.duration_seconds > limit;
+                    const keepFull = keepFullFor(parts.stamp);
+                    const rowTooLong = !keepFull && row !== undefined && row.duration_seconds > limit;
                     if (needsProbe(row, stat) || rowTooLong) {
                         let durationSeconds = await module.exports.probeDurationSeconds(filePath, fileExt);
-                        if (durationSeconds > limit) {
+                        if (durationSeconds > limit && !keepFull) {
                             await module.exports.trimToHour(filePath, fileExt, keepSeconds);
                             fs.rmSync(jsonFilePath, { force: true });
                             durationSeconds = await module.exports.probeDurationSeconds(filePath, fileExt);

@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react";
-import { Box, Group, List, Table, Text, Title } from "@mantine/core";
+import { Badge, Box, Group, List, Table, Text, Title } from "@mantine/core";
 import { IconCheck, IconX } from "@tabler/icons-react";
 import {
   ApiError,
@@ -54,6 +54,8 @@ interface MergedRow {
   summary?: AnalysisStreamSummary;
   health?: StreamHealthEntry;
   estimate?: StorageEstimatePerStream;
+  /** Set from the streams list: "video" for video streams, "derived" for their audio companion. */
+  kind?: "video" | "derived";
 }
 
 /**
@@ -127,6 +129,8 @@ function groupRows(
   for (const stream of ordered) {
     const row = byFolder.get(stream.folder);
     if (!row) continue;
+    if (stream.kind === "video") row.kind = "video";
+    else if (stream.derived_from != null) row.kind = "derived";
     const last = groups[groups.length - 1];
     if (last && last.country === stream.country) last.rows.push(row);
     else groups.push({ country: stream.country, rows: [row] });
@@ -260,7 +264,19 @@ export default function RecordingsHealth() {
                       ) : null}
                       {group.rows.map((row) => (
                       <Table.Tr key={row.folder}>
-                        <Table.Td>{row.name}</Table.Td>
+                        <Table.Td>
+                          {row.name}
+                          {row.kind && (
+                            <Badge
+                              ml="xs"
+                              size="xs"
+                              variant="light"
+                              data-testid="kind-badge"
+                            >
+                              {row.kind === "video" ? "Video" : "Audio from video"}
+                            </Badge>
+                          )}
+                        </Table.Td>
                         <Table.Td>{row.summary?.total_hours ?? "—"}</Table.Td>
                         <Table.Td>
                           {row.summary

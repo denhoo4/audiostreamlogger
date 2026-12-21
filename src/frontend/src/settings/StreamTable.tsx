@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { Fragment, useEffect, useState } from "react";
 import {
   ActionIcon,
   Alert,
@@ -38,6 +38,8 @@ import {
   updateStream,
   type Codec,
   type DeletionImpact,
+  type ResolverConfig,
+  type SourceType,
   type StreamInput,
   type StreamRecord,
   type StreamTestResult,
@@ -47,6 +49,10 @@ import { moveWithinCountry, orderCountries } from "./country-order";
 import { deriveFolder } from "./derive-folder";
 import { AsyncState, Panel } from "../ui";
 import classes from "./StreamTable.module.css";
+import {
+  describeVideoProbe,
+  retentionEstimateText,
+} from "./video-format";
 
 /**
  * Valid recording-quality combinations per codec, mirroring the api allowlist
@@ -110,6 +116,39 @@ function qualityLabel(row: {
   if (row.bit_depth != null) return `${row.codec} ${row.bit_depth}-bit`;
   if (row.bitrate_kbps != null) return `${row.codec} @ ${row.bitrate_kbps}`;
   return row.codec;
+}
+
+/** Rows shown as own lines: derived audio rows are nested under their video stream. */
+function primaryRows(rows: StreamRecord[]): StreamRecord[] {
+  return rows.filter((r) => r.derived_from == null);
+}
+
+/** Payload for create/update: video bodies must not carry codec/bitrate/bit-depth (API rejects them). */
+function toPayload(draft: StreamInput, folder: string): StreamInput {
+  if (draft.kind !== "video") return { ...draft, folder };
+  const { codec: _c, bitrate_kbps: _b, bit_depth: _d, ...rest } = draft;
+  void _c;
+  void _b;
+  void _d;
+  return { ...rest, folder } as unknown as StreamInput;
+}
+
+/** Video drafts: normalise resolver_config (only meaningful for the NPO source). */
+function withResolver(draft: StreamInput): StreamInput {
+  if (draft.kind !== "video") return draft;
+  return {
+    ...draft,
+    resolver_config:
+      draft.source_type === "npo" ? cleanResolver(draft.resolver_config) : null,
+  };
+}
+
+/** resolver_config with empty fields dropped; null when nothing is set. */
+function cleanResolver(cfg: ResolverConfig | null | undefined): ResolverConfig | null {
+  const out: ResolverConfig = {};
+  if (cfg?.profileName?.trim()) out.profileName = cfg.profileName.trim();
+  if (cfg?.drmType?.trim()) out.drmType = cfg.drmType.trim();
+  return Object.keys(out).length > 0 ? out : null;
 }
 
 /** Read-view label for a row's retention override, 'global' when unset. */
@@ -333,6 +372,13 @@ export default function StreamTable() {
         bitrate_kbps: stream.bitrate_kbps,
         bit_depth: stream.bit_depth,
         retention_hours: stream.retention_hours,
+        ...(stream.kind === "video"
+          ? {
+              kind: "video" as const,
+              source_type: stream.source_type ?? "hls",
+              resolver_config: stream.resolver_config ?? null,
+            }
+          : {}),
       },
     });
     setFormError(null);
@@ -408,6 +454,30 @@ export default function StreamTable() {
     }
   }
 
+  /** Switch a NEW row between audio and video, resetting the kind-specific fields. */
+  function handleKindChange(kind: "audio" | "video") {
+    clearTest();
+    if (kind === "video") {
+      patchDraft({
+        kind: "video",
+        source_type: "hls",
+        resolver_config: null,
+        codec: "aac",
+        bitrate_kbps: null,
+        bit_depth: null,
+      });
+    } else {
+      patchDraft({
+        kind: undefined,
+        source_type: undefined,
+        resolver_config: undefined,
+        codec: EMPTY_FORM.codec,
+        bitrate_kbps: EMPTY_FORM.bitrate_kbps,
+        bit_depth: EMPTY_FORM.bit_depth,
+      });
+    }
+  }
+
   /**
    * Run the advisory reachability probe for the draft's url. NON-BLOCKING:
    * this never saves and never blocks Save; it only shows an inline reachable /
@@ -419,6 +489,16 @@ export default function StreamTable() {
     setTesting(true);
     clearTest();
     try {
+      const draft = editing?.draft;
+      if (draft?.kind === "video") {
+        const result = await testStreamUrl(url, {
+          kind: "video",
+          source_type: draft.source_type ?? "hls",
+          resolver_config: cleanResolver(draft.resolver_config),
+        });
+        setTestResult(result);
+        return;
+      }
       const result = await testStreamUrl(url);
       setTestResult(result);
       if (result.suggested) prefillFromSuggestion(result.suggested);
@@ -449,7 +529,7 @@ export default function StreamTable() {
           editing.draft.name,
           streams.map((s) => s.folder),
         );
-        await createStream({ ...editing.draft, folder });
+        await createStream(toPayload(withResolver(editing.draft), folder));
         if (collided) {
           setFolderNotice(
             `Folder name already in use — saved as “${folder}”.`,
@@ -457,11 +537,14 @@ export default function StreamTable() {
         }
       } else {
         const original = streams.find((s) => s.id === editing.id);
-        await updateStream(editing.id, {
-          ...editing.draft,
-          // Keep the STORED folder verbatim; never re-derive on a name edit.
-          folder: original ? original.folder : editing.draft.folder,
-        });
+        await updateStream(
+          editing.id,
+          toPayload(
+            withResolver(editing.draft),
+            // Keep the STORED folder verbatim; never re-derive on a name edit.
+            original ? original.folder : editing.draft.folder,
+          ),
+        );
       }
       cancelEdit();
       await refresh();
@@ -541,6 +624,18 @@ export default function StreamTable() {
     if (!editing) return null;
     const draft = editing.draft;
     const opt = codecOption(draft.codec);
+    const isVideo = draft.kind === "video";
+    const isNpo = isVideo && draft.source_type === "npo";
+    const existingRow =
+      typeof editing.id === "number"
+        ? streams.find((r) => r.id === editing.id)
+        : undefined;
+    const knownKbps =
+      testResult?.video?.bitrate_kbps ??
+      (typeof existingRow?.probe_json?.bitrate_kbps === "number"
+        ? (existingRow.probe_json.bitrate_kbps as number)
+        : null);
+    const detected = isVideo ? describeVideoProbe(testResult?.video) : null;
     return (
       <>
         {/* No star control while editing (placeholder kept first for alignment). */}
@@ -562,14 +657,60 @@ export default function StreamTable() {
         </Table.Td>
         <Table.Td>
           <Stack gap="xs">
+            {isVideo && (
+              <NativeSelect
+                aria-label="Source type"
+                value={draft.source_type ?? "hls"}
+                onChange={(e) => {
+                  patchDraft({ source_type: e.currentTarget.value as SourceType });
+                  clearTest();
+                }}
+                data={[
+                  { value: "hls", label: "Direct HLS" },
+                  { value: "npo", label: "NPO radio page" },
+                ]}
+              />
+            )}
             <TextInput
-              aria-label="URL"
+              aria-label={isVideo ? (isNpo ? "Page URL" : "Stream URL") : "URL"}
               value={draft.url}
               onChange={(e) => {
                 patchDraft({ url: e.currentTarget.value });
                 clearTest();
               }}
             />
+            {isNpo && (
+              <Group gap="xs" wrap="nowrap">
+                <TextInput
+                  aria-label="Profile name"
+                  placeholder="Profile name (default hls)"
+                  value={draft.resolver_config?.profileName ?? ""}
+                  onChange={(e) => {
+                    patchDraft({
+                      resolver_config: {
+                        ...draft.resolver_config,
+                        profileName: e.currentTarget.value,
+                      },
+                    });
+                    clearTest();
+                  }}
+                />
+                <TextInput
+                  aria-label="DRM type"
+                  placeholder="DRM type (default unencrypted)"
+                  value={draft.resolver_config?.drmType ?? ""}
+                  onChange={(e) => {
+                    patchDraft({
+                      resolver_config: {
+                        ...draft.resolver_config,
+                        drmType: e.currentTarget.value,
+                      },
+                    });
+                    clearTest();
+                  }}
+                />
+              </Group>
+            )}
             <Group gap="xs" wrap="nowrap">
               <Button
                 type="button"
@@ -592,6 +733,7 @@ export default function StreamTable() {
                       {testResult.contentType
                         ? ` (${testResult.contentType})`
                         : ""}
+                      {detected ? ` · Detected: ${detected}` : ""}
                     </Text>
                   ) : (
                     <Text size="xs" c="red">
@@ -605,6 +747,26 @@ export default function StreamTable() {
         </Table.Td>
         <Table.Td>
           <Stack gap="xs">
+            {isNew && (
+              <NativeSelect
+                aria-label="Kind"
+                value={isVideo ? "video" : "audio"}
+                onChange={(e) =>
+                  handleKindChange(e.currentTarget.value as "audio" | "video")
+                }
+                data={[
+                  { value: "audio", label: "Audio" },
+                  { value: "video", label: "Video" },
+                ]}
+              />
+            )}
+            {isVideo && (
+              <Text size="xs" c="dimmed">
+                Stream copy: stored in the source format
+                {detected ? ` (${detected})` : ""}
+              </Text>
+            )}
+            {!isVideo && (<>
             <NativeSelect
               aria-label="Codec"
               value={draft.codec}
@@ -641,10 +803,15 @@ export default function StreamTable() {
                 }))}
               />
             )}
+            </>)}
             <NumberInput
               aria-label="Retention (hours)"
               placeholder="Global"
-              description="Retention (hours); empty = global"
+              description={
+                isVideo
+                  ? retentionEstimateText(knownKbps, draft.retention_hours)
+                  : "Retention (hours); empty = global"
+              }
               min={1}
               max={8760}
               allowDecimal={false}
@@ -824,9 +991,9 @@ export default function StreamTable() {
                         </Group>
                         </Table.Th>
                       </Table.Tr>
-                      {group.rows.map((s, rowIndex) => {
+                      {primaryRows(group.rows).map((s, rowIndex, primary) => {
                     const isFirstInGroup = rowIndex === 0;
-                    const isLastInGroup = rowIndex === group.rows.length - 1;
+                    const isLastInGroup = rowIndex === primary.length - 1;
                     const isDefault = s.folder === defaultFolder;
                     const isEditingThis =
                       editing !== null && editing.id === s.id;
@@ -837,8 +1004,13 @@ export default function StreamTable() {
                         </Table.Tr>
                       );
                     }
+                    const isVideoRow = s.kind === "video";
+                    const derivedRow = isVideoRow
+                      ? streams.find((d) => d.derived_from === s.id)
+                      : undefined;
                     return (
-                      <Table.Tr key={s.id}>
+                      <Fragment key={s.id}>
+                      <Table.Tr>
                         <Table.Td>
                           <Tooltip
                             label={isDefault ? "Default stream" : "Set as default"}
@@ -873,7 +1045,23 @@ export default function StreamTable() {
                           </Tooltip>
                         </Table.Td>
                         <Table.Td>
-                          <Text size="sm">{qualityLabel(s)}</Text>
+                          {isVideoRow ? (
+                            <>
+                              <Text size="sm">Video (stream copy)</Text>
+                              <Text size="xs" c="dimmed" data-testid="detected-video">
+                                {[
+                                  typeof s.probe_json?.container === "string"
+                                    ? s.probe_json.container
+                                    : s.video_container,
+                                  describeVideoProbe(s.probe_json),
+                                ]
+                                  .filter(Boolean)
+                                  .join(" · ") || "Not detected yet (use Test)"}
+                              </Text>
+                            </>
+                          ) : (
+                            <Text size="sm">{qualityLabel(s)}</Text>
+                          )}
                           <Text size="xs" c="dimmed">
                             Retention: {retentionLabel(s.retention_hours)}
                           </Text>
@@ -927,6 +1115,20 @@ export default function StreamTable() {
                           </Group>
                         </Table.Td>
                       </Table.Tr>
+                      {derivedRow && (
+                        <Table.Tr data-testid="derived-row">
+                          <Table.Td />
+                          <Table.Td colSpan={COLSPAN - 1} className={classes.derivedCell}>
+                            <Text size="sm" c="dimmed">
+                              ↳ Audio version of {s.name}
+                            </Text>
+                            <Text size="xs" c="dimmed">
+                              Audio track of the video recording, read-only ({derivedRow.folder})
+                            </Text>
+                          </Table.Td>
+                        </Table.Tr>
+                      )}
+                      </Fragment>
                     );
                   })}
                   </Table.Tbody>

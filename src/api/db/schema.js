@@ -38,7 +38,7 @@ CREATE TABLE IF NOT EXISTS users (
 const JOBS_TABLE = `
 CREATE TABLE IF NOT EXISTS jobs (
   id             INTEGER PRIMARY KEY AUTOINCREMENT,
-  type           TEXT    NOT NULL CHECK (type IN ('cleaner','peakfilegenerator','reconcile')),
+  type           TEXT    NOT NULL CHECK (type IN ('cleaner','peakfilegenerator','reconcile','videofinalize')),
   trigger_source TEXT    NOT NULL CHECK (trigger_source IN ('manual','schedule')),
   status         TEXT    NOT NULL DEFAULT 'pending'
                    CHECK (status IN ('pending','running','done','failed','skipped')),
@@ -59,7 +59,7 @@ CREATE INDEX IF NOT EXISTS idx_jobs_created ON jobs (created_at, id);
 
 const SCHEDULES_TABLE = `
 CREATE TABLE IF NOT EXISTS schedules (
-  type        TEXT    PRIMARY KEY CHECK (type IN ('cleaner','peakfilegenerator','reconcile')),
+  type        TEXT    PRIMARY KEY CHECK (type IN ('cleaner','peakfilegenerator','reconcile','videofinalize')),
   enabled     INTEGER NOT NULL DEFAULT 1 CHECK (enabled IN (0,1)),
   frequency   TEXT    NOT NULL DEFAULT 'hourly'
                 CHECK (frequency IN ('hourly','daily','weekly')),
@@ -229,11 +229,66 @@ function migrateStreamsRetention(db) {
 }
 
 /**
+ * Guarded in-place migration for the video logger columns on `streams`
+ * (kind, source_type, resolver_config, derived_from, video_container,
+ * probe_json). Purely additive: every existing row becomes kind='audio',
+ * source_type='hls'. Each column is guarded on its own so a half-applied
+ * migration self-heals on the next boot.
+ */
+function migrateVideoColumns(db) {
+    const cols = db.prepare('PRAGMA table_info(streams)').all();
+    const has = (name) => cols.some((c) => c.name === name);
+    if (!has('kind')) {
+        db.exec(
+            "ALTER TABLE streams ADD COLUMN kind TEXT NOT NULL DEFAULT 'audio' CHECK (kind IN ('audio','video'))"
+        );
+    }
+    if (!has('source_type')) {
+        db.exec(
+            "ALTER TABLE streams ADD COLUMN source_type TEXT NOT NULL DEFAULT 'hls' CHECK (source_type IN ('hls','npo'))"
+        );
+    }
+    if (!has('resolver_config')) {
+        db.exec('ALTER TABLE streams ADD COLUMN resolver_config TEXT');
+    }
+    if (!has('derived_from')) {
+        db.exec('ALTER TABLE streams ADD COLUMN derived_from INTEGER');
+    }
+    if (!has('video_container')) {
+        db.exec('ALTER TABLE streams ADD COLUMN video_container TEXT');
+    }
+    if (!has('probe_json')) {
+        db.exec('ALTER TABLE streams ADD COLUMN probe_json TEXT');
+    }
+}
+
+/**
+ * Guarded in-place migration for the per-hour video facts on `recordings`
+ * (width, height, video_codec, av_offset_ms). All nullable, no backfill.
+ */
+function migrateRecordingsVideoColumns(db) {
+    const cols = db.prepare('PRAGMA table_info(recordings)').all();
+    const has = (name) => cols.some((c) => c.name === name);
+    if (!has('width')) {
+        db.exec('ALTER TABLE recordings ADD COLUMN width INTEGER');
+    }
+    if (!has('height')) {
+        db.exec('ALTER TABLE recordings ADD COLUMN height INTEGER');
+    }
+    if (!has('video_codec')) {
+        db.exec('ALTER TABLE recordings ADD COLUMN video_codec TEXT');
+    }
+    if (!has('av_offset_ms')) {
+        db.exec('ALTER TABLE recordings ADD COLUMN av_offset_ms INTEGER');
+    }
+}
+
+/**
  * Guarded table-rebuild migration: DBs created before the 'reconcile' job type
- * existed carry a `type CHECK` without it on `jobs` and `schedules`, and
+ * existed (and later 'videofinalize') carry a `type CHECK` without it on `jobs` and `schedules`, and
  * `CREATE TABLE IF NOT EXISTS` never updates it (so seedJobConfig's
  * INSERT OR IGNORE silently dropped the reconcile schedule). When the stored
- * DDL lacks 'reconcile', rebuild the table to the current DDL in one
+ * DDL lacks the newest type ('videofinalize'), rebuild the table to the current DDL in one
  * transaction (SQLite's create-new/copy/drop/rename procedure), preserving all
  * rows, ids and the AUTOINCREMENT sequence. A second call is a no-op. Nothing
  * references these tables, so foreign_keys needs no toggling. Does NOT touch
@@ -263,7 +318,7 @@ function migrateJobTypeCheck(db) {
                 "SELECT sql FROM sqlite_master WHERE type='table' AND name=?"
             )
             .get(t.name);
-        if (!row || row.sql.includes('reconcile')) {
+        if (!row || row.sql.includes('videofinalize')) {
             continue;
         }
         const tmp = `${t.name}_new`;
@@ -396,6 +451,7 @@ function applySchema(db) {
     migrateStreamsSortOrder(db);
     migrateStreamsQuality(db);
     migrateStreamsRetention(db);
+    migrateVideoColumns(db);
     db.exec(USERS_TABLE);
     db.exec(JOBS_TABLE);
     db.exec(SCHEDULES_TABLE);
@@ -406,6 +462,7 @@ function applySchema(db) {
     db.exec(APP_CONFIG_TABLE);
     db.exec(RECORDINGS_TABLE);
     migrateRecordingsGapFlag(db);
+    migrateRecordingsVideoColumns(db);
     db.exec(RECORDINGS_FOLDER_DATE_INDEX);
     db.exec(RECORDINGS_DATE_INDEX);
     db.exec(NOTIFICATION_INCIDENTS_TABLE);
@@ -417,6 +474,8 @@ module.exports = {
     migrateStreamsSortOrder,
     migrateStreamsQuality,
     migrateStreamsRetention,
+    migrateVideoColumns,
+    migrateRecordingsVideoColumns,
     migrateRecordingsGapFlag,
     migrateJobTypeCheck,
     migrateAppUsers,

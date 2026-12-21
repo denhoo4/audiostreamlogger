@@ -351,3 +351,8 @@ test('classifyResponse is a pure, independently testable helper', () => {
         true
     );
 });
+test('classifyResponse: a DASH manifest content-type gets the DASH message', () => {
+    const r = classifyResponse({ status: 200, headers: { 'content-type': 'application/dash+xml' } });
+    assert.strictEqual(r.reachable, false);
+    assert.strictEqual(r.detail, 'DASH is not supported, use the HLS (.m3u8) variant');
+});

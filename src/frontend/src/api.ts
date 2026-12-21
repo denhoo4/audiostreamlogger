@@ -6,6 +6,15 @@ import { userFetch } from "./auth/unauthorized";
 
 /** Audio codec of a stream's recordings; the on-disk file extension equals the codec. */
 export type Codec = "mp3" | "opus" | "aac" | "flac";
+/** Stream kind: audio loggers (default) or video loggers with a derived audio companion. */
+export type StreamKind = "audio" | "video";
+/** How the stream URL is turned into a recordable URL. */
+export type SourceType = "hls" | "npo";
+/** Optional resolver settings for source_type "npo". */
+export interface ResolverConfig {
+  profileName?: string;
+  drmType?: string;
+}
 
 /** A single stream as returned by GET /api/settings (public player selector). */
 export interface Stream {
@@ -14,6 +23,10 @@ export interface Stream {
   folder: string;
   url: string;
   codec: Codec;
+  /** Absent on pre-video servers: treat as "audio". */
+  kind?: StreamKind;
+  /** Folder holding the audio files: the derived "<folder>-audio" for video streams, else folder. */
+  audio_folder?: string;
 }
 
 /**
@@ -33,6 +46,16 @@ export interface StreamRecord {
   bit_depth: number | null;
   /** Per-stream retention override in hours; null = use the global log_retention. */
   retention_hours: number | null;
+  kind?: StreamKind;
+  source_type?: SourceType;
+  resolver_config?: ResolverConfig | null;
+  /** Id of the video stream this derived audio row belongs to. */
+  derived_from?: number | null;
+  video_container?: string | null;
+  /** Last detected source properties (video: see VideoProbeSummary plus bitrate_kbps). */
+  probe_json?: Record<string, unknown> | null;
+  /** Present on the create response of a video stream. */
+  derived?: { id: number; folder: string };
   sort_order: number;
   created_at: string;
   updated_at: string;
@@ -49,7 +72,8 @@ export type StreamInput = Pick<
   | "bitrate_kbps"
   | "bit_depth"
   | "retention_hours"
->;
+> &
+  Partial<Pick<StreamRecord, "kind" | "source_type" | "resolver_config">>;
 
 /** Shape of GET /auth/me. */
 export interface AuthState {
@@ -60,7 +84,7 @@ export interface AuthState {
 /** A job row as returned by GET /api/jobs and the SSE stream (requireAuth). */
 export interface JobRecord {
   id: number;
-  type: "cleaner" | "peakfilegenerator" | "reconcile";
+  type: "cleaner" | "peakfilegenerator" | "reconcile" | "videofinalize";
   trigger_source: "manual" | "schedule";
   status: "pending" | "running" | "done" | "failed" | "skipped";
   output: string;
@@ -71,7 +95,7 @@ export interface JobRecord {
 
 /** A schedule row as returned by GET /api/schedules (requireAuth). */
 export interface ScheduleRecord {
-  type: "cleaner" | "peakfilegenerator" | "reconcile";
+  type: "cleaner" | "peakfilegenerator" | "reconcile" | "videofinalize";
   enabled: 0 | 1;
   frequency: "hourly" | "daily" | "weekly";
   minute: number;
@@ -432,6 +456,45 @@ export function audioUrl(
   return cacheBust === undefined ? base : `${base}?t=${cacheBust}`;
 }
 
+/** Response of GET /api/video/hour. */
+export interface VideoHourInfo {
+  available: boolean;
+  final: boolean;
+  url?: string;
+  file?: string;
+  ext?: string;
+  container?: string;
+  duration_seconds?: number | null;
+  size_bytes?: number | null;
+  width?: number | null;
+  height?: number | null;
+  video_codec?: string | null;
+  /** start_time of the audio stream in the final video file, in ms (>= 0). */
+  av_offset_ms?: number | null;
+  status?: string;
+}
+/** GET /api/video/hour?folder&date&hour (requireUser). `folder` is the VIDEO folder. */
+export async function getVideoHour(
+  folder: string,
+  year: string,
+  month: string,
+  day: string,
+  hour: string,
+): Promise<VideoHourInfo> {
+  const qs = new URLSearchParams({ folder, date: `${year}-${month}-${day}`, hour });
+  const res = await userFetch(`${window.location.origin}/api/video/hour?${qs.toString()}`, {
+    credentials: "same-origin",
+  });
+  if (!res.ok) {
+    throw await toApiError(res);
+  }
+  return (await res.json()) as VideoHourInfo;
+}
+/** Absolute URL for a `/video/...` path returned by getVideoHour (optional cache bust). */
+export function videoUrl(path: string, cacheBust?: number): string {
+  const base = path.startsWith("http") ? path : `${window.location.origin}${path}`;
+  return cacheBust === undefined ? base : `${base}?t=${cacheBust}`;
+}
 /**
  * URL of the precomputed peaks JSON for a given folder + date/hour. Only PAST
  * hours have a stable peaks file; the current Amsterdam hour is decoded
@@ -824,7 +887,24 @@ export interface StreamTestSuggestion {
  * editor pre-fills on a successful Test (always the mp3/192 fallback when
  * nothing was detected). All optional so a pre-feature server is unaffected.
  */
+export interface VideoProbeSummary {
+  videoCodec: string | null;
+  profile?: string | null;
+  width: number | null;
+  height: number | null;
+  fps: number | null;
+  audioCodec: string | null;
+  sampleRate?: number | null;
+  channels?: number | null;
+  container?: string;
+  audioExt?: string | null;
+  otherStreams?: { type: string; codec: string }[];
+  bitrate_kbps?: number | null;
+  browserPlayable?: boolean;
+  warnings?: string[];
+}
 export interface StreamTestResult {
+  video?: VideoProbeSummary;
   reachable: boolean;
   status?: number;
   contentType?: string;
@@ -842,12 +922,15 @@ export interface StreamTestResult {
  * non-http(s) url surfaces the backend's 400 {error, field:'url'} as an
  * ApiError (same pattern as createStream/putTitle).
  */
-export async function testStreamUrl(url: string): Promise<StreamTestResult> {
+export async function testStreamUrl(
+  url: string,
+  opts: { kind?: StreamKind; source_type?: SourceType; resolver_config?: ResolverConfig | null } = {},
+): Promise<StreamTestResult> {
   const res = await fetch(`${window.location.origin}/api/streams/test-url`, {
     method: "POST",
     credentials: "same-origin",
     headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ url }),
+    body: JSON.stringify({ url, ...opts }),
   });
   if (!res.ok) {
     throw await toApiError(res);

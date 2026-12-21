@@ -11,6 +11,7 @@ services:
     stop_grace_period: 15s
     volumes:
       - ./audio:/usr/src/app/audio
+      - ./video:/usr/src/app/video
       # DELIBERATE OVERRIDE of the :ro requirement (FEAT-002): the recorder now
       # opens its own read-write DatabaseSync handle (src/recorder/recordings-db.js)
       # to write recordings rows for each hour it captures (status
@@ -43,6 +44,7 @@ services:
     restart: unless-stopped
     volumes:
       - ./audio:/usr/src/app/audio
+      - ./video:/usr/src/app/video
       # DELIBERATE OVERRIDE of the :ro requirement (design §2.1/§4): the worker
       # opens its own read-write DatabaseSync handle to flip job status
       # (pending->running->done|failed, skip marking, boot stale-lock reclaim),
@@ -81,6 +83,7 @@ services:
     restart: unless-stopped
     volumes:
       - ./audio:/usr/src/app/audio
+      - ./video:/usr/src/app/video
       - ./data:/usr/src/app/data
     environment:
       - TZ=Europe/Amsterdam
@@ -113,6 +116,7 @@ services:
     volumes:
       # nginx serves recorded audio straight from the shared volume (read-only).
       - ./audio:/usr/src/app/audio:ro
+      - ./video:/usr/src/app/video:ro
     ports:
       - "${PORT:-9703}:80"
     environment:

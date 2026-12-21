@@ -23,11 +23,11 @@
  */
 const fs = require('fs');
 const path = require('path');
-const { parseRecordingParts, isIgnoredEntry } = require('../filename-utils');
+const { parseRecordingParts, isIgnoredEntry, VIDEO_EXTS } = require('../filename-utils');
 const { splitStamp, upsertRecordingRow, updateRecordingRow, deleteRecordingBySlot } =
     require('../recordings-db');
 const { reconcilePlan } = require('../reconcile-planner');
-const { AUDIO_DIR } = require('./paths');
+const { AUDIO_DIR, VIDEO_DIR } = require('./paths');
 
 // Allowlisted recording extensions the scan picks up (FEAT-002). Same set as
 // the peakfilegenerator; the scanned entry's file_path carries the true name so
@@ -53,9 +53,9 @@ function currentHourStamp(now) {
  * read failure throws -> the job fails; a per-folder read failure is logged and
  * that folder skipped; a filename with no date pattern is skipped (logged).
  */
-function scanAudioTree(log) {
+function scanAudioTree(log, rootDir = AUDIO_DIR, exts = AUDIO_EXTS) {
     const scanned = [];
-    const topEntries = fs.readdirSync(AUDIO_DIR, { withFileTypes: true });
+    const topEntries = fs.readdirSync(rootDir, { withFileTypes: true });
     topEntries
         .filter((dirent) => dirent.isDirectory())
         // Skip the recorder's hidden `.inprogress` work dir (and any other
@@ -63,7 +63,7 @@ function scanAudioTree(log) {
         .filter((dirent) => !isIgnoredEntry(dirent.name))
         .forEach((dirent) => {
             const folder = dirent.name;
-            const folderPath = path.join(AUDIO_DIR, folder);
+            const folderPath = path.join(rootDir, folder);
 
             let files;
             try {
@@ -75,7 +75,7 @@ function scanAudioTree(log) {
 
             files
                 .filter((file) => !isIgnoredEntry(file))
-                .filter((file) => AUDIO_EXTS.has(path.extname(file)))
+                .filter((file) => exts.has(path.extname(file)))
                 .forEach((file) => {
                     const parts = parseRecordingParts(file);
                     if (parts === null) {
@@ -100,6 +100,27 @@ function scanAudioTree(log) {
 }
 
 /**
+ * Video tree scan. A `.ts` and its final `.mp4`/`.mkv` of the same slot+part can
+ * coexist mid-finalise: only the final one is kept, so the .ts -> .mp4 rename is
+ * one slot whose file_path is updated (never a delete plus an insert). Returns
+ * { scanned, ok } where ok=false means the video dir is missing/unreadable.
+ */
+function scanVideoTree(log) {
+    let files;
+    try {
+        files = scanAudioTree(log, VIDEO_DIR, VIDEO_EXTS);
+    } catch (err) {
+        if (err.code !== 'ENOENT') {
+            log.push(`Error reading video directory ${VIDEO_DIR}: ${err.message}`);
+        }
+        return { scanned: [], ok: false };
+    }
+    const key = (f) => `${f.folder}|${f.date}|${f.hour}|${f.part}`;
+    const hasFinal = new Set(files.filter((f) => !f.file_path.endsWith('.ts')).map(key));
+    return { scanned: files.filter((f) => !f.file_path.endsWith('.ts') || !hasFinal.has(key(f))), ok: true };
+}
+
+/**
  * Run the reconcile once. Returns a summary string on success; a top-level
  * unreadable AUDIO_DIR throws -> failed.
  */
@@ -111,12 +132,25 @@ function runReconcile(db) {
 
     // A top-level unreadable audio dir throws -> the job fails.
     const scanned = scanAudioTree(log);
+    const video = scanVideoTree(log);
+    scanned.push(...video.scanned);
 
-    const existingRows = db
+    let existingRows = db
         .prepare(
             'SELECT stream_folder, date, hour, status, segment_count, file_path FROM recordings'
         )
         .all();
+    if (!video.ok) {
+        // No readable video dir: leave the rows of video streams alone instead of
+        // removing them as "file gone".
+        let videoFolders = new Set();
+        try {
+            videoFolders = new Set(db.prepare("SELECT folder FROM streams WHERE kind = 'video'").all().map((r) => r.folder));
+        } catch {
+            /* old schema: no video streams */
+        }
+        existingRows = existingRows.filter((r) => !videoFolders.has(r.stream_folder));
+    }
 
     const plan = reconcilePlan(existingRows, scanned, {
         currentStamp: currentHourStamp(new Date()),

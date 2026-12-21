@@ -184,10 +184,17 @@ router.post('/import', requireAuth, express.json({ limit: '5mb' }), (req, res) =
             bitrate_kbps: stream.bitrate_kbps,
             bit_depth: stream.bit_depth,
             retention_hours: stream.retention_hours,
+            kind: stream.kind,
+            source_type: stream.source_type,
+            resolver_config: stream.resolver_config,
         };
 
         try {
             const existing = getStreamByFolder(stream.folder);
+            if (existing && (existing.derived_from != null || existing.kind !== (stream.kind || 'audio'))) {
+                skipped.push({ folder: stream.folder, reason: 'folder in use by a stream of another kind' });
+                continue;
+            }
             if (existing) {
                 updateStream(existing.id, fields);
                 updated += 1;

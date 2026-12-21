@@ -2,7 +2,8 @@
  * Pure parser for recorded-audio filenames (no fs, no DB) — FEAT-001.
  *
  * The recorder's on-disk primary name is `<folder>-YYYY-MM-DD-HH.<ext>` where
- * `<ext>` is one of the allowlisted codecs (mp3/opus/aac/flac).
+ * `<ext>` is one of the allowlisted codecs (mp3/opus/aac/flac) or a video
+ * container (ts/mp4/mkv).
  *
  * FEAT-004: capture NO LONGER writes `.partN` files — the recorder finalises the
  * hidden `.inprogress/<stamp>/` fragments into a single `<folder>-<stamp>.<ext>`.
@@ -21,7 +22,7 @@
 // `<folder>-YYYY-MM-DD-HH` then either `.<ext>` or `.part<N>.<ext>`. The folder
 // segment is non-greedy up to the trailing date so folders may contain hyphens.
 const RECORDING_NAME_RE =
-    /^(.+)-(\d{4}-\d{2}-\d{2})-(\d{2})(?:\.part(\d+))?\.(mp3|opus|aac|flac)$/;
+    /^(.+)-(\d{4}-\d{2}-\d{2})-(\d{2})(?:\.part(\d+))?\.(mp3|opus|aac|flac|ts|mp4|mkv)$/;
 
 function parseRecordingFilename(name) {
     if (typeof name !== 'string') {
