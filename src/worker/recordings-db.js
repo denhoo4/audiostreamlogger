@@ -235,7 +235,51 @@ function deleteRecordingBySlot(db, { stream_folder, date, hour }) {
     return result.changes;
 }
 
+/**
+ * After a video hour was finalised (merged, cut, remuxed or just measured):
+ * point the hour's single row at the final file and store the measured
+ * duration/size/width/height/codec and av_offset_ms. INSERTs the row when it does
+ * not exist yet. Needs the FEAT-001 video columns (throws on an older schema).
+ */
+function updateVideoRecording(
+    db,
+    { folder, stamp, ext, durationSeconds, sizeBytes, width, height, videoCodec, avOffsetMs }
+) {
+    const split = splitStamp(stamp);
+    if (split === null) {
+        return false;
+    }
+    const { date, hour } = split;
+    withBusyRetry(() =>
+        db
+            .prepare(
+                `INSERT INTO recordings
+                   (stream_folder, date, hour, file_path, status, duration_seconds, size_bytes, segment_count,
+                    width, height, video_codec, av_offset_ms)
+                 VALUES (?, ?, ?, ?, 'complete', ?, ?, 1, ?, ?, ?, ?)
+                 ON CONFLICT (stream_folder, date, hour) DO UPDATE SET
+                   file_path        = excluded.file_path,
+                   status           = 'complete',
+                   duration_seconds = excluded.duration_seconds,
+                   size_bytes       = excluded.size_bytes,
+                   segment_count    = 1,
+                   width            = excluded.width,
+                   height           = excluded.height,
+                   video_codec      = excluded.video_codec,
+                   av_offset_ms     = excluded.av_offset_ms,
+                   updated_at       = datetime('now')`
+            )
+            .run(
+                folder, date, hour, `${folder}/${folder}-${stamp}.${ext}`,
+                durationSeconds ?? null, sizeBytes ?? null,
+                width ?? null, height ?? null, videoCodec ?? null, avOffsetMs ?? null
+            )
+    );
+    return true;
+}
+
 module.exports = {
+    updateVideoRecording,
     upsertRecordingMeta,
     upsertRecordingMetaBatch,
     updateRecordingAfterMerge,

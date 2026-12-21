@@ -20,6 +20,8 @@ const { planTick, applyPlan } = require('./claim');
 const { runCleaner } = require('./handlers/cleaner');
 const { runPeakfileGenerator } = require('./handlers/peakfilegenerator');
 const { runReconcile } = require('./handlers/reconcile');
+const { treatHoursClosed } = require('./hour-window');
+const { runVideoFinalize } = require('./handlers/videofinalize');
 
 const HEARTBEAT = '/tmp/heartbeat';
 const HEARTBEAT_MS = 5000;
@@ -32,6 +34,7 @@ const HANDLERS = {
     cleaner: runCleaner,
     peakfilegenerator: runPeakfileGenerator,
     reconcile: runReconcile,
+    videofinalize: runVideoFinalize,
 };
 
 function writeHeartbeat() {
@@ -271,6 +274,9 @@ function start() {
     const db = openDb();
     reclaimStaleRunning(db);
     log.info('worker OK');
+    if (treatHoursClosed()) {
+        log.warn('worker: TEST_TREAT_HOURS_CLOSED=1 is set, every hour counts as closed (test only, never use in production).');
+    }
 
     // Independent heartbeat timer — never coupled to the tick body. It writes
     // the /tmp/heartbeat file (compose healthcheck) AND a best-effort app_config
