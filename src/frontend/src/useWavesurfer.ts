@@ -45,6 +45,16 @@ export function formatTime(seconds: number): string {
   return `${m}:${String(rem).padStart(2, "0")}`;
 }
 
+/** Transport state carried between the audio player and the video view. */
+export interface PlaybackState {
+  /** Position in seconds. */
+  time: number;
+  /** Playback speed (1 = normal). */
+  rate: number;
+  /** Volume 0..1. */
+  volume: number;
+  playing: boolean;
+}
 export interface UseWavesurfer {
   containerRef: RefObject<HTMLDivElement | null>;
   currentTime: number;
@@ -80,6 +90,12 @@ export interface UseWavesurfer {
   playRegion: () => void;
   /** Current selection region bounds in seconds, or null if none. */
   getRegion: () => { start: number; end: number } | null;
+  /** Snapshot of position, speed, volume and play state (for the Audio/Video switch). */
+  getPlaybackState: () => PlaybackState;
+  /** Apply a (partial) state; `playing` true/false plays/pauses. Position is clamped to >= 0. */
+  setPlaybackState: (state: Partial<PlaybackState>) => void;
+  /** Mute/unmute the audio element (audio stays loaded while the video shows). */
+  setMuted: (muted: boolean) => void;
 }
 
 /**
@@ -402,6 +418,34 @@ export function useWavesurfer(): UseWavesurfer {
     return { start: region.start, end: region.end };
   }, []);
 
+  const getPlaybackState = useCallback((): PlaybackState => {
+    const ws = wsRef.current;
+    if (!ws) return { time: 0, rate: 1, volume: 1, playing: false };
+    return {
+      time: ws.getCurrentTime(),
+      rate: typeof ws.getPlaybackRate === "function" ? ws.getPlaybackRate() : 1,
+      volume: typeof ws.getVolume === "function" ? ws.getVolume() : 1,
+      playing: typeof ws.isPlaying === "function" ? ws.isPlaying() : false,
+    };
+  }, []);
+  const setPlaybackState = useCallback((state: Partial<PlaybackState>) => {
+    const ws = wsRef.current;
+    if (!ws) return;
+    playingRegionEndRef.current = null;
+    if (state.rate !== undefined && typeof ws.setPlaybackRate === "function") {
+      ws.setPlaybackRate(state.rate);
+    }
+    if (state.volume !== undefined && typeof ws.setVolume === "function") {
+      ws.setVolume(state.volume);
+    }
+    if (state.time !== undefined) ws.setTime(Math.max(0, state.time));
+    if (state.playing === true) void ws.play();
+    else if (state.playing === false) ws.pause();
+  }, []);
+  const setMuted = useCallback((muted: boolean) => {
+    const ws = wsRef.current;
+    if (ws && typeof ws.setMuted === "function") ws.setMuted(muted);
+  }, []);
   return {
     containerRef,
     currentTime,
@@ -421,5 +465,8 @@ export function useWavesurfer(): UseWavesurfer {
     deleteRegion,
     playRegion,
     getRegion,
+    getPlaybackState,
+    setPlaybackState,
+    setMuted,
   };
 }
