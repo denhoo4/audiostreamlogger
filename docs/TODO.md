@@ -119,12 +119,13 @@ See Recently done.
   reachable.
 - After adding: use the Test button, let one hour record, and check the hour length.
 
-### 8. Open Dependabot PRs
-`gh pr list` on 2026-12-15 showed #28 (frontend minor/patch group, 7 updates) and #22
-(`@testing-library/jest-dom` 7.0.1 -> 8.0.0, major). Follow the workflow in
-[HANDOVER.md](HANDOVER.md): apply locally with pinned versions, run the Docker tests
-and builds, push so Dependabot closes the PRs.
-
+### 8. Open Dependabot PRs (done locally 2026-10-23, push pending)
+All npm packages (api, frontend, recorder; worker has none) were moved to the newest
+stable versions, covering PRs #22, #29 and #30 (jest-dom 8.0.0 included). Docker base
+images (node:26, nginx:1.29) and GitHub Actions (v7) were already current.
+Held back: `jsdom` stays at 31.0.1 (31.1+ breaks 9 `App.test.tsx` calendar tests) and
+audiowaveform stays at 1.10.2 (1.10.3 has no .deb asset). Dependabot closes the PRs
+after the push. Details: `.agents/tasks/audiostreamlogger-deps-latest-2026-10-23/report.md`.
 ### 9. Verifications only a person can do
 - [ ] **Mobile current-hour seek (on-device check).** The live hour is a growing,
       header-less file whose media duration is unknown on mobile; the client now passes
