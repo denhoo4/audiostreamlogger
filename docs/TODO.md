@@ -231,6 +231,15 @@ content type would only make the Test misleading. Workaround: use the HLS varian
   resolver (direct, NPO, playlist files, page scan, token handling, SSRF guard),
   start backoff and the `source_failing` Telegram alert; closes the DASH message
   (item 10) and the failing-source backoff chores. See HISTORY.
+- 2026-10-23 (branch `fix/cleaner-video`, not pushed): report "the cleaner does not
+  remove video files" investigated. No bug reproduced: the cleaner already sweeps
+  `./video` and the derived `-audio` companion, and no video file was older than its
+  retention yet (video recording had started that day). Hardened: the recordings row of
+  an hour is now kept while any segment (`.mkv`, `.partN.mkv`) of that hour remains
+  on disk, and the cleaner log names both roots and prints a per-root summary
+  (`audio: N file(s) deleted ...`, `video: ...`). Regression tests added; read-only
+  `scripts/cleaner-dryrun.sh` shows what the cleaner would remove. Still open: stale
+  dotfiles (`.inprogress`) are never aged out, by design.
 - 2026-10-23 (branch `fix/delete-running-video-default`, not pushed): a stream that is
   recording can be deleted (the recorder stops its ffmpeg within about 5 s, the
   running hour is lost, the dialog warns about it), and a video stream opens in the

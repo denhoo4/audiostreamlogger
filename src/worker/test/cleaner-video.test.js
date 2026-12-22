@@ -94,3 +94,96 @@ test('an old schema without derived_from still applies per-stream overrides', ()
     cleaner.runCleaner(old2);
     assert.ok(fs.existsSync(p));
 });
+
+function row(folder, date, hour, status = 'complete') {
+    db.prepare(
+        'INSERT INTO recordings (stream_folder, date, hour, file_path, status) VALUES (?, ?, ?, ?, ?)'
+    ).run(folder, date, hour, `${folder}/${folder}-${date}-${hour}.mkv`, status);
+}
+const rowCount = (folder) =>
+    db.prepare('SELECT COUNT(*) AS n FROM recordings WHERE stream_folder = ?').get(folder).n;
+function fresh(root, folder, name) {
+    const dir = path.join(root, folder);
+    fs.mkdirSync(dir, { recursive: true });
+    const p = path.join(dir, name);
+    fs.writeFileSync(p, 'x');
+    return p;
+}
+
+test('expired .mkv, .partN.mkv, companion .aac/.json and both rows are removed together', () => {
+    db.prepare("INSERT INTO streams (id, folder) VALUES (1, 'tv')").run();
+    db.prepare("INSERT INTO streams (id, folder, derived_from) VALUES (2, 'tv-audio', 1)").run();
+    const files = [
+        old(videoDir, 'tv', 'tv-2020-01-01-00.mkv'),
+        old(videoDir, 'tv', 'tv-2020-01-01-00.part2.mkv'),
+        old(videoDir, 'tv', 'tv-2020-01-01-00.part3.mkv'),
+        old(audioDir, 'tv-audio', 'tv-audio-2020-01-01-00.aac'),
+        old(audioDir, 'tv-audio', 'tv-audio-2020-01-01-00.json'),
+    ];
+    row('tv', '2020-01-01', '00');
+    row('tv-audio', '2020-01-01', '00');
+    const out = cleaner.runCleaner(db);
+    for (const f of files) assert.ok(!fs.existsSync(f), `${f} removed`);
+    assert.strictEqual(rowCount('tv'), 0);
+    assert.strictEqual(rowCount('tv-audio'), 0);
+    assert.match(out, /audio: 2 file\(s\) deleted/);
+    assert.match(out, /video: 3 file\(s\) deleted/);
+});
+
+test('current-hour files and rows survive, even next to expired hours', () => {
+    db.prepare("INSERT INTO streams (id, folder) VALUES (1, 'tv')").run();
+    db.prepare("INSERT INTO streams (id, folder, derived_from) VALUES (2, 'tv-audio', 1)").run();
+    const liveV = fresh(videoDir, 'tv', 'tv-2099-01-01-10.mkv');
+    const liveA = fresh(audioDir, 'tv-audio', 'tv-audio-2099-01-01-10.aac');
+    const hidden = old(videoDir, 'tv', '.tv-2099-01-01-10.inprogress');
+    const oldV = old(videoDir, 'tv', 'tv-2020-01-01-00.mkv');
+    row('tv', '2099-01-01', '10', 'recording');
+    row('tv-audio', '2099-01-01', '10', 'recording');
+    row('tv', '2020-01-01', '00');
+    cleaner.runCleaner(db);
+    assert.ok(fs.existsSync(liveV) && fs.existsSync(liveA) && fs.existsSync(hidden));
+    assert.ok(!fs.existsSync(oldV));
+    assert.strictEqual(rowCount('tv'), 1);
+    assert.strictEqual(rowCount('tv-audio'), 1);
+});
+
+test('row stays while a fresh .part2.mkv of the same hour remains, and goes with the last file', () => {
+    db.prepare("INSERT INTO streams (id, folder) VALUES (1, 'tv')").run();
+    fs.mkdirSync(audioDir, { recursive: true });
+    const oldV = old(videoDir, 'tv', 'tv-2020-01-01-00.mkv');
+    const part2 = fresh(videoDir, 'tv', 'tv-2020-01-01-00.part2.mkv');
+    row('tv', '2020-01-01', '00');
+    cleaner.runCleaner(db);
+    assert.ok(!fs.existsSync(oldV));
+    assert.ok(fs.existsSync(part2));
+    assert.strictEqual(rowCount('tv'), 1, 'row kept: a segment is still on disk');
+    fs.utimesSync(part2, TEN_HOURS_AGO, TEN_HOURS_AGO);
+    cleaner.runCleaner(db);
+    assert.ok(!fs.existsSync(part2));
+    assert.strictEqual(rowCount('tv'), 0);
+});
+
+test('per-stream retention beats the global one for video and companion', () => {
+    // global 1 h; tv keeps 48 h; tv2 has no override
+    db.prepare("INSERT INTO streams (id, folder, retention_hours) VALUES (1, 'tv', 48)").run();
+    db.prepare("INSERT INTO streams (id, folder, derived_from) VALUES (2, 'tv-audio', 1)").run();
+    db.prepare("INSERT INTO streams (id, folder) VALUES (3, 'tv2')").run();
+    const keepV = old(videoDir, 'tv', 'tv-2020-01-01-00.mkv');
+    const keepA = old(audioDir, 'tv-audio', 'tv-audio-2020-01-01-00.json');
+    const goV = old(videoDir, 'tv2', 'tv2-2020-01-01-00.part2.mkv');
+    cleaner.runCleaner(db);
+    assert.ok(fs.existsSync(keepV) && fs.existsSync(keepA));
+    assert.ok(!fs.existsSync(goV));
+});
+
+test('retention shorter than the hour length (1 h) spares a file written 30 minutes ago', () => {
+    db.prepare("INSERT INTO streams (id, folder, retention_hours) VALUES (1, 'tv', 1)").run();
+    fs.mkdirSync(audioDir, { recursive: true });
+    const live = fresh(videoDir, 'tv', 'tv-2099-01-01-10.mkv');
+    const t = new Date(Date.now() - 30 * 60 * 1000);
+    fs.utimesSync(live, t, t);
+    row('tv', '2099-01-01', '10', 'recording');
+    cleaner.runCleaner(db);
+    assert.ok(fs.existsSync(live));
+    assert.strictEqual(rowCount('tv'), 1);
+});
