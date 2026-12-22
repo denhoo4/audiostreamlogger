@@ -278,7 +278,7 @@ describe("App video streams", () => {
     expect(wsState.muted).toBe(true);
     expect(wsLoads.length).toBe(1); // the waveform audio is still loaded
     expect(vid.paused).toBe(true); // no autoplay
-    expect(document.getElementById("createStartButton")).toBeNull();
+    expect(document.getElementById("createStartButton")).toBeDisabled();
   });
   it("stays in audio for a non-final (or live) hour and keeps the Video option disabled", async () => {
     videoInfo = { available: true, final: false, url: "/video/3fm_video/x.ts" };
@@ -330,8 +330,8 @@ describe("App video streams", () => {
     expect(wsState.playing).toBe(false);
     expect(wsState.muted).toBe(true);
     expect(screen.getByTestId("video-player").getAttribute("src")).toContain("/video/3fm_video/");
-    // selection tools are hidden in the video view
-    expect(document.getElementById("createStartButton")).toBeNull();
+    // selection tools stay visible but disabled in the video view
+    expect(document.getElementById("createStartButton")).toBeDisabled();
   });
   it("defaults to video again on the next Load after the user chose Audio", async () => {
     renderWithMantine(<App />);
@@ -362,6 +362,41 @@ describe("App video streams", () => {
     await waitFor(() => expect(screen.getByRole("radio", { name: "Video" })).toBeDisabled());
     expect(screen.getByRole("radio", { name: "Audio" })).toBeChecked();
   });
+  it("skip buttons seek the video by the same amount, clamped to the file, keeping play state and rate", async () => {
+    renderWithMantine(<App />);
+    await loadHour("09");
+    await waitFor(() => expect(screen.getByRole("radio", { name: "Video" })).toBeChecked());
+    const btn = (label: string) => screen.getByRole("button", { name: label });
+    for (const label of ["-1m", "-10s", "-1s", "+1s", "+10s", "+1m"]) expect(btn(label)).toBeEnabled();
+    Object.assign(vid, { time: 1000, rate: 1.5, paused: false });
+    fireEvent.click(btn("+1m"));
+    expect(vid.time).toBe(1060);
+    fireEvent.click(btn("-10s"));
+    expect(vid.time).toBe(1050);
+    fireEvent.click(btn("+1s"));
+    fireEvent.click(btn("-1s"));
+    expect(vid.time).toBe(1050);
+    vid.time = 5;
+    fireEvent.click(btn("-1m"));
+    expect(vid.time).toBe(0);
+    vid.time = 3595;
+    fireEvent.click(btn("+10s"));
+    expect(vid.time).toBe(3600);
+    expect(vid.rate).toBe(1.5);
+    expect(vid.paused).toBe(false);
+    // the wavesurfer audio is not touched
+    expect(wsState.time).not.toBe(3600);
+  });
+  it("play/pause button drives the video in video mode", async () => {
+    renderWithMantine(<App />);
+    await loadHour("09");
+    await waitFor(() => expect(screen.getByRole("radio", { name: "Video" })).toBeChecked());
+    await act(async () => {
+      fireEvent.click(screen.getByRole("button", { name: "Play" }));
+    });
+    expect(vid.paused).toBe(false);
+    expect(wsState.playing).toBe(false);
+  });
   it("switches Video -> Audio and carries the state back", async () => {
     renderWithMantine(<App />);
     await loadHour("09");
@@ -377,7 +412,7 @@ describe("App video streams", () => {
     expect(wsState.playing).toBe(true);
     expect(wsState.muted).toBe(false);
     expect(vid.paused).toBe(true);
-    expect(document.getElementById("createStartButton")).not.toBeNull();
+    expect(document.getElementById("createStartButton")).toBeEnabled();
   });
 
   it("keeps the video mode when another hour is loaded and points the video at the new file", async () => {

@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useRef, useState, type RefObject } from "react";
 import { videoUrl, type VideoHourInfo } from "./api";
-import { audioToVideoPosition, canSwitchToVideo, videoToAudioPosition } from "./media-switch";
+import { audioToVideoPosition, canSwitchToVideo, clampPosition, videoToAudioPosition } from "./media-switch";
 import type { PlaybackState } from "./useWavesurfer";
 
 export type MediaMode = "audio" | "video";
@@ -149,6 +149,29 @@ export function useMediaSwitch(
     if (v.getAttribute("src") !== next) v.src = next;
   }, [url]);
 
+  // Play state of the <video> (drives the shared play/pause button).
+  const [playing, setPlaying] = useState(false);
+  useEffect(() => {
+    const v = videoRef.current;
+    if (!v) return;
+    const sync = () => setPlaying(!v.paused);
+    v.addEventListener("play", sync);
+    v.addEventListener("pause", sync);
+    v.addEventListener("ended", sync);
+    sync();
+    return () => {
+      v.removeEventListener("play", sync);
+      v.removeEventListener("pause", sync);
+      v.removeEventListener("ended", sync);
+    };
+  }, [enabled]);
+  // Same behaviour as the audio skip buttons: relative jump clamped to the
+  // file (no hour change), play state and rate untouched.
+  const skip = useCallback((seconds: number) => {
+    const v = videoRef.current;
+    if (!v) return;
+    v.currentTime = clampPosition(v.currentTime + seconds, v.duration);
+  }, []);
   const togglePlay = useCallback(() => {
     const v = videoRef.current;
     if (!v) return;
@@ -156,7 +179,7 @@ export function useMediaSwitch(
     else v.pause();
   }, []);
 
-  return { videoRef, mode, switchTo, busy, canVideo, togglePlay };
+  return { videoRef, mode, switchTo, busy, canVideo, togglePlay, skip, playing };
 }
 
 /**

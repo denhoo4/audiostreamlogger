@@ -625,7 +625,6 @@ export default function App() {
           align="center"
           gap="sm"
           wrap="wrap"
-          style={videoMode ? { display: "none" } : undefined}
         >
           <Group
             justify="center"
@@ -640,7 +639,7 @@ export default function App() {
                 className="skip-button"
                 variant="default"
                 size="xs"
-                onClick={() => ws.skip(b.value)}
+                onClick={() => (videoMode ? media.skip(b.value) : ws.skip(b.value))}
               >
                 {b.label}
               </Button>
@@ -648,13 +647,13 @@ export default function App() {
           </Group>
           <ActionIcon
             id="playPauseButton"
-            aria-label={ws.isPlaying ? "Pause" : "Play"}
+            aria-label={(videoMode ? media.playing : ws.isPlaying) ? "Pause" : "Play"}
             variant="filled"
             size="lg"
             radius="xl"
-            onClick={() => ws.playPause()}
+            onClick={() => (videoMode ? media.togglePlay() : ws.playPause())}
           >
-            {ws.isPlaying ? (
+            {(videoMode ? media.playing : ws.isPlaying) ? (
               <IconPlayerPause size={20} />
             ) : (
               <IconPlayerPlay size={20} />
@@ -673,7 +672,7 @@ export default function App() {
                 className="skip-button"
                 variant="default"
                 size="xs"
-                onClick={() => ws.skip(b.value)}
+                onClick={() => (videoMode ? media.skip(b.value) : ws.skip(b.value))}
               >
                 {b.label}
               </Button>
@@ -771,11 +770,12 @@ export default function App() {
               Download video
             </Button>
           )}
-          {!videoMode && (<>
+          <Tooltip label="Not available in video mode" disabled={!videoMode} events={{ hover: true, focus: true, touch: true }}><Group justify="center" gap="sm" wrap="wrap" data-testid="selection-tools">
           <Button
             id="createStartButton"
             variant="default"
             size="xs"
+            disabled={videoMode}
             onClick={() => ws.selectionStart()}
           >
             Selection start
@@ -784,6 +784,7 @@ export default function App() {
             id="createEndButton"
             variant="default"
             size="xs"
+            disabled={videoMode}
             onClick={() => ws.selectionEnd()}
           >
             Selection end
@@ -792,6 +793,7 @@ export default function App() {
             id="deleteRegionButton"
             variant="default"
             size="xs"
+            disabled={videoMode}
             onClick={() => ws.deleteRegion()}
           >
             Clear selection
@@ -800,7 +802,7 @@ export default function App() {
             id="playRegionButton"
             variant="default"
             size="xs"
-            disabled={!selectionEnabled}
+            disabled={!selectionEnabled || videoMode}
             onClick={() => ws.playRegion()}
           >
             Play selection
@@ -810,12 +812,12 @@ export default function App() {
             variant="light"
             size="xs"
             leftSection={<IconScissors size={16} />}
-            disabled={!selectionEnabled}
+            disabled={!selectionEnabled || videoMode}
             onClick={handleDownloadSelection}
           >
             Download fragment
           </Button>
-          </>)}
+          </Group></Tooltip>
         </Group>
 
         <Text
