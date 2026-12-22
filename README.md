@@ -145,7 +145,7 @@ Telegram notifications for stream down, missing hour, full disk, failed job and
 unhealthy recorder, admin password). Full detail lives in
 [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md).
 
-## Video streams (local branch, not yet released)
+## Video streams
 Besides audio, a stream can be a **video** stream: an HLS URL (`Direct HLS`) or an
 NPO radio page (`NPO radio page`, resolved to a fresh stream URL for each
 recording; a direct `.m3u8` URL is used as is even if this type is chosen). On an HLS

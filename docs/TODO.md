@@ -10,7 +10,7 @@ see [HISTORY.md](HISTORY.md); for how the system fits together see
 
 Last updated: 2026-10-23 (running streams can be deleted, video view is the default after Load; video streams from a multi-variant HLS master, e.g. Radio 538 visual radio, map video and audio of the same variant; the NPO resolver passes direct .m3u8 URLs through; Video button enables itself after an hour is finalised; 63-minute recording trimmed to 60 minutes, chores worked
 off: stale `recording` rows, INFO log for the previous-hour kill, frontend README,
-Dependabot comment; video logger implemented on a local branch and verified end
+Dependabot comment; video logger on main (pushed 2026-10-23 as an interim release) and verified end
 to end in the isolated stack with the real NPO 3FM stream).
 
 ## Open now (most important first)
