@@ -602,7 +602,8 @@ section('4. mixed history: .mkv hours next to .mp4 hours, finalise and cleaner')
     for (const p of plan) {
         p.name = `${MIX}-${p.date}-${p.hour}.${p.ext}`;
         const mv = p.ext === 'mp4' ? ['-movflags', '+faststart'] : [];
-        const age = p.expired ? p.mtime - 3600 : p.mtime + 600;
+        // cleaner works on mtime: fresh = 30 min old, expired = older than the 2 h retention
+        const age = p.expired ? p.mtime - 3600 : Math.floor(Date.now() / 1000) - 1800;
         tool('sh', ['-c', `ffmpeg -v error -y -f lavfi -i testsrc2=size=640x360:rate=25 -f lavfi -i sine=frequency=330:sample_rate=48000 -t 40 -c:v libx264 -g 50 -pix_fmt yuv420p -c:a aac ${mv.join(' ')} /data/video/${MIX}/${p.name} && chmod -R a+rwX /data/video/${MIX} /data/audio/${MIX}-audio && touch -d @${age} /data/video/${MIX}/${p.name}`], { rw: true });
     }
     info(`planted: ${plan.map((p) => `${p.name}${p.expired ? ' (expired mtime)' : ''}`).join(', ')}`);

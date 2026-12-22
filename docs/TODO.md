@@ -167,6 +167,14 @@ Decisions:
       4. Switch audio <-> video and check the position stays the same.
       5. Download the video hour.
       HEVC streams may not play in the browser, but the download works.
+- [ ] **Audio companion can run up to one GOP ahead after a recorder crash.** Found in the
+      isolated MP4 e2e (2026-10-23): when the recording ffmpeg is killed, the fragmented MP4
+      loses its open fragment (at most one GOP, about 2 s) while the `.aac` companion (now
+      written with `-flush_packets 1`; before it lost up to its whole write buffer, measured
+      18 s on a low-bitrate test stream) keeps every packet. After the merge the companion
+      is up to one GOP longer than the video from the kill point on, so the audio <-> video
+      switch can be off by up to ~2 s in such an hour. A clean stop is not affected. Option:
+      a shorter `-frag_duration` for the MP4 (smaller loss, a few more boxes).
 
 ### 10. DASH (`.mpd`) stream URLs cannot be recorded
 Found 2026-12-15 with BBC Radio 1 (`.../dash/nonuk/pc_hd_abr_v2/aks/bbc_radio_one.mpd`):
