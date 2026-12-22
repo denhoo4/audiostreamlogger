@@ -106,10 +106,55 @@ A stream can be deleted while it is recording: the recording in progress is stop
 and the current hour is lost (the dialog warns about it; renaming a running stream
 is still refused).
 
+The Streams table has a **Type** column (`Audio` or `Video + Audio`). A video stream
+uses the same row layout and inline editing as an audio stream; its derived audio
+version (`<folder>-audio`) is not listed as a separate row, but stays available in
+the Recordings browser and player.
+
+Whatever you type in the URL field is resolved at the start of every recording
+attempt (and by **Test**), so there is no source-type choice in the UI:
+
+| Source | Supported |
+| --- | --- |
+| Direct audio streams (Icecast/Shoutcast mp3, aac, opus) | yes |
+| HLS audio or video (`.m3u8`, master or media playlist) | yes |
+| Playlist files (`.pls`, `.m3u`, `.asx`, `.xspf`), re-read at every attempt | yes |
+| Web pages with a stream in the HTML (generic scan) | yes |
+| NPO radio pages (e.g. `https://www.npo3fm.nl/live`) | yes |
+| DASH (`.mpd`) | no, reported as "DASH is not supported, use the HLS (.m3u8) variant" |
+| DRM streams | no |
+| Sites that build the stream URL only in JavaScript (needs a headless browser) | no |
+| `rtmp://`, `rtsp://`, `mms://`, `rtp://` | no, only http and https are accepted |
+
+Resolver order: a direct `.m3u8` or HLS response is used as is; then the site
+resolver for the host (NPO); then playlist files; then a scan of the page for stream
+URLs (video/source tags, `data-*` attributes, `og:video`, JSON-LD, script JSON, one
+level of iframes and player scripts). Audio streams also accept `.mp3`/`.aac`
+candidates found on a page. **Test** shows which strategy matched, the redacted
+stream URL, whether it is tokenised and whether it works without the token, codecs,
+resolution and the rejected candidates.
+
+Tokens: when the found URL carries a token (query parameters such as `token`, `hdnts`,
+`exp`, `sig`, a JWT-like path segment), the resolver tests the URL without it. If it
+works, the stable tokenless URL is cached (`tokenless` mode, re-verified once a day).
+If not, the stream is `dynamic`: the page is resolved again at every attempt and
+every retry, so a fresh token is always used. The mode and last verification are kept
+per stream in `resolver_state`.
+
+Page URLs you enter are fetched through an SSRF guard (http/https only, no
+credentials in the URL, loopback, private, link-local and metadata addresses
+blocked after DNS resolution and on every redirect, at most 5 redirects, size and
+time caps). `ALLOW_PRIVATE_SOURCE_HOSTS` (comma-separated hosts, empty by default)
+lifts the block for named hosts and exists for the isolated test stack only; never
+set it in production.
+
+A source that fails to start is retried with a backoff of 1, 2, 5 and 10 minutes
+(reset after a run of at least a minute), for audio and video. After 3 failed
+attempts in a row the Telegram notifier sends one `source_failing` alert, and one
+message when the stream recovers (the event can be switched off in Settings).
+
 Tips:
 
-- **DASH (`.mpd`) URLs are not supported.** Use the provider's HLS (`.m3u8`)
-  variant instead.
 - Prefer a provider's stable redirect URL over a resolved server URL, for
   example `https://playerservices.streamtheworld.com/api/livestream-redirect/<MOUNT>`
   or iHeart's `https://stream.revma.ihrhls.com/zc<id>`.
