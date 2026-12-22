@@ -59,3 +59,12 @@ test('upsertRecordingStart stores media_type (explicit, derived from ext, absent
     upsertRecordingStart(old, { folder: 'a', stamp: '2026-10-23-14', ext: 'mkv' });
     assert.strictEqual(old.prepare('SELECT COUNT(*) AS n FROM recordings').get().n, 1);
 });
+test('mp4 video hour: file_path ends .mp4 (media_type derived from ext on a schema with the column)', () => {
+    const { DatabaseSync: Db } = require('node:sqlite');
+    const ddl = 'CREATE TABLE recordings (id INTEGER PRIMARY KEY AUTOINCREMENT, stream_folder TEXT NOT NULL, date TEXT NOT NULL, hour TEXT NOT NULL, file_path TEXT NOT NULL, status TEXT NOT NULL, segment_count INTEGER NOT NULL DEFAULT 1, media_type TEXT, UNIQUE(stream_folder, date, hour))';
+    const db = new Db(':memory:');
+    db.exec(ddl);
+    upsertRecordingStart(db, { folder: '3fm', stamp: '2026-10-23-14', ext: 'mp4' });
+    const row = db.prepare('SELECT file_path, media_type FROM recordings').get();
+    assert.deepStrictEqual({ ...row }, { file_path: '3fm-2026-10-23-14.mp4', media_type: 'video' });
+});

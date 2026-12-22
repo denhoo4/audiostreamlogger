@@ -4,11 +4,12 @@
 // on an HLS master playlist would pull every rendition). Everything is stream
 // copy, source metadata is carried over (-map_metadata 0) and no new metadata is
 // added (-fflags +bitexact drops the muxer's encoder tag). See docs/VIDEO-LOGGER-SPIKE.md.
-
-// Capture container. Matroska keeps the source stream tags (language, variant
-// bitrate); a .ts capture loses them (spike decision).
-const VIDEO_CONTAINER = 'mkv';
-const VIDEO_EXT = 'mkv';
+// Capture container: fragmented MP4 (plays on phones, a killed file stays
+// readable) when the source codecs can be copied into MP4, else Matroska (as
+// before). The container is chosen per recording and lives in the file
+// extension. Keep in sync with src/api/lib/probe-video.js.
+const MP4_VIDEO_CODECS = new Set(['h264', 'hevc']);
+const MP4_AUDIO_CODECS = new Set(['aac', 'mp3']);
 // Audio codecs that can be extracted as a standalone companion file.
 const AUDIO_EXT = { aac: 'aac', mp3: 'mp3' };
 
@@ -19,6 +20,21 @@ const AUDIO_EXT = { aac: 'aac', mp3: 'mp3' };
 function useExplicitMap(detected) {
     return !!detected && detected.programCount > 1 && Number.isInteger(detected.videoIndex);
 }
+// 'mp4' when video and audio can be stream-copied into MP4 and no subtitle
+// stream would be written, else 'mkv'.
+function chooseContainer(detected) {
+    if (!detected || !MP4_VIDEO_CODECS.has(detected.videoCodec)) {
+        return 'mkv';
+    }
+    if (detected.audioCodec != null && !MP4_AUDIO_CODECS.has(detected.audioCodec)) {
+        return 'mkv';
+    }
+    const others = Array.isArray(detected.otherStreams) ? detected.otherStreams : [];
+    if (!useExplicitMap(detected) && others.some((o) => o && o.type === 'subtitle')) {
+        return 'mkv';
+    }
+    return 'mp4';
+}
 // Output 1: the video file (stream copy of the selected video and audio).
 function videoOutputOptions(detected) {
     const opts = ['-c', 'copy', '-map_metadata', '0', '-fflags', '+bitexact'];
@@ -27,6 +43,15 @@ function videoOutputOptions(detected) {
         if (Number.isInteger(detected.audioIndex)) {
             opts.push('-map', `0:${detected.audioIndex}`);
         }
+    }
+    if (chooseContainer(detected) === 'mp4') {
+        // delay_moov: HLS TS carries ADTS AAC and aac_adtstoasc only yields the
+        // AudioSpecificConfig after the first packets (empty_moov alone writes an
+        // empty audio extradata). flush_packets: a killed recording stays readable.
+        if (detected.audioCodec === 'aac') {
+            opts.push('-bsf:a', 'aac_adtstoasc');
+        }
+        opts.push('-movflags', '+frag_keyframe+empty_moov+delay_moov+default_base_moof', '-flush_packets', '1', '-f', 'mp4');
     }
     return opts;
 }
@@ -52,7 +77,8 @@ function audioCompanionOptions(detected) {
 // -> { container, videoExt, audioExt|null }
 function chooseContainerAndExt(detected) {
     const audioExt = (detected && AUDIO_EXT[detected.audioCodec]) || null;
-    return { container: VIDEO_CONTAINER, videoExt: VIDEO_EXT, audioExt };
+    const container = chooseContainer(detected);
+    return { container, videoExt: container, audioExt };
 }
 
-module.exports = { videoOutputOptions, audioCompanionOptions, chooseContainerAndExt, VIDEO_CONTAINER, VIDEO_EXT, AUDIO_EXT };
+module.exports = { videoOutputOptions, audioCompanionOptions, chooseContainerAndExt, chooseContainer, AUDIO_EXT };
