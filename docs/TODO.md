@@ -127,6 +127,24 @@ images (node:26, nginx:1.29) and GitHub Actions (v7) were already current.
 Held back: `jsdom` stays at 31.0.1 (31.1+ breaks 9 `App.test.tsx` calendar tests) and
 audiowaveform stays at 1.10.2 (1.10.3 has no .deb asset). Dependabot closes the PRs
 after the push. Details: `.agents/tasks/audiostreamlogger-deps-latest-2026-10-23/report.md`.
+### 8b. Video clip export (planned, decided 2026-10-23)
+Download a snippet (for example 1:51 to 4:30) from the video version, like the audio
+`POST /api/selection-export` does today (`src/api/routes/util.js`, `selection-export`).
+Decisions:
+- Frame-accurate **smart cut**: re-encode only the head (from the chosen start to the
+  next keyframe, at most about 2 s) with the source codec parameters, stream-copy the
+  rest, cut the end at packet level, join the parts. No full re-encode, so the CPU cost
+  hardly depends on the clip length and the source quality is kept.
+- Server protection: maximum clip length **30 minutes** (clear message above that),
+  **one export at a time** (queue), `nice` priority so recording and the worker keep
+  precedence, free-disk check before starting, temp files always cleaned up. Measure the
+  real timing and load on this machine with a test clip before fixing the limits.
+- Output container: **MKV** (source format, original metadata kept). No MP4 option for
+  now; add it only if clips turn out not to play somewhere.
+- The audio clip button on a video stream keeps working on the derived audio file.
+- Player: the selection and download button exist in video mode too (same selection
+  as in audio mode). The endpoint needs to accept video files from `video/<folder>/`.
+
 ### 9. Verifications only a person can do
 - [ ] **Mobile current-hour seek (on-device check).** The live hour is a growing,
       header-less file whose media duration is unknown on mobile; the client now passes
