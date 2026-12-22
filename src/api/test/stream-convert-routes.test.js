@@ -172,15 +172,17 @@ test('a converted stream can be renamed: video/, audio/ history and companion mo
     seedHour(audioDir, 'conv', '2026-10-22-10', 'mp3', 'audio');
     assert.strictEqual((await reqJson('PUT', `/api/streams/${created.id}`, VIDEO)).status, 200);
     seedHour(videoDir, 'conv', '2026-10-22-11', 'mkv', 'video');
+    seedHour(videoDir, 'conv', '2026-10-22-12', 'mp4', 'video');
     seedHour(audioDir, 'conv-audio', '2026-10-22-11', 'aac', 'audio');
     const res = await reqJson('PUT', `/api/streams/${created.id}`, { ...VIDEO, folder: 'moved' });
+    assert.ok(fs.existsSync(path.join(videoDir, 'moved', 'moved-2026-10-22-12.mp4')));
     assert.strictEqual(res.status, 200, JSON.stringify(res.body));
     assert.ok(fs.existsSync(path.join(audioDir, 'moved', 'moved-2026-10-22-10.mp3')));
     assert.ok(fs.existsSync(path.join(videoDir, 'moved', 'moved-2026-10-22-11.mkv')));
     assert.ok(fs.existsSync(path.join(audioDir, 'moved-audio', 'moved-audio-2026-10-22-11.aac')));
     assert.ok(!fs.existsSync(path.join(audioDir, 'conv')) && !fs.existsSync(path.join(videoDir, 'conv')) && !fs.existsSync(path.join(audioDir, 'conv-audio')));
     const rr = recordingRows();
-    assert.deepStrictEqual(rr.map((r) => [r.stream_folder, r.hour, r.media_type]).sort(), [['moved', '10', 'audio'], ['moved', '11', 'video'], ['moved-audio', '11', 'audio']]);
+    assert.deepStrictEqual(rr.map((r) => [r.stream_folder, r.hour, r.media_type]).sort(), [['moved', '10', 'audio'], ['moved', '11', 'video'], ['moved', '12', 'video'], ['moved-audio', '11', 'audio']]);
     for (const r of rr) {
         assert.ok(fs.existsSync(r.file_path), `row points at an existing file: ${r.file_path}`);
     }
@@ -191,9 +193,10 @@ test('deleting a converted stream removes audio/, video/ and companion dirs and 
     seedHour(audioDir, 'conv', '2026-10-22-10', 'mp3', 'audio');
     assert.strictEqual((await reqJson('PUT', `/api/streams/${created.id}`, VIDEO)).status, 200);
     seedHour(videoDir, 'conv', '2026-10-22-11', 'mkv', 'video');
+    seedHour(videoDir, 'conv', '2026-10-22-12', 'mp4', 'video');
     seedHour(audioDir, 'conv-audio', '2026-10-22-11', 'aac', 'audio');
     const impact = await reqJson('GET', `/api/streams/${created.id}/deletion-impact`);
-    assert.strictEqual(impact.body.fileCount, 3);
+    assert.strictEqual(impact.body.fileCount, 4);
     const del = await reqJson('DELETE', `/api/streams/${created.id}`);
     assert.strictEqual(del.status, 200);
     assert.ok(!fs.existsSync(path.join(audioDir, 'conv')) && !fs.existsSync(path.join(videoDir, 'conv')) && !fs.existsSync(path.join(audioDir, 'conv-audio')));

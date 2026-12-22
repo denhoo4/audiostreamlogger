@@ -238,3 +238,66 @@ test('repairDerivedAudio-path: a video stream without folder never creates the a
     assert.ok(!fs.existsSync(path.join(audioDir, 'tv-audio')));
     assert.strictEqual(db.prepare('SELECT COUNT(*) n FROM recordings').get().n, 0);
 });
+
+test('a fragmented .mp4 (moov then moof) is remuxed once to a faststart .mp4 even when short', async () => {
+    putNext();
+    const b = (type, payload) => {
+        const x = Buffer.alloc(8 + payload);
+        x.writeUInt32BE(8 + payload, 0);
+        x.write(type, 4, 'latin1');
+        return x;
+    };
+    put(`tv-${STAMP}.mp4`, Buffer.concat([b('ftyp', 8), b('moov', 20), b('moof', 20), b('mdat', 20)]));
+    await run(makeExec({ [`tv-${STAMP}.mp4`]: P({ duration: 1800 }) }));
+    const ff = calls.find((c) => c.bin === 'ffmpeg');
+    assert.ok(ff, 'remuxed');
+    assert.strictEqual(ff.args[ff.args.indexOf('-movflags') + 1], '+faststart');
+    assert.deepStrictEqual(listing(), [`tv-${STAMP}.mp4`]);
+    assert.strictEqual(row().file_path, `tv/tv-${STAMP}.mp4`);
+    assert.strictEqual(db.prepare("SELECT video_container FROM streams WHERE folder='tv'").get().video_container, 'mp4');
+});
+test('.mp4 parts are concatenated into one .mp4 with faststart', async () => {
+    putNext();
+    put(`tv-${STAMP}.mp4`);
+    put(`tv-${STAMP}.part2.mp4`);
+    await run(makeExec({ [`tv-${STAMP}.mp4`]: P({ duration: 1000 }), [`tv-${STAMP}.part2.mp4`]: P({ duration: 1000 }) }));
+    const concat = calls.find((c) => c.bin === 'ffmpeg');
+    assert.ok(concat.args.includes('concat'));
+    assert.strictEqual(concat.args[concat.args.indexOf('-movflags') + 1], '+faststart');
+    assert.deepStrictEqual(listing(), [`tv-${STAMP}.mp4`]);
+});
+test('an hour with an .mkv part and a .part2.mp4 becomes one .mkv without faststart', async () => {
+    putNext();
+    put(`tv-${STAMP}.mkv`);
+    put(`tv-${STAMP}.part2.mp4`);
+    await run(makeExec({ [`tv-${STAMP}.mkv`]: P({ duration: 1000 }), [`tv-${STAMP}.part2.mp4`]: P({ duration: 1000 }) }));
+    const ff = calls.filter((c) => c.bin === 'ffmpeg');
+    // the .mp4 part is first remuxed to a transient .mkv (concat keeps the first time base), then joined
+    assert.match(ff[0].args[ff[0].args.length - 1], /\.trim-tmp-pre1-.*\.mkv$/);
+    const concat = ff.find((c) => c.args.includes('concat'));
+    assert.ok(!concat.args.includes('-movflags'));
+    assert.deepStrictEqual(listing(), [`tv-${STAMP}.mkv`]);
+    assert.strictEqual(db.prepare("SELECT video_container FROM streams WHERE folder='tv'").get().video_container, 'mkv');
+});
+test('an already faststart measured .mp4 is skipped, a fragmented one with the same row is not', async () => {
+    const mk = (type, n) => {
+        const x = Buffer.alloc(8 + n);
+        x.writeUInt32BE(8 + n, 0);
+        x.write(type, 4, 'latin1');
+        return x;
+    };
+    const fast = Buffer.concat([mk('ftyp', 8), mk('moov', 20), mk('mdat', 20)]);
+    put(`tv-${STAMP}.mp4`, fast);
+    db.prepare(
+        "INSERT INTO recordings (stream_folder,date,hour,file_path,status,duration_seconds,size_bytes,av_offset_ms) VALUES ('tv','2026-10-23','10','x','complete',3600,?,0)"
+    ).run(fast.length);
+    fs.mkdirSync(path.join(audioDir, 'tv-audio'), { recursive: true });
+    fs.writeFileSync(path.join(audioDir, 'tv-audio', `tv-audio-${STAMP}.aac`), 'a');
+    await run(makeExec({}));
+    assert.strictEqual(calls.length, 0);
+    const frag = Buffer.concat([mk('ftyp', 8), mk('moov', 20), mk('moof', 8), mk('mdat', 12)]);
+    put(`tv-${STAMP}.mp4`, frag);
+    db.prepare('UPDATE recordings SET size_bytes = ?').run(frag.length);
+    await run(makeExec({ [`tv-${STAMP}.mp4`]: P({ duration: 3600 }) }));
+    assert.ok(calls.some((c) => c.bin === 'ffmpeg'));
+});

@@ -271,13 +271,26 @@ one product: same containers, same SQLite database, same UI.
   stream `<folder>-audio` (`derived_from` = the video stream id, same URL, no own
   retention). It cannot be edited or deleted on its own (409). The player shows it
   as the audio version of the video stream.
-- **File layout.** `./video/<folder>/<folder>-YYYY-MM-DD-HH[.partN].mkv` holds the
+- **File layout.** `./video/<folder>/<folder>-YYYY-MM-DD-HH[.partN].mp4` (or `.mkv`, see below) holds the
   video. `./audio/<folder>-audio/<folder>-audio-YYYY-MM-DD-HH[.partN].aac|mp3` holds
   the audio track, copied sample-exact from the same ffmpeg run (two outputs, one
-  input, `-c copy`, `-map_metadata 0`, `-fflags +bitexact`). The capture container
-  is `.mkv` because MPEG-TS drops the source stream tags
-  ([VIDEO-LOGGER-SPIKE.md](VIDEO-LOGGER-SPIKE.md)). Peak files (`.json`) are made for
-  the audio companion by the normal peakfilegenerator job.
+  input, `-c copy`, `-map_metadata 0`, `-fflags +bitexact`). Container design: the
+  recorder writes **fragmented MP4** (`+frag_keyframe+empty_moov+delay_moov+default_base_moof`),
+  so a killed ffmpeg leaves a readable file; the worker's finalise pass outputs a
+  **faststart MP4**. When the codecs cannot be muxed into MP4 the recorder and worker
+  fall back to **MKV**. History may mix `.mkv` and `.mp4` hours; an existing `.mkv`
+  is never converted. MP4 plays on phones, which was the reason for the switch
+  (the earlier MKV decision is in [VIDEO-LOGGER-SPIKE.md](VIDEO-LOGGER-SPIKE.md)).
+  **Metadata trade-off** (measured 2026-10-23, ffmpeg 5.1.9, stream copy): MP4 loses
+  the stream-level custom tags `VARIANT_BITRATE`, the audio `COMMENT`, the video
+  stream `title` and the audio `ENCODER`/`DURATION` tags. A 2-letter audio `language`
+  (`nl`) becomes `und`; 3-letter codes (`nld`, `dut`) and the format `title` are kept.
+  The MP4 muxer adds `handler_name`, `vendor_id`, `major_brand` and
+  `compatible_brands`. Streams, codecs, timestamps and picture are identical.
+  `-fflags +bitexact` never drops a source tag; it only removes the muxer-written
+  format `encoder` tag from MP4. Details: `.agents/tasks/video-mp4-2026-10-23/metadata-diff.md`.
+  Peak files (`.json`) are made for the audio companion by the normal
+  peakfilegenerator job.
 - **Resolver.** See *URL resolver* below.
 - **Recorder.** `video-recorder.js` runs for streams with `kind='video'`; the audio
   code path is unchanged. A failed probe or resolve spawns no ffmpeg and sets a
@@ -298,7 +311,7 @@ one product: same containers, same SQLite database, same UI.
 - **Retention.** The cleaner has a second pass over `./video`. A video stream uses
   its own `retention_hours` or the global one, and its derived audio follows the
   parent through `COALESCE(parent, own)`. The row of an hour is removed only when
-  no segment file (`.mkv`, `.partN.mkv`) of that hour is left in the folder. The log
+  no segment file (`.mp4`/`.mkv`, `.partN.mp4`/`.partN.mkv`) of that hour is left in the folder. The log
   prints a summary per root (audio, video). `scripts/cleaner-dryrun.sh` is a
   read-only preview.
 - **API additions.** `kind`, `source_type`, `resolver_config` on `/api/streams`;

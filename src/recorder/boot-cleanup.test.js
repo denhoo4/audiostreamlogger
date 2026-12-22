@@ -66,11 +66,11 @@ test('bootCleanupAll: sweeps the video folder and the derived audio folder, keep
     const video = path.join(root, 'video');
     fs.mkdirSync(path.join(video, '3fm'), { recursive: true });
     fs.mkdirSync(path.join(audio, '3fm-audio'), { recursive: true });
-    for (const n of ['3fm-2026-10-23-14.mkv', '.live-tmp.1.2.mkv']) fs.writeFileSync(path.join(video, '3fm', n), 'x');
+    for (const n of ['3fm-2026-10-23-14.mkv', '3fm-2026-10-23-15.mp4', '.live-tmp.1.2.mkv', '.live-tmp.1.3.mp4']) fs.writeFileSync(path.join(video, '3fm', n), 'x');
     for (const n of ['3fm-audio-2026-10-23-14.aac', '.finalize.1.2.aac']) fs.writeFileSync(path.join(audio, '3fm-audio', n), 'x');
     const r = bootCleanupAll({ audioBase: audio, videoBase: video }, [{ folder: '3fm', kind: 'video', audio_folder: '3fm-audio' }]);
-    assert.deepStrictEqual(r, { dirs: 0, files: 2 });
-    assert.deepStrictEqual(fs.readdirSync(path.join(video, '3fm')), ['3fm-2026-10-23-14.mkv']);
+    assert.deepStrictEqual(r, { dirs: 0, files: 3 });
+    assert.deepStrictEqual(fs.readdirSync(path.join(video, '3fm')).sort(), ['3fm-2026-10-23-14.mkv', '3fm-2026-10-23-15.mp4']);
     assert.deepStrictEqual(fs.readdirSync(path.join(audio, '3fm-audio')), ['3fm-audio-2026-10-23-14.aac']);
     // a missing video base and an old-schema row (no kind) are tolerated
     assert.deepStrictEqual(bootCleanupAll({ audioBase: audio, videoBase: path.join(root, 'none') }, [{ folder: 'x' }]), { dirs: 0, files: 0 });

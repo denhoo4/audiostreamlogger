@@ -1,6 +1,8 @@
 # TEST-ONLY override for the isolated video stack (scripts/e2e-video.sh).
 # Never use this file for production. Always run it with the project name
-# asl-videotest and an env file under /tmp/asl-videotest:
+# asl-videotest and an env file under /tmp/asl-videotest. Another isolated run
+# sets VIDEOTEST_PROJECT and VIDEOTEST_ROOT (scripts/e2e-video.sh), e.g.
+# asl-videotest-mp4 and /tmp/asl-videotest-mp4:
 #
 #   docker compose -p asl-videotest --env-file /tmp/asl-videotest/.env \
 #     -f docker-compose.yml -f docker-compose.videotest.yml up -d --build --wait
@@ -11,9 +13,9 @@
 services:
   recorder:
     volumes:
-      - /tmp/asl-videotest/audio:/usr/src/app/audio
-      - /tmp/asl-videotest/video:/usr/src/app/video
-      - /tmp/asl-videotest/data:/usr/src/app/data
+      - ${VIDEOTEST_ROOT:-/tmp/asl-videotest}/audio:/usr/src/app/audio
+      - ${VIDEOTEST_ROOT:-/tmp/asl-videotest}/video:/usr/src/app/video
+      - ${VIDEOTEST_ROOT:-/tmp/asl-videotest}/data:/usr/src/app/data
     environment:
       - TZ=Europe/Amsterdam
       - RECORD_MINUTES=${RECORD_MINUTES:-63}
@@ -24,9 +26,9 @@ services:
       - "host.docker.internal:host-gateway"
   worker:
     volumes:
-      - /tmp/asl-videotest/audio:/usr/src/app/audio
-      - /tmp/asl-videotest/video:/usr/src/app/video
-      - /tmp/asl-videotest/data:/usr/src/app/data
+      - ${VIDEOTEST_ROOT:-/tmp/asl-videotest}/audio:/usr/src/app/audio
+      - ${VIDEOTEST_ROOT:-/tmp/asl-videotest}/video:/usr/src/app/video
+      - ${VIDEOTEST_ROOT:-/tmp/asl-videotest}/data:/usr/src/app/data
     environment:
       - TZ=Europe/Amsterdam
       - RECORD_MINUTES=${RECORD_MINUTES:-63}
@@ -35,14 +37,14 @@ services:
       - TEST_TREAT_HOURS_CLOSED=1
   api:
     volumes:
-      - /tmp/asl-videotest/audio:/usr/src/app/audio
-      - /tmp/asl-videotest/video:/usr/src/app/video
-      - /tmp/asl-videotest/data:/usr/src/app/data
+      - ${VIDEOTEST_ROOT:-/tmp/asl-videotest}/audio:/usr/src/app/audio
+      - ${VIDEOTEST_ROOT:-/tmp/asl-videotest}/video:/usr/src/app/video
+      - ${VIDEOTEST_ROOT:-/tmp/asl-videotest}/data:/usr/src/app/data
     extra_hosts:
       - "host.docker.internal:host-gateway"
   frontend:
     volumes:
-      - /tmp/asl-videotest/audio:/usr/src/app/audio:ro
-      - /tmp/asl-videotest/video:/usr/src/app/video:ro
+      - ${VIDEOTEST_ROOT:-/tmp/asl-videotest}/audio:/usr/src/app/audio:ro
+      - ${VIDEOTEST_ROOT:-/tmp/asl-videotest}/video:/usr/src/app/video:ro
     ports: !override
       - "127.0.0.1:${PORT:-19703}:80"

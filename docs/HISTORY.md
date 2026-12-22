@@ -445,8 +445,8 @@ position, download, source format and original metadata kept, global or per-stre
 retention. The work ran in phases on a local branch (production deploys on push):
 - Spike with the real 3FM stream: master playlist with four H.264 renditions and
   AAC; ffmpeg without `-map` picks 1080p. Capturing straight to `.mkv` keeps the
-  source stream tags that `.ts` drops, so `.mkv` is the capture and final container
-  ([VIDEO-LOGGER-SPIKE.md](VIDEO-LOGGER-SPIKE.md)).
+  source stream tags that `.ts` drops, so `.mkv` was first the capture and final container
+  ([VIDEO-LOGGER-SPIKE.md](VIDEO-LOGGER-SPIKE.md)); superseded, see the MP4 section below.
 - Data model and API: `kind`, derived audio stream, resolvers (`hls`, `npo`), probe,
   `/api/video/hour`, backup and lifecycle support, nginx `/video/`.
 - Recorder: one ffmpeg, two outputs (video and audio companion), start backoff,
@@ -456,9 +456,18 @@ retention. The work ran in phases on a local branch (production deploys on push)
 - Frontend: Kind and Source type in Settings, Audio/Video switch, video download.
 - Decisions made without a user answer: an hour may be a few seconds longer or
   shorter because cuts are on keyframes (accepted by the user); `.mkv` instead of
-  `.mp4`; `av_offset_ms` measured on the audio stream of the final file.
+  `.mp4` (later reversed); `av_offset_ms` measured on the audio stream of the final file.
 - Isolated-stack tooling (`scripts/e2e-video*.{sh,mjs}`, `docker-compose.videotest.yml`).
 
+## Video as MP4 (2026-10-23, branch `video-mp4`, not pushed)
+The user asked to record only MP4 and drop MKV, for phone playback. Decision, agreed
+with the user: the recorder writes fragmented MP4 so a killed ffmpeg leaves a readable
+file; the worker finalise pass outputs faststart MP4; MKV stays as a fallback when the
+codecs cannot be muxed into MP4. Mixed `.mkv`/`.mp4` history is supported and existing
+`.mkv` files are never converted. Measured price: MP4 loses stream-level custom tags
+(`VARIANT_BITRATE`, audio `COMMENT`, video stream `title`, audio `ENCODER`/`DURATION`)
+and 2-letter `language` codes; see the metadata trade-off in
+[ARCHITECTURE.md](ARCHITECTURE.md). The clip export container (TODO 8b) became MP4.
 ## Delete a running stream, video default (2026-10-23, branch `fix/delete-running-video-default`, not pushed)
 - **Why the 409 existed.** The recorder never stopped an ffmpeg whose stream was
   removed, so deleting a recording stream would have left the process running to the

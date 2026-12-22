@@ -26,5 +26,5 @@ console.log('api ok');"
 
 docker build -q -f Dockerfile.worker -t asl-conv-worker-check .
 docker run --rm --entrypoint node asl-conv-worker-check -e "
-for (const m of ['./recordings-db']) require(m);
+for (const m of ['./recordings-db', './handlers/mp4-layout', './handlers/videofinalize']) require(m);
 console.log('worker ok');"

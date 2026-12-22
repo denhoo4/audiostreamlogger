@@ -133,8 +133,9 @@ function ffmpegTrimArgs(src, tmp, keepSeconds, ext) {
  * argv to remux (and optionally cut) one video file by stream copy (video
  * logger). Keeps every stream and the source metadata; `-fflags +bitexact`
  * keeps the muxer from adding an encoder tag. keepSeconds (or null) is an OUTPUT
- * `-t`, container 'mp4' adds +faststart. The first keepSeconds are kept; the
- * start is never touched.
+ * `-t`, container 'mp4' adds +faststart (a regular MP4 with the moov first; the
+ * input may be the recorder's fragmented MP4). The first keepSeconds are kept;
+ * the start is never touched.
  */
 function ffmpegVideoFinalizeArgs(src, tmp, { keepSeconds = null, container = 'mkv' } = {}) {
     return [
@@ -179,6 +180,7 @@ function ffmpegAudioExtractArgs(src, tmp, ext) {
 /**
  * argv to join several parts (concat demuxer list file) and optionally cut the
  * result in the same pass. Stream copy, all streams, source metadata kept.
+ * Fragmented MP4 parts (same codecs) concat fine; 'mp4' adds +faststart.
  */
 function ffmpegConcatArgs(listPath, tmp, { keepSeconds = null, container = 'mkv' } = {}) {
     return [

@@ -117,7 +117,7 @@ test('GET /api/settings is public and returns only {country,name,folder,url,code
 
 test('has_video_history is true for a stream with a video hour in its history, also when it is audio now', async () => {
     const ins = db.prepare("INSERT INTO recordings (stream_folder,date,hour,file_path,status,media_type) VALUES (?,?,?,?, 'complete', ?)");
-    ins.run('nl_one', '2026-10-22', '10', 'nl_one-2026-10-22-10.mkv', 'video');
+    ins.run('nl_one', '2026-10-22', '10', 'nl_one-2026-10-22-10.mp4', 'video');
     ins.run('be_two', '2026-10-22', '10', 'be_two-2026-10-22-10.mp3', 'audio');
     // A row from before the media_type migration (NULL): derived from the extension.
     ins.run('be_two', '2026-10-22', '11', 'be_two-2026-10-22-11.ts', null);

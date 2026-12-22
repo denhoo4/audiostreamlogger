@@ -71,21 +71,21 @@ test('video start: ONE ffmpeg, two outputs, exact options and -t per output', as
     assert.strictEqual(t.cmds.length, 1);
     const c = t.cmds[0];
     assert.ok(c.ran);
-    const v = path.join(t.videoBase, '3fm', '3fm-2026-10-23-14.mkv');
+    const v = path.join(t.videoBase, '3fm', '3fm-2026-10-23-14.mp4');
     const a = path.join(t.audioBase, '3fm-audio', '3fm-audio-2026-10-23-14.aac');
     assert.deepStrictEqual(c.calls, [
         ['input', SECRET],
         ['inputOptions', '-rw_timeout', '20000000'],
         ['inputOptions', '-user_agent', '3FM Logger'],
         ['output', v],
-        ['outputOptions', ['-c', 'copy', '-map_metadata', '0', '-fflags', '+bitexact']],
+        ['outputOptions', ['-c', 'copy', '-map_metadata', '0', '-fflags', '+bitexact', '-bsf:a', 'aac_adtstoasc', '-movflags', '+frag_keyframe+empty_moov+delay_moov+default_base_moof', '-flush_packets', '1', '-f', 'mp4']],
         ['duration', 50 * 60 + 180],
         ['output', a],
-        ['outputOptions', ['-vn', '-c:a', 'copy', '-map_metadata', '0', '-fflags', '+bitexact', '-f', 'adts']],
+        ['outputOptions', ['-vn', '-c:a', 'copy', '-map_metadata', '0', '-fflags', '+bitexact', '-flush_packets', '1', '-f', 'adts']],
         ['duration', 50 * 60 + 180],
     ]);
     assert.ok(!JSON.stringify(c.calls).includes('-map"'), 'no -map');
-    assert.deepStrictEqual(t.db.filter((r) => r[0] === 'start'), [['start', '3fm', '2026-10-23-14', 'mkv'], ['start', '3fm-audio', '2026-10-23-14', 'aac']]);
+    assert.deepStrictEqual(t.db.filter((r) => r[0] === 'start'), [['start', '3fm', '2026-10-23-14', 'mp4'], ['start', '3fm-audio', '2026-10-23-14', 'aac']]);
     assert.deepStrictEqual(t.db.find((r) => r[0] === 'info'), ['info', '3fm', 'h264', 1920, 1080]);
     assert.ok(t.running.has('3fm'));
 });
@@ -141,7 +141,7 @@ test('mid-hour restart writes aligned .part2 files for video and audio', async (
     fs.writeFileSync(path.join(t.audioBase, '3fm-audio', '3fm-audio-2026-10-23-14.aac'), 'x');
     await t.rec.startIfIdle(ITEM);
     const outs = t.cmds[0].calls.filter((c) => c[0] === 'output').map((c) => path.basename(c[1]));
-    assert.deepStrictEqual(outs, ['3fm-2026-10-23-14.part2.mkv', '3fm-audio-2026-10-23-14.part2.aac']);
+    assert.deepStrictEqual(outs, ['3fm-2026-10-23-14.part2.mp4', '3fm-audio-2026-10-23-14.part2.aac']);
     assert.deepStrictEqual(t.db.filter((r) => r[0] === 'segment'), [['segment', '3fm', 1], ['segment', '3fm-audio', 1]]);
 });
 
@@ -153,7 +153,7 @@ test('part numbers stay aligned when only one folder has parts', async () => {
     fs.writeFileSync(path.join(t.audioBase, '3fm-audio', '3fm-audio-2026-10-23-14.aac'), 'x');
     await t.rec.startIfIdle(ITEM);
     const outs = t.cmds[0].calls.filter((c) => c[0] === 'output').map((c) => path.basename(c[1]));
-    assert.deepStrictEqual(outs, ['3fm-2026-10-23-14.part3.mkv', '3fm-audio-2026-10-23-14.part3.aac']);
+    assert.deepStrictEqual(outs, ['3fm-2026-10-23-14.part3.mp4', '3fm-audio-2026-10-23-14.part3.aac']);
 });
 
 test('unsupported audio codec: warning, video only, single output', async () => {
@@ -186,7 +186,7 @@ test('exit: both files are checked and both folders synced; empty attempt leaves
     await t.rec.startIfIdle(ITEM);
     t.cmds[0].emit('error', new Error('exit 1'));
     await tick(); await tick();
-    assert.deepStrictEqual(checked, ['3fm-2026-10-23-14.mkv', '3fm-audio-2026-10-23-14.aac']);
+    assert.deepStrictEqual(checked, ['3fm-2026-10-23-14.mp4', '3fm-audio-2026-10-23-14.aac']);
     assert.deepStrictEqual(t.db.filter((r) => r[0] === 'delete'), [['delete', '3fm'], ['delete', '3fm-audio']]);
     assert.strictEqual(t.running.size, 0);
 });
@@ -236,8 +236,8 @@ test('real fluent-ffmpeg places -t after each output', async () => {
         ff.prototype.run = origRun;
     }
     const s = args.join(' ');
-    assert.match(s, /-c copy -map_metadata 0 -fflags \+bitexact -t 3180 \S+\.mkv/);
-    assert.match(s, /-vn -c:a copy -map_metadata 0 -fflags \+bitexact -f adts -t 3180 \S+\.aac/);
+    assert.match(s, /-c copy -map_metadata 0 -fflags \+bitexact -bsf:a aac_adtstoasc -movflags \+frag_keyframe\+empty_moov\+delay_moov\+default_base_moof -flush_packets 1 -f mp4 -t 3180 \S+\.mp4/);
+    assert.match(s, /-vn -c:a copy -map_metadata 0 -fflags \+bitexact -flush_packets 1 -f adts -t 3180 \S+\.aac/);
 });
 test('stream deleted while resolving: no dir, no row, no ffmpeg', async () => {
     const t = setup({ isStreamKnown: () => false });
@@ -312,7 +312,7 @@ test('hour guard: video start is skipped while audio/<folder> holds the current 
     clock = new Date(2026, 9, 23, 15, 0, 5);
     await t.rec.startIfIdle(ITEM);
     assert.strictEqual(t.cmds.length, 1);
-    assert.ok(t.cmds[0].calls.some((c) => c[0] === 'output' && c[1].endsWith('3fm-2026-10-23-15.mkv')));
+    assert.ok(t.cmds[0].calls.some((c) => c[0] === 'output' && c[1].endsWith('3fm-2026-10-23-15.mp4')));
 });
 test('hour guard: the video recording itself and the companion folder never trigger it', async () => {
     const t = setup();
@@ -332,4 +332,23 @@ test('video start records media type video for the primary file and audio for th
     });
     await t.rec.startIfIdle(ITEM);
     assert.deepStrictEqual(seen, [['3fm', 'video'], ['3fm-audio', 'audio']]);
+});
+
+test('mixed history: existing .mkv/.mp4 primary hour -> next attempt is .partN.mp4 (aligned with audio)', async () => {
+    const t = setup();
+    fs.mkdirSync(path.join(t.videoBase, '3fm'), { recursive: true });
+    fs.mkdirSync(path.join(t.audioBase, '3fm-audio'), { recursive: true });
+    for (const n of ['3fm-2026-10-23-14.mkv', '3fm-2026-10-23-14.part2.mp4']) fs.writeFileSync(path.join(t.videoBase, '3fm', n), 'x');
+    fs.writeFileSync(path.join(t.audioBase, '3fm-audio', '3fm-audio-2026-10-23-14.aac'), 'x');
+    await t.rec.startIfIdle(ITEM);
+    const outs = t.cmds[0].calls.filter((c) => c[0] === 'output').map((c) => path.basename(c[1]));
+    assert.deepStrictEqual(outs, ['3fm-2026-10-23-14.part3.mp4', '3fm-audio-2026-10-23-14.part3.aac']);
+});
+test('mkv fallback: mpeg2video/ac3 source still writes .mkv with the old options', async () => {
+    const t = setup({ detectVideo: async () => ({ videoCodec: 'mpeg2video', width: 720, height: 576, audioCodec: 'ac3', audioExt: null }) });
+    await t.rec.startIfIdle(ITEM);
+    const calls = t.cmds[0].calls;
+    assert.ok(calls.some((c) => c[0] === 'output' && c[1].endsWith('3fm-2026-10-23-14.mkv')));
+    assert.deepStrictEqual(calls.find((c) => c[0] === 'outputOptions')[1], ['-c', 'copy', '-map_metadata', '0', '-fflags', '+bitexact']);
+    assert.deepStrictEqual(t.db.find((r) => r[0] === 'start'), ['start', '3fm', '2026-10-23-14', 'mkv']);
 });

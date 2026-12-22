@@ -187,3 +187,27 @@ test('retention shorter than the hour length (1 h) spares a file written 30 minu
     assert.ok(fs.existsSync(live));
     assert.strictEqual(rowCount('tv'), 1);
 });
+
+test('expired .mp4 and .partN.mp4 hours are removed next to .mkv hours (mixed history), rows with them', () => {
+    db.prepare("INSERT INTO streams (id, folder) VALUES (1, 'tv')").run();
+    fs.mkdirSync(audioDir, { recursive: true });
+    const mp4 = [old(videoDir, 'tv', 'tv-2020-01-01-00.mp4'), old(videoDir, 'tv', 'tv-2020-01-01-00.part2.mp4')];
+    const mkv = old(videoDir, 'tv', 'tv-2020-01-01-01.mkv');
+    const mixed = [old(videoDir, 'tv', 'tv-2020-01-01-02.mkv'), old(videoDir, 'tv', 'tv-2020-01-01-02.part2.mp4')];
+    const live = fresh(videoDir, 'tv', 'tv-2099-01-01-10.mp4');
+    for (const h of ['00', '01', '02']) row('tv', '2020-01-01', h);
+    row('tv', '2099-01-01', '10', 'recording');
+    const out = cleaner.runCleaner(db);
+    for (const f of [...mp4, mkv, ...mixed]) assert.ok(!fs.existsSync(f), `${f} removed`);
+    assert.ok(fs.existsSync(live));
+    assert.strictEqual(rowCount('tv'), 1);
+    assert.match(out, /video: 5 file\(s\) deleted/);
+});
+test('a stream retention override keeps .mp4 and .mkv hours alike', () => {
+    db.prepare("INSERT INTO streams (id, folder, retention_hours) VALUES (1, 'tv', 48)").run();
+    fs.mkdirSync(audioDir, { recursive: true });
+    const a = old(videoDir, 'tv', 'tv-2020-01-01-00.mp4');
+    const b = old(videoDir, 'tv', 'tv-2020-01-01-01.mkv');
+    cleaner.runCleaner(db);
+    assert.ok(fs.existsSync(a) && fs.existsSync(b));
+});

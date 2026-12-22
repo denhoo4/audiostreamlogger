@@ -8,7 +8,7 @@ see [HISTORY.md](HISTORY.md); for how the system fits together see
 [ARCHITECTURE.md](ARCHITECTURE.md); for working style and preferences see
 [HANDOVER.md](HANDOVER.md).
 
-Last updated: 2026-10-23 (generic URL resolver with token handling, SSRF guard, playlist files, backoff and source_failing alert; running streams can be deleted, video view is the default after Load; video streams from a multi-variant HLS master, e.g. Radio 538 visual radio, map video and audio of the same variant; the NPO resolver passes direct .m3u8 URLs through; Video button enables itself after an hour is finalised; 63-minute recording trimmed to 60 minutes, chores worked
+Last updated: 2026-10-23 (video recorded as MP4 with MKV fallback, phone checklist; generic URL resolver with token handling, SSRF guard, playlist files, backoff and source_failing alert; running streams can be deleted, video view is the default after Load; video streams from a multi-variant HLS master, e.g. Radio 538 visual radio, map video and audio of the same variant; the NPO resolver passes direct .m3u8 URLs through; Video button enables itself after an hour is finalised; 63-minute recording trimmed to 60 minutes, chores worked
 off: stale `recording` rows, INFO log for the previous-hour kill, frontend README,
 Dependabot comment; video logger on main (pushed 2026-10-23 as an interim release) and verified end
 to end in the isolated stack with the real NPO 3FM stream).
@@ -139,8 +139,8 @@ Decisions:
   **one export at a time** (queue), `nice` priority so recording and the worker keep
   precedence, free-disk check before starting, temp files always cleaned up. Measure the
   real timing and load on this machine with a test clip before fixing the limits.
-- Output container: **MKV** (source format, original metadata kept). No MP4 option for
-  now; add it only if clips turn out not to play somewhere.
+- Output container: **MP4** (same as the recorded video hours; plays on phones).
+  MKV only if the codecs cannot be muxed into MP4.
 - The audio clip button on a video stream keeps working on the derived audio file.
 - Player: the selection and download button exist in video mode too (same selection
   as in audio mode). The endpoint needs to accept video files from `video/<folder>/`.
@@ -158,6 +158,23 @@ Decisions:
       not tracked in git).
 - [ ] **Settings -> System -> Notifications** was never checked visually (a live test
       message was sent with the real bot).
+- [ ] **Phone playback of MP4 video (checklist).** Video hours are now MP4 (fragmented
+      while recording, faststart after the worker pass; MKV only as fallback). A real
+      phone was not tested by the agents. On the Android phone in Chrome:
+      1. Open a video hour and press play.
+      2. Seek (drag the waveform, also in the current hour).
+      3. Use the 10-minute skip buttons forward and back.
+      4. Switch audio <-> video and check the position stays the same.
+      5. Download the video hour.
+      HEVC streams may not play in the browser, but the download works.
+- [ ] **Audio companion can run up to one GOP ahead after a recorder crash.** Found in the
+      isolated MP4 e2e (2026-10-23): when the recording ffmpeg is killed, the fragmented MP4
+      loses its open fragment (at most one GOP, about 2 s) while the `.aac` companion (now
+      written with `-flush_packets 1`; before it lost up to its whole write buffer, measured
+      18 s on a low-bitrate test stream) keeps every packet. After the merge the companion
+      is up to one GOP longer than the video from the kill point on, so the audio <-> video
+      switch can be off by up to ~2 s in such an hour. A clean stop is not affected. Option:
+      a shorter `-frag_duration` for the MP4 (smaller loss, a few more boxes).
 
 ### 10. DASH (`.mpd`) stream URLs cannot be recorded
 Found 2026-12-15 with BBC Radio 1 (`.../dash/nonuk/pc_hd_abr_v2/aks/bbc_radio_one.mpd`):

@@ -387,6 +387,39 @@ describe("App video streams", () => {
     // the wavesurfer audio is not touched
     expect(wsState.time).not.toBe(3600);
   });
+  it("an .mp4 hour: the player src and the download name follow the API file, skip buttons keep working", async () => {
+    videoInfo = {
+      ...FINAL,
+      url: "/video/3fm_video/3fm_video-2026-10-23-09.mp4",
+      file: "3fm_video-2026-10-23-09.mp4",
+      ext: "mp4",
+      container: "mp4",
+    };
+    renderWithMantine(<App />);
+    await loadHour("09");
+    await waitFor(() => expect(screen.getByRole("radio", { name: "Video" })).toBeChecked());
+    expect(screen.getByTestId("video-player").getAttribute("src")).toContain("3fm_video-2026-10-23-09.mp4");
+    const link = screen.getByRole("link", { name: /Download video/ });
+    expect(link).toHaveAttribute("href", expect.stringContaining("/video/3fm_video/3fm_video-2026-10-23-09.mp4"));
+    expect(link).toHaveAttribute("download", "3fm_video-2026-10-23-09.mp4");
+    const btn = (label: string) => screen.getByRole("button", { name: label });
+    for (const label of ["-1m", "-10s", "-1s", "+1s", "+10s", "+1m"]) expect(btn(label)).toBeEnabled();
+    vid.time = 1000;
+    fireEvent.click(btn("+1m"));
+    expect(vid.time).toBe(1060);
+    fireEvent.click(btn("-10s"));
+    expect(vid.time).toBe(1050);
+    // switching to audio and back keeps the position with the mp4 file
+    await act(async () => {
+      fireEvent.click(screen.getByRole("radio", { name: "Audio" }));
+    });
+    await waitFor(() => expect(screen.getByRole("radio", { name: "Audio" })).toBeChecked());
+    await act(async () => {
+      fireEvent.click(screen.getByRole("radio", { name: "Video" }));
+    });
+    await waitFor(() => expect(screen.getByRole("radio", { name: "Video" })).toBeChecked());
+    expect(screen.getByTestId("video-player").getAttribute("src")).toContain(".mp4");
+  });
   it("play/pause button drives the video in video mode", async () => {
     renderWithMantine(<App />);
     await loadHour("09");

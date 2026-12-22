@@ -69,6 +69,39 @@ test('final mkv hour: available, final, details from the row, size from disk', a
         video_codec: 'h264', av_offset_ms: 0, status: 'complete', audio: null,
     });
 });
+test('final mp4 hour: url, file and ext follow the real file', async () => {
+    fs.writeFileSync(path.join(videoDir, 'vis', 'vis-2026-10-23-14.mp4'), 'x'.repeat(99));
+    addRow('vis-2026-10-23-14.mp4');
+    const { body } = await get(Q);
+    assert.deepStrictEqual(
+        [body.available, body.final, body.url, body.file, body.ext, body.container, body.size_bytes],
+        [true, true, '/video/vis/vis-2026-10-23-14.mp4', 'vis-2026-10-23-14.mp4', 'mp4', 'mp4', 99]
+    );
+});
+test('mixed history: an .mkv hour and an .mp4 hour of one folder each return their own file', async () => {
+    fs.writeFileSync(path.join(videoDir, 'vis', 'vis-2026-10-23-13.mkv'), 'x');
+    fs.writeFileSync(path.join(videoDir, 'vis', 'vis-2026-10-23-14.mp4'), 'x');
+    const ins = db.prepare("INSERT INTO recordings (stream_folder,date,hour,file_path,status,segment_count,media_type) VALUES ('vis','2026-10-23',?,?,'complete',1,'video')");
+    ins.run('13', path.join(videoDir, 'vis', 'vis-2026-10-23-13.mkv'));
+    ins.run('14', path.join(videoDir, 'vis', 'vis-2026-10-23-14.mp4'));
+    const a = (await get('folder=vis&date=2026-10-23&hour=13')).body;
+    const b = (await get(Q)).body;
+    assert.deepStrictEqual([a.ext, a.container, a.final, b.ext, b.container, b.final], ['mkv', 'matroska', true, 'mp4', 'mp4', true]);
+});
+test('row names a .mkv but the worker finalised it as .mp4: the .mp4 is found', async () => {
+    fs.writeFileSync(path.join(videoDir, 'vis', 'vis-2026-10-23-14.mp4'), 'x');
+    addRow('vis-2026-10-23-14.mkv');
+    const { body } = await get(Q);
+    assert.deepStrictEqual([body.file, body.final], ['vis-2026-10-23-14.mp4', true]);
+});
+test('an mp4 hour that is still recording or has unmerged parts is not final', async () => {
+    fs.writeFileSync(path.join(videoDir, 'vis', 'vis-2026-10-23-14.mp4'), 'x');
+    addRow('vis-2026-10-23-14.mp4', { status: 'recording' });
+    assert.strictEqual((await get(Q)).body.final, false);
+    db.exec('DELETE FROM recordings');
+    addRow('vis-2026-10-23-14.mp4', { status: 'partial', segment_count: 2 });
+    assert.strictEqual((await get(Q)).body.final, false);
+});
 test('a .ts file, a recording hour, and unmerged parts are available but not final', async () => {
     fs.writeFileSync(path.join(videoDir, 'vis', 'vis-2026-10-23-14.ts'), 'x');
     addRow('vis-2026-10-23-14.ts');

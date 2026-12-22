@@ -16,7 +16,7 @@ const BASE = process.env.BASE;
 const ROOT = process.env.ASL_ROOT;
 const EVIDENCE = process.env.ASL_EVIDENCE_DIR;
 const CHROMIUM = process.env.CHROMIUM_PATH || '/snap/bin/chromium';
-if (!BASE || ROOT !== '/tmp/asl-videotest') {
+if (!BASE || !/^\/tmp\/asl-videotest(-[a-z0-9]+)*$/.test(ROOT || '')) {
     console.error('refusing to run outside the isolated stack (use scripts/e2e-video.sh)');
     process.exit(2);
 }
@@ -33,7 +33,15 @@ const fail = async (m) => { console.error(`FAIL: ${m}`); await browser?.close().
 const check = async (c, m) => (c ? pass(m) : fail(m));
 
 browser = await chromium.launch({ executablePath: CHROMIUM, headless: true, args: ['--no-sandbox', '--autoplay-policy=no-user-gesture-required'] });
-const page = await browser.newPage({ viewport: { width: 1400, height: 900 } });
+// VIDEO_BROWSER_MOBILE=1: Pixel-like Android Chrome emulation (phone playback of the mp4).
+const MOBILE = process.env.VIDEO_BROWSER_MOBILE === '1';
+const page = MOBILE
+    ? await (await browser.newContext({
+        viewport: { width: 412, height: 915 }, deviceScaleFactor: 2.625, isMobile: true, hasTouch: true,
+        userAgent: 'Mozilla/5.0 (Linux; Android 14; Pixel 8) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Mobile Safari/537.36',
+    })).newPage()
+    : await browser.newPage({ viewport: { width: 1400, height: 900 } });
+if (MOBILE) pass('mobile emulation: Pixel-like context (412x915, touch)');
 // wavesurfer v7 keeps its <audio> element out of the DOM: record every created
 // audio element, and the positions at each 'seeked' of audio and video.
 await page.addInitScript(() => {
@@ -84,7 +92,23 @@ await page.waitForFunction(() => {
     return r && !r.disabled;
 }, null, { timeout: 30000 });
 pass('Video radio enabled for a final hour');
-await page.waitForSelector('#waveform canvas, #waveform div', { timeout: 30000 });
+page.on('pageerror', (e) => console.log(`INFO: pageerror ${String(e.message).slice(0, 200)}`));
+page.on('console', (m) => { if (m.type() === 'error') console.log(`INFO: console.error ${m.text().slice(0, 200)}`); });
+// The app opens a final hour with a video in VIDEO mode (default); this script starts from audio.
+// Wait until the mode has settled (the default switch to video can land a moment after load).
+await page.waitForTimeout(2000);
+if (await page.evaluate(() => { const v = document.querySelector('#videoPlayer'); return !!v && getComputedStyle(v).display !== 'none'; })) {
+    await page.evaluate(() => document.querySelector('#videoPlayer').pause());
+    await clickMode('audio');
+    await page.waitForFunction(() => getComputedStyle(document.querySelector('#videoPlayer')).display === 'none', null, { timeout: 15000 });
+}
+try {
+    await page.waitForSelector('#waveform canvas, #waveform div', { timeout: 30000 });
+} catch (e) {
+    await shot('00-waveform-timeout').catch(() => {});
+    console.log(`INFO: waveform html: ${(await page.evaluate(() => document.querySelector('#waveform')?.outerHTML?.slice(0, 600)))}`);
+    throw e;
+}
 await page.waitForTimeout(1500);
 
 // The wavesurfer media element is the one with a src.
@@ -163,10 +187,33 @@ await check(p === true, 'paused audio switches to a paused video');
 await clickMode('audio');
 await page.waitForTimeout(500);
 
+// Skip buttons keep working in video mode (same checks as e2e-conv-browser.mjs).
+await clickMode('video');
+await page.waitForFunction(() => getComputedStyle(document.querySelector('#videoPlayer')).display !== 'none', null, { timeout: 15000 });
+await page.evaluate(() => document.querySelector('#videoPlayer').pause());
+{
+    const skip = page.locator('.skip-button');
+    await check((await skip.count()) === 6, 'six skip buttons exist in video mode');
+    let ok = true;
+    for (let i = 0; i < 6; i += 1) if (!(await skip.nth(i).isVisible()) || !(await skip.nth(i).isEnabled())) ok = false;
+    await check(ok, 'all skip buttons are visible and enabled in video mode');
+    const vt = () => page.evaluate(() => document.querySelector('#videoPlayer').currentTime);
+    await page.evaluate(() => { document.querySelector('#videoPlayer').currentTime = 25; });
+    await page.waitForTimeout(500);
+    for (const val of [10, -10]) {
+        const before = await vt();
+        await page.locator(`.skip-button[data-value="${val}"]`).click();
+        await page.waitForTimeout(500);
+        const after = await vt();
+        await check(Math.abs(after - before - val) < 0.15, `skip ${val > 0 ? '+' : ''}${val}s in video mode: ${before.toFixed(2)} -> ${after.toFixed(2)}`);
+    }
+}
+await clickMode('audio');
+await page.waitForTimeout(500);
 // Download link of the video.
 const href = await page.locator('#downloadvideobutton').getAttribute('href');
 await check(new URL(href, BASE).pathname === `/video/${state.folder}/${state.file}`, `video download link points at ${href}`);
-await check((await page.locator('#downloadvideobutton').getAttribute('download')) !== null, 'video download link has the download attribute');
+await check((await page.locator('#downloadvideobutton').getAttribute('download')) === state.file, `video download file name is the real file ${state.file}`);
 
 await page.goto(`${BASE}/settings`);
 // Throwaway admin of the isolated DB only.

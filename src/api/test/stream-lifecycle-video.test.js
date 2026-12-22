@@ -97,3 +97,24 @@ test('rename is refused up front when the derived target exists, nothing moved',
 test('path traversal in a video folder is refused', () => {
     assert.throws(() => lifecycle.renameStreamFolder('vis', '../evil', { kind: 'video' }), lifecycle.RenameValidationError);
 });
+
+const seedMp4Hour = () => {
+    fs.writeFileSync(path.join(videoDir, 'vis', 'vis-2026-10-22-11.mp4'), 'v'.repeat(20));
+    fs.writeFileSync(path.join(videoDir, 'vis', 'vis-2026-10-22-11.part2.mp4'), 'v'.repeat(5));
+    db.prepare("INSERT INTO recordings (stream_folder,date,hour,file_path,status) VALUES ('vis','2026-10-22','11',?,'complete')")
+        .run(path.join(videoDir, 'vis', 'vis-2026-10-22-11.mp4'));
+};
+test('mixed mkv/mp4 history: rename moves both extensions', () => {
+    seedMp4Hour();
+    lifecycle.renameStreamFolder('vis', 'vis2', { kind: 'video' });
+    assert.deepStrictEqual(fs.readdirSync(path.join(videoDir, 'vis2')).sort(), [
+        'vis2-2026-10-22-10.mkv', 'vis2-2026-10-22-10.part2.mkv', 'vis2-2026-10-22-11.mp4', 'vis2-2026-10-22-11.part2.mp4',
+    ]);
+});
+test('mixed mkv/mp4 history: deletion counts and removes both extensions', () => {
+    seedMp4Hour();
+    assert.strictEqual(lifecycle.deletionImpact('vis', { kind: 'video' }).fileCount, 6);
+    assert.strictEqual(lifecycle.deleteStreamWithFolder(video.id).fsError, null);
+    assert.ok(!fs.existsSync(path.join(videoDir, 'vis')));
+    assert.strictEqual(db.prepare('SELECT COUNT(*) n FROM recordings').get().n, 0);
+});

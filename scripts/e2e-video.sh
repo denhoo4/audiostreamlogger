@@ -20,6 +20,9 @@
 #   --fallback-url   HLS URL for the local fallback stream (used when 3FM is
 #                    unreachable), e.g. http://host.docker.internal:8099/live.m3u8
 # Environment:
+#   VIDEOTEST_PROJECT / VIDEOTEST_ROOT  compose project and data root of this run
+#                    (default asl-videotest, /tmp/asl-videotest); both must start with
+#                    asl-videotest, e.g. asl-videotest-mp4 and /tmp/asl-videotest-mp4
 #   VIDEO_TEST_SECS  length of each test recording in seconds (default 180)
 #   KEEP_MINUTES     worker trim target in minutes (default 1)
 #   EVIDENCE_DIR     where results and screenshots go
@@ -29,8 +32,9 @@
 # checkout, never runs compose without -p asl-videotest, never pushes anything.
 set -euo pipefail
 
-ROOT="/tmp/asl-videotest"
-PROJECT="asl-videotest"
+ROOT="${VIDEOTEST_ROOT:-/tmp/asl-videotest}"
+PROJECT="${VIDEOTEST_PROJECT:-asl-videotest}"
+export VIDEOTEST_ROOT="$ROOT"
 REPO="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 EVIDENCE_DIR="${EVIDENCE_DIR:-$REPO/.agents/tasks/video-logger-2026-10-23}"
 RESET=0
@@ -43,7 +47,7 @@ while [ $# -gt 0 ]; do
         --keep) KEEP=1 ;;
         --no-browser) BROWSER=0 ;;
         --fallback-url) FALLBACK_URL="${2:?--fallback-url needs a value}"; shift ;;
-        -h|--help) sed -n '2,31p' "$0"; exit 0 ;;
+        -h|--help) sed -n '2,34p' "$0"; exit 0 ;;
         *) echo "unknown argument: $1" >&2; exit 2 ;;
     esac
     shift
@@ -52,20 +56,21 @@ done
 say() { echo "== $*"; }
 fail() { echo "FAIL: $*" >&2; exit 1; }
 
-# Delete only inside /tmp/asl-videotest, never anything else.
+# Delete only /tmp/asl-videotest or /tmp/asl-videotest-<name>, never anything else.
 safe_rm_root() {
-    [ "$ROOT" = "/tmp/asl-videotest" ] || fail "refusing to delete $ROOT"
+    [[ "$ROOT" =~ ^/tmp/asl-videotest(-[a-z0-9]+)*$ ]] || fail "refusing to delete $ROOT"
     # Container-written files are owned by root: remove them with a throwaway container
     # that only mounts /tmp/asl-videotest, then remove what is left.
     docker run --rm -v "$ROOT:/t" --entrypoint sh jrottenberg/ffmpeg:5.1-alpine \
         -c 'find /t -mindepth 1 -delete' >/dev/null 2>&1 || true
-    case "$ROOT" in /tmp/asl-videotest) rm -rf -- "$ROOT" ;; esac
+    rm -rf -- "$ROOT"
 }
 
 COMPOSE=(docker compose -p "$PROJECT" --env-file "$ROOT/.env"
     -f "$REPO/docker-compose.yml" -f "$REPO/docker-compose.videotest.yml")
 image_ids() { docker images 'audiostreamlogger-*' --format '{{.Repository}}:{{.Tag}} {{.ID}}' | sort; }
 
+[[ "$PROJECT" =~ ^asl-videotest(-[a-z0-9]+)*$ ]] || fail "VIDEOTEST_PROJECT must look like asl-videotest[-name]"
 say "pre-check: docker ps"
 docker ps --format 'table {{.Names}}\t{{.Image}}\t{{.Ports}}'
 if docker ps -a --format '{{.Names}}' | grep -q "^${PROJECT}"; then

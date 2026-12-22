@@ -107,3 +107,18 @@ test('freshItem: current row wins, gone stream -> null, failed read keeps the ca
     assert.strictEqual(freshItem({ ok: true, streams: [] }, 'f', captured), null);
     assert.strictEqual(freshItem({ ok: false, streams: [] }, 'f', captured), captured);
 });
+test('scanHour: mixed .mkv/.mp4/.ts history of one hour is one hour (decideStart numbers past all parts)', () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'scan-mixed-'));
+    try {
+        for (const n of ['v-2026-10-23-14.mkv', 'v-2026-10-23-14.part2.mp4', 'v-2026-10-23-14.part3.ts', 'v-2026-10-23-13.mp4']) {
+            fs.writeFileSync(path.join(dir, n), 'x');
+        }
+        const r = scanHour(dir, 'v', '2026-10-23-14');
+        assert.deepStrictEqual(r.primary, ['v-2026-10-23-14.mkv']);
+        assert.deepStrictEqual(r.parts.map((p) => p.n).sort((a, b) => a - b), [2, 3]);
+        const d = decideStart({ folder: 'v', stamp: '2026-10-23-14', ext: 'mp4', running: false, primaryExists: r.primary.length > 0, existingParts: r.parts.map((p) => p.n), secondsLeft: 3000, minRemaining: 60 });
+        assert.strictEqual(d.outputName, 'v-2026-10-23-14.part4.mp4');
+    } finally {
+        fs.rmSync(dir, { recursive: true, force: true });
+    }
+});
