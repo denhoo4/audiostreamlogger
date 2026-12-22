@@ -25,7 +25,10 @@ function parseConfig(raw) {
   }
 }
 
-function readStreams() {
+// Like readStreams() but tells a failed read apart from an empty table, so a
+// caller that acts on ABSENCE (the removed-stream reaper) never treats a DB
+// hiccup as "every stream was deleted".
+function readStreamsResult() {
   try {
     const db = new DatabaseSync(DB_PATH, { readOnly: true });
     try {
@@ -42,14 +45,17 @@ function readStreams() {
         // Old schema (no kind/derived_from columns yet): behave exactly as before.
         rows = db.prepare(LEGACY_SQL).all();
       }
-      return rows;
+      return { ok: true, streams: rows };
     } finally {
       db.close();
     }
   } catch (err) {
     console.error(`${SERVICE_NAME}: streams DB not ready, using empty stream list this tick:`, err.message);
-    return [];
+    return { ok: false, streams: [] };
   }
+}
+function readStreams() {
+  return readStreamsResult().streams;
 }
 // Read the recorder schedule minute from the shared DB (read-only), mirroring
 // readStreams()' not-ready posture (NFR-4): open the :ro handle, SELECT the
@@ -84,4 +90,4 @@ function readRecorderMinute() {
   }
 }
 
-module.exports = { readStreams, readRecorderMinute };
+module.exports = { readStreams, readStreamsResult, readRecorderMinute };

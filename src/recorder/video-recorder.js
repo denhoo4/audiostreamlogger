@@ -54,6 +54,7 @@ function createVideoRecorder({
     resolveStreamUrl,
     detectVideo,
     cleanupEmptyAttempt,
+    isStreamKnown = () => true,
     sleep = (ms) => new Promise((r) => setTimeout(r, ms)),
     now = () => new Date(),
     log,
@@ -215,6 +216,10 @@ function createVideoRecorder({
             }
             const videoName = segmentOutputName(folder, stamp, partNumber - 1, videoExt);
             const audioName = audioOpts ? segmentOutputName(audioFolder, stamp, partNumber - 1, audioExt) : null;
+            // The stream may have been deleted while we were probing/resolving.
+            if (!isStreamKnown(folder)) {
+                return;
+            }
             fs.mkdirSync(vDir, { recursive: true });
             const videoPath = path.join(vDir, videoName);
             let audioPath = null;
@@ -322,7 +327,8 @@ function createVideoRecorder({
         }
     }
 
-    return { startIfIdle, backoff };
+    const forget = (folder) => backoff.delete(folder);
+    return { startIfIdle, backoff, forget };
 }
 
 // ffprobe runner for the empty-attempt check of a video file without audio.

@@ -239,3 +239,45 @@ test('real fluent-ffmpeg places -t after each output', async () => {
     assert.match(s, /-c copy -map_metadata 0 -fflags \+bitexact -t 3180 \S+\.mkv/);
     assert.match(s, /-vn -c:a copy -map_metadata 0 -fflags \+bitexact -f adts -t 3180 \S+\.aac/);
 });
+test('stream deleted while resolving: no dir, no row, no ffmpeg', async () => {
+    const t = setup({ isStreamKnown: () => false });
+    await t.rec.startIfIdle(ITEM);
+    assert.strictEqual(t.cmds.length, 0);
+    assert.ok(!fs.existsSync(path.join(t.videoBase, '3fm')));
+    assert.ok(!fs.existsSync(path.join(t.audioBase, '3fm-audio')));
+    assert.deepStrictEqual(t.db.filter((r) => r[0] === 'start'), []);
+    assert.strictEqual(t.running.size, 0);
+});
+test('forget clears the backoff of a folder', async () => {
+    const t = setup({ detectVideo: async () => null });
+    await t.rec.startIfIdle(ITEM);
+    assert.ok(t.rec.backoff.has('3fm'));
+    t.rec.forget('3fm');
+    assert.ok(!t.rec.backoff.has('3fm'));
+});
+test('an entry removed mid-resolve makes the start bail out', async () => {
+    let t;
+    t = setup({
+        resolveStreamUrl: async () => { t.running.delete('3fm'); return { url: SECRET }; },
+    });
+    await t.rec.startIfIdle(ITEM);
+    assert.strictEqual(t.cmds.length, 0);
+    assert.ok(!fs.existsSync(path.join(t.videoBase, '3fm')));
+});
+test('a stream removed while running: the dying ffmpeg writes no row and does not restart', async () => {
+    const t = setup();
+    await t.rec.startIfIdle(ITEM);
+    const entry = t.running.get('3fm');
+    // What the reaper does: mark, forget, kill.
+    entry.intentionalStop = true;
+    t.running.delete('3fm');
+    fs.rmSync(path.join(t.videoBase, '3fm'), { recursive: true, force: true });
+    fs.rmSync(path.join(t.audioBase, '3fm-audio'), { recursive: true, force: true });
+    const before = t.db.length;
+    t.cmds[0].emit('error', new Error('killed'));
+    await tick(); await tick();
+    assert.strictEqual(t.cmds.length, 1, 'no restart');
+    assert.deepStrictEqual(t.db.slice(before).filter((r) => r[0] === 'start' || r[0] === 'complete'), []);
+    assert.ok(!fs.existsSync(path.join(t.videoBase, '3fm')));
+    assert.ok(!fs.existsSync(path.join(t.audioBase, '3fm-audio')));
+});

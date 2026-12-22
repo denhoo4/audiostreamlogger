@@ -4,7 +4,8 @@ const path = require('path');
 const cron = require('node-cron');
 const log = require('./log');
 const { secondsUntilNextHour, currentHourStamp } = require('./time-helpers');
-const { readStreams, readRecorderMinute } = require('./streams-db');
+const { readStreams, readStreamsResult, readRecorderMinute } = require('./streams-db');
+const { reapRemoved } = require('./reap-removed');
 const { isValidFolder, isContainedPath } = require('./folder-utils');
 const recordingsDb = require('./recordings-db');
 const { resolveEncoding, outputOptionsFor, copyOutputOptions } = require('./encoding');
@@ -65,6 +66,8 @@ function writeHeartbeat() {
 }
 
 const SUPERVISE_INTERVAL_MS = 60 * 1000;
+// How often to check for streams deleted in the api (one read-only query).
+const REAP_INTERVAL_MS = 5 * 1000;
 // A clean ffmpeg end after at least this long immediately re-checks the stream
 // (so the hour rollover has no ~60s gap); shorter runs wait for the 60s loop so
 // a source that closes instantly can never spin hot.
@@ -179,8 +182,31 @@ const videoRecorder = createVideoRecorder({
     resolveStreamUrl: (item) => resolveStreamUrl(item),
     detectVideo,
     cleanupEmptyAttempt,
+    isStreamKnown: (folder) => isStreamKnown(folder),
     log,
 });
+// A folder counts as known when it is in the streams table. A failed DB read
+// fails open so a flaky DB never blocks or kills recordings.
+function isStreamKnown(folder) {
+    const { ok, streams } = readStreamsResult();
+    return !ok || streams.some((s) => s.folder === folder);
+}
+// Stop recordings of streams that were deleted in the api (row gone). Runs every
+// REAP_INTERVAL_MS and before each supervision pass; a failed read does nothing.
+function reapRemovedTick() {
+    if (shuttingDown || (running.size === 0 && tails.size === 0)) {
+        return;
+    }
+    try {
+        const { ok, streams } = readStreamsResult();
+        if (!ok) {
+            return;
+        }
+        reapRemoved({ running, tails, streams, killStale, log, forgetVideo: videoRecorder.forget });
+    } catch (err) {
+        log.error('recorder: error while reaping removed streams:', err);
+    }
+}
 // Start one recording for `item` if none is running and the hour has time left.
 // Shared by the hourly cron tick and the 60s loop.
 async function startIfIdle(item) {
@@ -250,6 +276,10 @@ async function startIfIdle(item) {
             ext: enc.ext,
         });
         if (decision.action === 'skip') {
+            return;
+        }
+        // The stream may have been deleted while we were probing.
+        if (!isStreamKnown(folder)) {
             return;
         }
         fs.mkdirSync(dir, { recursive: true });
@@ -344,6 +374,7 @@ function superviseTick() {
     dbWrite('heartbeat', (db) => recordingsDb.writeHeartbeat(db));
     try {
         reapTails();
+        reapRemovedTick();
         startAll('loop');
     } catch (err) {
         log.error('recorder: error during supervision pass:', err);
@@ -404,6 +435,7 @@ scheduleReread(RESCHEDULE_FIRST_RETRIES_MS);
 // stop_grace_period).
 const SHUTDOWN_GRACE_MS = 8000;
 let superviseTimer = null;
+let reapTimer = null;
 function shutdown(signal) {
     if (shuttingDown) {
         return;
@@ -423,6 +455,10 @@ function shutdown(signal) {
     if (superviseTimer) {
         clearInterval(superviseTimer);
         superviseTimer = null;
+    }
+    if (reapTimer) {
+        clearInterval(reapTimer);
+        reapTimer = null;
     }
     for (const [folder, entry] of running) {
         // No command yet = still inside the source probe; startIfIdle bails itself.
@@ -482,4 +518,5 @@ try {
     log.error('recorder: boot cleanup failed (continuing):', err);
 }
 superviseTimer = setInterval(superviseTick, SUPERVISE_INTERVAL_MS);
+reapTimer = setInterval(reapRemovedTick, REAP_INTERVAL_MS);
 superviseTick();
