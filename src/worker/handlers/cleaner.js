@@ -137,6 +137,11 @@ function deleteIfOld(db, dir, name, thresholdTime, log, counters) {
     }
 }
 
+/** True when a recording file of the hour `stamp` is still present in `dir`. */
+function hourHasFiles(dir, stamp) {
+    return fs.readdirSync(dir).some((n) => parseRecordingParts(n)?.stamp === stamp);
+}
+
 /**
  * After a recording mp3 is unlinked, delete its matching recordings row so the
  * row goes away with the file. The folder is the immediate parent directory
@@ -150,6 +155,12 @@ function removeRecordingRow(db, dir, fileName, log, counters) {
     }
     const folder = path.basename(dir);
     try {
+        // One row covers every segment of the hour (`.mkv`, `.part2.mkv`, ...).
+        // Keep it while any segment of the same hour is still on disk, so a
+        // surviving file never becomes invisible orphan in the UI.
+        if (hourHasFiles(dir, parts.stamp)) {
+            return;
+        }
         const removed = deleteRecordingByFile(db, { folder, stamp: parts.stamp });
         if (removed > 0) {
             counters.rowsRemoved += removed;
@@ -160,6 +171,10 @@ function removeRecordingRow(db, dir, fileName, log, counters) {
         );
         counters.rowErrors += 1;
     }
+}
+
+function rootSummary(label, now, start) {
+    return `${label}: ${now.deleted - start.deleted} file(s) deleted, ${now.errors - start.errors} error(s), ${now.rowsRemoved - start.rowsRemoved} row(s) removed.`;
 }
 
 /**
@@ -173,7 +188,7 @@ function runCleaner(db) {
     // Recompute the threshold on every run so the cutoff stays relative to "now".
     const thresholdTime = new Date(now - hours * 60 * 60 * 1000);
     log.push(
-        `Cleaner run at ${new Date().toISOString()}: deleting files older than ${hours} hour(s) under ${AUDIO_DIR}.`
+        `Cleaner run at ${new Date().toISOString()}: deleting files older than ${hours} hour(s) under ${AUDIO_DIR} and ${VIDEO_DIR}.`
     );
 
     const overrideThresholds = new Map();
@@ -188,6 +203,7 @@ function runCleaner(db) {
         rowErrors: 0,
     };
     // A top-level unreadable audio dir throws -> the job fails.
+    const audioStart = { ...counters };
     deleteOldFilesPerStream(
         db,
         AUDIO_DIR,
@@ -197,6 +213,8 @@ function runCleaner(db) {
         counters
     );
 
+    log.push(rootSummary('audio', counters, audioStart));
+    const videoStart = { ...counters };
     // Video root: same per-stream thresholds. The folder may not exist (no video
     // stream yet); any other read error is logged and never fails the job.
     try {
@@ -208,6 +226,7 @@ function runCleaner(db) {
         }
     }
 
+    log.push(rootSummary('video', counters, videoStart));
     log.push(
         `Cleaner done: ${counters.deleted} file(s) deleted, ${counters.errors} per-file error(s); ${counters.rowsRemoved} recordings row(s) removed, ${counters.rowErrors} row error(s).`
     );
