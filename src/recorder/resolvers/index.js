@@ -24,7 +24,7 @@ const { ResolveError } = npo;
 const RESOLVERS = { hls, npo };
 // Site-specific resolvers by hostname. Order matters; a new site is one line.
 const REGISTRY = [
-    { name: 'npo', match: /(^|\.)(npo[a-z0-9]*|funx|npoklassiek)\.nl$/i, resolver: npo },
+    { name: 'npo', match: /(^|\.)(3fm|npo[a-z0-9]*|funx|npoklassiek)\.nl$/i, resolver: npo },
 ];
 const MAX_PLAYLIST_DEPTH = 2;
 const MAX_VERIFIED_CANDIDATES = 3;

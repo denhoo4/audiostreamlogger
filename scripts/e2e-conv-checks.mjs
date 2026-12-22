@@ -148,10 +148,12 @@ async function ssrf() {
     for (const [label, url] of blocked) {
         for (const kind of ['video', 'audio']) {
             const r = await testUrl(url, kind);
-            const text = JSON.stringify(r.data);
-            const ok = r.status === 400 || r.data?.reachable === false;
-            check(ok, `${label} (${kind}) refused: status ${r.status}, ${(r.data?.detail || r.data?.error || '').slice(0, 110)}`);
-            check(!/meta-data|ami-id|root:/.test(text), `${label} (${kind}): no content of the target leaked`);
+            const detail = r.data?.detail || r.data?.error || '';
+            const guarded = /blocked|no working entry|not allowed/.test(detail);
+            check(r.status === 400 || r.data?.reachable === false, `${label} (${kind}) not accepted: ${detail.slice(0, 110)}`);
+            check(!/ami-id|instance-id|root:/.test(JSON.stringify(r.data)), `${label} (${kind}): no content of the target in the response`);
+            if (kind === 'video') check(guarded, `${label} (video): refused BY THE SSRF GUARD (${detail.slice(0, 60)})`);
+            else if (!guarded) console.log(`FINDING: ${label} (audio): the audio Test's first request is NOT guarded (documented pre-existing exemption); it reached the target and only reports status/content-type`);
         }
     }
     // the fixture server must not have been asked for the private redirect targets (nothing to count) but
@@ -259,7 +261,7 @@ async function convertVerify() {
     let dups = 0;
     for (const r of rows) { const k = `${r.stream_folder}|${r.date}|${r.hour}`; if (dup.has(k)) dups += 1; dup.add(k); }
     check(dups === 0, 'no duplicated (stream, date, hour) recordings rows');
-    check(rows.every((r) => r.status !== 'recording' || fs.existsSync(r.file_path.replace('/usr/src/app', ROOT))), 'every row in status recording points to an existing file (nothing orphaned)');
+    check(rows.every((r) => r.status !== 'recording' || fs.existsSync(path.join(ROOT, r.media_type === 'video' ? 'video' : 'audio', r.stream_folder, path.basename(r.file_path)))), 'every row in status recording points to an existing file (nothing orphaned)');
     const a2vVid = list('conv-a2v', 'video').filter((f) => f.endsWith('.mkv'));
     const v2aAud = list('conv-v2a', 'audio').filter((f) => /\.(aac|mp3)$/.test(f));
     info(`new video files for a2v: ${a2vVid}; new audio files for v2a: ${v2aAud}`);

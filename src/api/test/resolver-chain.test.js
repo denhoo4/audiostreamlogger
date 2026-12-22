@@ -229,3 +229,7 @@ test('state helpers: failures, healthy run, cache drop never keep URLs', () => {
     assert.strictEqual(state.withoutCache(h), null);
     assert.strictEqual(state.parseState('garbage'), null);
 });
+test('registry also matches 3fm.nl (it redirects to www.npo3fm.nl)', async () => {
+    const f = fakeFetch({ 'https://3fm.nl/live': { body: 'nothing' } });
+    await assert.rejects(resolveStreamUrl({ url: 'https://3fm.nl/live', kind: 'video' }, deps(f)), /page: no play URL found/);
+});
