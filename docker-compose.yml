@@ -25,6 +25,10 @@ services:
       # hour by default); the worker trims the finished file to KEEP_MINUTES.
       # RECORD_MINUTES=60 turns the overlap off. See .env.example.
       - RECORD_MINUTES=${RECORD_MINUTES:-63}
+      # Source resolver SSRF guard: page/playlist fetches refuse loopback, private
+      # and link-local addresses. Comma separated hostnames / IPv4 CIDRs listed here
+      # are allowed (LAN sources). Empty by default; same value as the api service.
+      - ALLOW_PRIVATE_SOURCE_HOSTS=${ALLOW_PRIVATE_SOURCE_HOSTS:-}
     depends_on:
       api:
         condition: service_healthy
@@ -92,6 +96,8 @@ services:
       # Number of reverse-proxy hops in front of the api (nginx = 1; with an
       # external TLS proxy in front of nginx use 2). See docs/AUTH-SETUP.md.
       - TRUST_PROXY_HOPS=${TRUST_PROXY_HOPS:-1}
+      # Source resolver SSRF guard allowlist (see the recorder service). Empty = block.
+      - ALLOW_PRIVATE_SOURCE_HOSTS=${ALLOW_PRIVATE_SOURCE_HOSTS:-}
       # Test-only (docker-compose.e2e.yml): lets OIDC discovery be redirected to a
       # mock IdP. Never enable in production.
       # - AUTH_ALLOW_DISCOVERY_OVERRIDE=1

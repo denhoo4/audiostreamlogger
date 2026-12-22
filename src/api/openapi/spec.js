@@ -178,12 +178,38 @@ const StreamTestResult = z
                     'Recording-quality pre-fill derived from the detected ' +
                     'source; mp3/192 fallback when nothing was detected.',
             }),
+        resolution: z
+            .object({
+                strategy: z.enum(['direct', 'npo', 'scan', 'playlist']).nullable(),
+                mode: z.enum(['direct', 'tokenless', 'dynamic']).nullable(),
+                tokenised: z.boolean().nullable(),
+                tokenless: z.object({
+                    works: z.boolean().nullable(),
+                    tried: z.array(z.object({ label: z.string(), ok: z.boolean(), reason: z.string() })),
+                }),
+                streamUrl: z.string().nullable().openapi({
+                    description: 'Redacted label of the resolved stream (host + path, long segments, query and userinfo hidden).',
+                }),
+                candidates: z.array(z.object({ label: z.string(), source: z.string(), accepted: z.boolean(), reason: z.string() })),
+                notes: z.array(z.string()),
+            })
+            .optional()
+            .openapi({
+                description:
+                    'How the URL was resolved (strategy chain: direct, NPO, playlist file, web page scan), ' +
+                    'whether the stream URL carries a token and whether it also works without. The resolved URL itself is never returned.',
+            }),
     })
     .openapi('StreamTestResult');
 
 const Stream = StreamInput.extend({
     id: z.number().int(),
         sort_order: z.number().int().nullable(),
+    resolver_state: z.record(z.string(), z.unknown()).nullable().optional().openapi({
+        description:
+            'Read-only resolver state written by the recorder: strategy, mode (direct | tokenless | dynamic), ' +
+            'last verification time and the consecutive-failure counter. Never contains a tokenised URL; ignored on PUT/POST.',
+    }),
     derived_from: z.number().int().nullable().openapi({
         description:
             'Set on the derived audio stream of a video stream (read-only, ' +

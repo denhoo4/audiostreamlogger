@@ -146,9 +146,9 @@ unhealthy recorder, admin password). Full detail lives in
 [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md).
 
 ## Video streams (local branch, not yet released)
-Besides audio, a stream can be a **video** stream: an HLS URL (`Direct HLS`) or an
-NPO radio page (`NPO radio page`, resolved to a fresh stream URL for each
-recording; a direct `.m3u8` URL is used as is even if this type is chosen). On an HLS
+Besides audio, a stream can be a **video** stream: an HLS URL, an NPO radio page or
+any web page that contains an HLS stream (see the table under *Adding streams*; the
+URL is resolved for each recording). On an HLS
 master playlist with several variants the recorder maps the best video and the audio
 of that same variant. The video is stored as it arrives (stream copy, no re-encoding) in
 `./video/<folder>/`, with its original metadata. Each video stream also gets an
