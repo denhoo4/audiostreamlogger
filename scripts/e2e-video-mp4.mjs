@@ -546,7 +546,7 @@ if (aState) {
     evidence.browserMobileDirect = parseBrowser(b.out);
     const res = evidence.browserMobileDirect;
     if (res[0]) check(res[0].ok && res[0].canPlayMp4 !== '' && res[0].mobileUa, `mobile emulation: final mp4 plays, canPlayType(avc1.640028+mp4a.40.2)='${res[0].canPlayMp4}' readyState=${res[0].readyState} currentTime=${res[0].currentTime} error=${res[0].error}`);
-    for (const r of res.slice(1)) info(`${r.name}: playable=${r.ok} error=${JSON.stringify(r.error)} readyState=${r.readyState} (informational; Chromium without HEVC/MPEG-2/AC-3 support cannot decode these)`);
+    for (const r of res.slice(1)) info(`${r.name}: playable=${r.playable} error=${JSON.stringify(r.error)} readyState=${r.readyState} (informational: depends on the codecs this Chromium build decodes)`);
 }
 
 // ---------- 5. real streams
