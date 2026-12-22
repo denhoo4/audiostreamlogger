@@ -163,6 +163,11 @@ because cuts are made on keyframes. Details and limits:
 [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md). The isolated end-to-end run
 (`scripts/e2e-video.sh`) is described in [docs/TESTING.md](docs/TESTING.md); until
 it has been run, treat the stack-level behaviour as unverified.
+An existing stream can be converted between **Audio** and **Video + Audio** in the
+Streams tab (Type select in the inline editor). Audio to video first checks that the
+source has video and is refused otherwise. The folder name stays the same, no past
+recording is moved, deleted or re-encoded, and the new kind is recorded from the
+next hour. The player and the recordings browser handle a history with both kinds.
 The compose file mounts `./video` for all services. `VIDEO_TEST_SECS` and
 `TEST_TREAT_HOURS_CLOSED` exist for the isolated test stack only; never set them
 in production.
