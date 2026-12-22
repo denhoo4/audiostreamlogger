@@ -1,0 +1,20 @@
+PASS: browser decodes H.264 (canPlayType "probably")
+PASS: Video radio enabled for a final hour
+PASS: audio playing at 21.788 s, rate 1.5
+INFO: audio paused at 21.929 s, video seeked to 21.944 s, av_offset 0.015 s, |diff| 0.0001 s, switch 312 ms, video 1920x1080
+PASS: audio is paused while the video shows
+PASS: |video.currentTime - (audio + av_offset)| = 0.0001 s < 0.1 s
+PASS: video is playing after the switch (play state carried)
+PASS: playback rate carried over (1.5)
+PASS: video frames decoded (1920x1080)
+PASS: video time advances (H.264 playback in the browser)
+INFO: video paused at 25.165 s -> audio seeked to 25.153 s (expected 25.150 s), |diff| 0.0038 s, switch 354 ms
+PASS: video paused after switching back
+PASS: |audio - (video - av_offset)| = 0.0038 s < 0.1 s
+PASS: audio is playing again (play state carried)
+PASS: audio playback rate carried back (1.5)
+PASS: paused audio switches to a paused video
+PASS: video download link points at http://127.0.0.1:19703/video/radio538_video/radio538_video-2026-12-22-18.mkv
+PASS: video download link has the download attribute
+PASS: streams admin lists the video stream after admin sign-in
+ALL PASSED (17 checks)
