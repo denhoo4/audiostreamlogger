@@ -267,12 +267,14 @@ function createVideoRecorder({
                     const videoCheck = detected.audioCodec ? {} : { runFfprobe: probeVideoStream };
                     const vres = await cleanupEmptyAttempt(videoPath, videoCheck);
                     if (!vres.kept) {
-                        log.error(`recorder: ${item.name} (folder ${folder}) attempt left no usable video (${vres.reason}); removed.`);
+                        const gone = entry.intentionalStop && vres.reason === 'missing';
+                        (gone ? log.info : log.error)(`recorder: ${item.name} (folder ${folder}) attempt left no usable video (${vres.reason}); removed.`);
                     }
                     if (audioPath) {
                         const ares = await cleanupEmptyAttempt(audioPath);
                         if (!ares.kept) {
-                            log.error(`recorder: ${item.name} (folder ${audioFolder}) attempt left no usable audio (${ares.reason}); removed.`);
+                            const gone = entry.intentionalStop && ares.reason === 'missing';
+                            (gone ? log.info : log.error)(`recorder: ${item.name} (folder ${audioFolder}) attempt left no usable audio (${ares.reason}); removed.`);
                         }
                     }
                     syncRowIn(videoBase, folder, stamp);

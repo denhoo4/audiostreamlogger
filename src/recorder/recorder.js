@@ -301,7 +301,9 @@ async function startIfIdle(item) {
             try {
                 const res = await cleanupEmptyAttempt(outPath);
                 if (!res.kept) {
-                    log.error(`recorder: ${item.name} (folder ${folder}) attempt left no usable audio (${res.reason}); removed.`);
+                    // A deleted stream's folder is gone on purpose: not an error.
+                    const gone = entry.intentionalStop && res.reason === 'missing';
+                    (gone ? log.info : log.error)(`recorder: ${item.name} (folder ${folder}) attempt left no usable audio (${res.reason}); removed.`);
                 }
                 syncRow(folder, stamp);
             } catch (err) {
