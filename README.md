@@ -95,8 +95,8 @@ changed: see the selective-restart cronjob in [docs/HANDOVER.md](docs/HANDOVER.m
 
 ## Adding streams
 
-In `/settings` -> **Streams** add a stream: country, display name, stream URL,
-and the recording codec (`mp3`, `opus`, `aac`, `flac`, with a bitrate or bit
+In `/settings` -> **Streams** add a stream: country, display name, one URL field,
+the type (**Audio** or **Video + Audio**) and, for audio, the recording codec (`mp3`, `opus`, `aac`, `flac`, with a bitrate or bit
 depth). The folder name is derived from the display name for new streams. Use the
 **Test** button first: it checks that the URL answers like audio and, when it
 can, detects the source codec and suggests a matching setting. Optionally give
@@ -106,10 +106,56 @@ A stream can be deleted while it is recording: the recording in progress is stop
 and the current hour is lost (the dialog warns about it; renaming a running stream
 is still refused).
 
+The Streams table has a **Type** column (`Audio` or `Video + Audio`). A video stream
+uses the same row layout and inline editing as an audio stream; its derived audio
+version (`<folder>-audio`) is not listed as a separate row, but stays available in
+the Recordings browser and player.
+
+Whatever you type in the URL field is resolved at the start of every recording
+attempt (and by **Test**), so there is no source-type choice in the UI:
+
+| Source | Supported |
+| --- | --- |
+| Direct audio streams (Icecast/Shoutcast mp3, aac, opus) | yes |
+| HLS audio or video (`.m3u8`, master or media playlist) | yes |
+| Playlist files (`.pls`, `.m3u`, `.asx`, `.xspf`), re-read at every attempt | yes |
+| Web pages with a stream in the HTML (generic scan) | yes |
+| NPO radio pages (e.g. `https://www.npo3fm.nl/live`) | yes |
+| DASH (`.mpd`) | no, reported as "DASH is not supported, use the HLS (.m3u8) variant" |
+| DRM streams | no |
+| Sites that build the stream URL only in JavaScript (needs a headless browser) | no |
+| `rtmp://`, `rtsp://`, `mms://`, `rtp://` | no, only http and https are accepted |
+
+Resolver order: a direct `.m3u8` or HLS response is used as is; then the site
+resolver for the host (NPO); then playlist files; then a scan of the page for stream
+URLs (video/source tags, `data-*` attributes, `og:video`, JSON-LD, script JSON, one
+level of iframes and player scripts). Audio streams also accept `.mp3`/`.aac`
+candidates found on a page. **Test** shows which strategy matched, the redacted
+stream URL, whether it is tokenised and whether it works without the token, codecs,
+resolution and the rejected candidates.
+
+Tokens: when the found URL carries a token (query parameters such as `token`, `hdnts`,
+`exp`, `sig`, a JWT-like path segment), the resolver tests the URL without it. If it
+works, the stable tokenless URL is cached (`tokenless` mode, re-verified once a day).
+If not, the stream is `dynamic`: the page is resolved again at every attempt and
+every retry, so a fresh token is always used. The mode and last verification are kept
+per stream in `resolver_state`.
+
+Page URLs you enter are fetched through an SSRF guard (http/https only, no
+credentials in the URL, loopback, private, link-local and metadata addresses
+blocked after DNS resolution and on every redirect, at most 5 redirects, size and
+time caps). `ALLOW_PRIVATE_SOURCE_HOSTS` (comma-separated hosts, empty by default)
+lifts the block for named hosts and exists for the isolated test stack only; never
+set it in production.
+URLs that already end in `.m3u8` or an audio extension skip the page fetch and go straight to ffmpeg (and the audio Test probe), so they are not covered by this guard; only authenticated admins can enter them.
+
+A source that fails to start is retried with a backoff of 1, 2, 5 and 10 minutes
+(reset after a run of at least a minute), for audio and video. After 3 failed
+attempts in a row the Telegram notifier sends one `source_failing` alert, and one
+message when the stream recovers (the event can be switched off in Settings).
+
 Tips:
 
-- **DASH (`.mpd`) URLs are not supported.** Use the provider's HLS (`.m3u8`)
-  variant instead.
 - Prefer a provider's stable redirect URL over a resolved server URL, for
   example `https://playerservices.streamtheworld.com/api/livestream-redirect/<MOUNT>`
   or iHeart's `https://stream.revma.ihrhls.com/zc<id>`.
@@ -145,10 +191,10 @@ Telegram notifications for stream down, missing hour, full disk, failed job and
 unhealthy recorder, admin password). Full detail lives in
 [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md).
 
-## Video streams
-Besides audio, a stream can be a **video** stream: an HLS URL (`Direct HLS`) or an
-NPO radio page (`NPO radio page`, resolved to a fresh stream URL for each
-recording; a direct `.m3u8` URL is used as is even if this type is chosen). On an HLS
+## Video streams (local branch, not yet released)
+Besides audio, a stream can be a **video** stream: an HLS URL, an NPO radio page or
+any web page that contains an HLS stream (see the table under *Adding streams*; the
+URL is resolved for each recording). On an HLS
 master playlist with several variants the recorder maps the best video and the audio
 of that same variant. The video is stored as it arrives (stream copy, no re-encoding) in
 `./video/<folder>/`, with its original metadata. Each video stream also gets an
@@ -163,6 +209,11 @@ because cuts are made on keyframes. Details and limits:
 [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md). The isolated end-to-end run
 (`scripts/e2e-video.sh`) is described in [docs/TESTING.md](docs/TESTING.md); until
 it has been run, treat the stack-level behaviour as unverified.
+An existing stream can be converted between **Audio** and **Video + Audio** in the
+Streams tab (Type select in the inline editor). Audio to video first checks that the
+source has video and is refused otherwise. The folder name stays the same, no past
+recording is moved, deleted or re-encoded, and the new kind is recorded from the
+next hour. The player and the recordings browser handle a history with both kinds.
 The compose file mounts `./video` for all services. `VIDEO_TEST_SECS` and
 `TEST_TREAT_HOURS_CLOSED` exist for the isolated test stack only; never set them
 in production.

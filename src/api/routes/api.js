@@ -8,6 +8,7 @@
  * Writes (POST/PUT/DELETE /streams) are all behind requireAuth.
  */
 const express = require('express');
+const db = require('../db');
 const router = express.Router();
 const { requireAuth } = require('../auth/middleware');
 const { requireUser } = require('../auth/require-user');
@@ -28,6 +29,7 @@ const {
     listStreams,
     getStream,
     getStreamByFolder,
+    getDerivedStream,
     createStream,
     updateStream,
     reorderStreams,
@@ -51,10 +53,23 @@ router.get('/settings', requireUser, (req, res) => {
         const derivedFolderOf = new Map(
             all.filter((s) => s.derived_from != null).map((s) => [s.derived_from, s.folder])
         );
+        // Hours of a converted stream may include video even when it is audio now
+        // (and the other way round): one query for every folder with a video hour.
+        const videoHistory = new Set(
+            db
+                .prepare(
+                    `SELECT DISTINCT stream_folder FROM recordings
+                      WHERE media_type = 'video'
+                         OR (media_type IS NULL AND (lower(file_path) LIKE '%.mkv' OR lower(file_path) LIKE '%.mp4' OR lower(file_path) LIKE '%.ts'))`
+                )
+                .all()
+                .map((r) => r.stream_folder)
+        );
         // Derived audio streams are shown through their video stream only.
         const streams = all
             .filter((s) => s.derived_from == null)
             .map(({ id, country, name, folder, url, codec, kind }) => ({
+                has_video_history: kind === 'video' || videoHistory.has(folder),
                 country,
                 name,
                 folder,
@@ -325,7 +340,12 @@ router.put('/streams/reorder', requireAuth, (req, res) => {
 });
 
 // PUT /api/streams/:id (requireAuth) — update a stream.
-router.put('/streams/:id', requireAuth, (req, res) => {
+//
+// `kind` may change (audio <-> video): a conversion keeps the folder slug and
+// every past recording; only new hours follow the new kind (the recorder picks
+// the change up at its next start decision). audio->video first runs the SAME
+// probe as the Test button and is refused (422) when the source has no video.
+router.put('/streams/:id', requireAuth, async (req, res) => {
     const id = Number(req.params.id);
     if (!Number.isInteger(id) || id <= 0) {
         return res.status(400).json({ error: 'invalid id', field: 'id' });
@@ -339,13 +359,40 @@ router.put('/streams/:id', requireAuth, (req, res) => {
     if (existing.derived_from != null) {
         return res.status(409).json({ error: DERIVED_STREAM_ERROR });
     }
-    // `kind` is fixed at creation; a missing kind means "unchanged".
-    if (body.kind !== undefined && body.kind !== null && body.kind !== existing.kind) {
-        return res.status(400).json({ error: 'kind cannot change', field: 'kind' });
-    }
-    const invalid = validateStream({ ...body, kind: existing.kind });
+    // A missing kind means "unchanged"; validation runs with the EFFECTIVE kind.
+    const targetKind = body.kind === undefined || body.kind === null ? existing.kind : body.kind;
+    const converting = targetKind !== existing.kind;
+    const invalid = validateStream({
+        ...body,
+        kind: targetKind,
+        // A stored source_type that the target kind cannot use (npo needs video)
+        // must surface here, not as an unrecordable stream later.
+        source_type: body.source_type ?? (converting ? existing.source_type : undefined),
+    });
     if (invalid) {
         return res.status(400).json(invalid);
+    }
+
+    if (converting && targetKind === 'video') {
+        try {
+            const probe = await probeStreamUrl(body.url, {
+                kind: 'video',
+                source_type: body.source_type ?? existing.source_type,
+                resolver_config: body.resolver_config ?? existing.resolver_config,
+            });
+            if (!probe || probe.reachable !== true || !probe.video) {
+                return res.status(422).json({
+                    error: `source has no video stream: ${(probe && probe.detail) || 'probe failed'}`,
+                    field: 'kind',
+                });
+            }
+        } catch (err) {
+            if (err instanceof ProbeInputError) {
+                return res.status(400).json({ error: err.message, field: 'url' });
+            }
+            console.error('Error probing stream url for conversion:', err);
+            return res.status(422).json({ error: 'source has no video stream: probe failed', field: 'kind' });
+        }
     }
 
     // ITEM 26 — when the update CHANGES `folder`, the on-disk audio/<folder>/
@@ -359,6 +406,19 @@ router.put('/streams/:id', requireAuth, (req, res) => {
 
     try {
         if (folderChanged) {
+            // Refuse BEFORE any dir moves when the DB would reject the new folders.
+            const taken = getStreamByFolder(body.folder);
+            if (taken && taken.id !== id) {
+                return res.status(409).json({ error: 'folder already in use' });
+            }
+            const takenAudio = getStreamByFolder(`${body.folder}-audio`);
+            if (
+                takenAudio &&
+                takenAudio.derived_from !== id &&
+                (targetKind === 'video' || getDerivedStream(id))
+            ) {
+                return res.status(409).json({ error: `folder ${body.folder}-audio already in use` });
+            }
             renameStreamFolder(existing.folder, body.folder, { kind: existing.kind });
         }
 
@@ -373,9 +433,16 @@ router.put('/streams/:id', requireAuth, (req, res) => {
             retention_hours: body.retention_hours,
             source_type: body.source_type,
             resolver_config: body.resolver_config,
+            kind: targetKind,
         });
         if (!updated) {
             return res.status(404).json({ error: 'stream not found' });
+        }
+        if (converting) {
+            return res.json({
+                ...updated,
+                conversion: { from: existing.kind, to: targetKind, effective: 'next_hour' },
+            });
         }
         return res.json(updated);
     } catch (err) {
@@ -389,7 +456,7 @@ router.put('/streams/:id', requireAuth, (req, res) => {
             return res.status(400).json({ error: err.message, field: 'folder' });
         }
         if (err instanceof DuplicateFolderError) {
-            return res.status(409).json({ error: 'folder already in use' });
+            return res.status(409).json({ error: err.message });
         }
         console.error('Error updating stream:', err);
         return res.status(500).json({ error: `Internal Server Error: ${err.message}` });

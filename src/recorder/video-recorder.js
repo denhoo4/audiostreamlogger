@@ -12,15 +12,14 @@
 const fs = require('fs');
 const path = require('path');
 const { isValidFolder, isContainedPath } = require('./folder-utils');
-const { decideStart, scanHour, isStaleEntry } = require('./supervise');
-const { segmentOutputName, videoStartBackoffMs, nextVideoFailures } = require('./backoff-helpers');
+const { decideStart, scanHour, isStaleEntry, otherKindHasHour } = require('./supervise');
+const { segmentOutputName } = require('./backoff-helpers');
+const { createAttemptTracker, redact, RESOLVE_TRIES, RESOLVE_RETRY_MS } = require('./start-attempt');
 const { videoOutputOptions, audioCompanionOptions, chooseContainerAndExt } = require('./video-options');
 const { secondsUntilNextHour, currentHourStamp } = require('./time-helpers');
 const { isTailExpired } = require('./record-window');
 
 const INPUT_STALL_TIMEOUT_US = 20 * 1000 * 1000;
-const RESOLVE_TRIES = 3;
-const RESOLVE_RETRY_MS = 10 * 1000;
 // Same threshold as the audio branch: a clean end after this long restarts at once.
 const IMMEDIATE_RESTART_MIN_RUN_MS = 60 * 1000;
 
@@ -34,10 +33,6 @@ function parseVideoTestSecs(env = process.env) {
     return Number.isInteger(n) && n > 0 ? n : null;
 }
 
-// Strip anything URL-shaped from a message before it reaches the log.
-function redact(text) {
-    return String(text).replace(/[a-z][a-z0-9+.-]*:\/\/\S+/gi, '<url>');
-}
 
 function createVideoRecorder({
     ffmpegFactory = () => require('fluent-ffmpeg')(),
@@ -55,12 +50,29 @@ function createVideoRecorder({
     detectVideo,
     cleanupEmptyAttempt,
     isStreamKnown = () => true,
+    // Restart after a clean hour: recorder.js re-reads the stream row so a changed
+    // kind/url applies. The default keeps the captured item (tests, old behaviour).
+    restart = (folder, item) => startIfIdle(item),
     sleep = (ms) => new Promise((r) => setTimeout(r, ms)),
     now = () => new Date(),
     log,
+    // Shared with the audio branch (resolve, state, backoff, failure counter).
+    attempts = createAttemptTracker({ resolveStreamUrl, log, sleep }),
 }) {
     // Per folder: consecutive failed starts and the earliest next start.
-    const backoff = new Map();
+    const backoff = attempts.backoff.map;
+    // folder -> stamp already logged by the hour guard (one info line per hour).
+    const guardLogged = new Map();
+    function hourBelongsToAudio(folder, stamp) {
+        if (!otherKindHasHour(audioBase, folder, stamp)) {
+            return false;
+        }
+        if (guardLogged.get(folder) !== stamp) {
+            guardLogged.set(folder, stamp);
+            log.info(`recorder: folder ${folder} already has an audio recording for ${stamp} (stream was converted); video starts at the next hour.`);
+        }
+        return true;
+    }
 
     function syncRowIn(base, folder, stamp) {
         const dir = path.join(base, folder);
@@ -80,38 +92,6 @@ function createVideoRecorder({
             dbWrite('segment', (db) => recordingsDb.markSegment(db, { folder, stamp, attempt: names.length - 1 }));
         }
         dbWrite('complete', (db) => recordingsDb.markComplete(db, { folder, stamp, sizeBytes: size }));
-    }
-
-    // Resolve a fresh URL: up to 3 tries 10 s apart. Returns the URL or null.
-    async function resolveWithRetry(item, entry) {
-        for (let i = 0; i < RESOLVE_TRIES; i++) {
-            if (isShuttingDown() || running.get(item.folder) !== entry) {
-                return null;
-            }
-            try {
-                const res = await resolveStreamUrl(item);
-                if (res && typeof res.url === 'string' && res.url) {
-                    return res.url;
-                }
-                log.error(`recorder: resolver for ${item.name} (folder ${item.folder}) returned no URL (try ${i + 1}/${RESOLVE_TRIES}).`);
-            } catch (err) {
-                log.error(`recorder: resolving ${item.name} (folder ${item.folder}) failed (try ${i + 1}/${RESOLVE_TRIES}): ${redact(err && err.message)}`);
-            }
-            if (i < RESOLVE_TRIES - 1) {
-                await sleep(RESOLVE_RETRY_MS);
-            }
-        }
-        return null;
-    }
-
-    function noteFailure(folder, runMs) {
-        const prev = backoff.get(folder) || { failures: 0, notBefore: 0 };
-        const failures = nextVideoFailures(prev.failures, runMs);
-        const delay = videoStartBackoffMs(failures);
-        backoff.set(folder, { failures, notBefore: failures === 0 ? 0 : Date.now() + delay });
-        if (failures > 0) {
-            log.error(`recorder: video stream folder ${folder} failed to start ${failures}x in a row; next attempt in ${Math.round(delay / 1000)}s.`);
-        }
     }
 
     async function startIfIdle(item) {
@@ -144,8 +124,12 @@ function createVideoRecorder({
                 tails.set(folder, existing);
             }
         }
-        const bo = backoff.get(folder);
-        if (bo && Date.now() < bo.notBefore) {
+        attempts.noteKind(item);
+        if (attempts.blocked(folder)) {
+            return;
+        }
+        // Converted stream: never write into an hour the audio kind already owns.
+        if (hourBelongsToAudio(folder, currentHourStamp(now()))) {
             return;
         }
 
@@ -154,10 +138,10 @@ function createVideoRecorder({
         running.set(folder, entry);
         let spawned = false;
         try {
-            const url = await resolveWithRetry(item, entry);
+            const url = await attempts.resolve(item, () => !isShuttingDown() && running.get(folder) === entry);
             if (!url) {
                 if (!isShuttingDown() && running.get(folder) === entry) {
-                    noteFailure(folder, null);
+                    attempts.failed(item, null);
                 }
                 return;
             }
@@ -167,7 +151,7 @@ function createVideoRecorder({
             }
             if (!detected) {
                 log.error(`recorder: probe of ${item.name} (folder ${folder}) failed or found no video stream.`);
-                noteFailure(folder, null);
+                attempts.failed(item, null, 'probe found no video stream');
                 return;
             }
 
@@ -177,6 +161,9 @@ function createVideoRecorder({
             const stamp = currentHourStamp(t);
             const secondsLeft = secondsUntilNextHour(t);
             entry.stamp = stamp;
+            if (hourBelongsToAudio(folder, stamp)) {
+                return;
+            }
             const { videoExt, audioExt } = chooseContainerAndExt(detected);
             const audioOpts = audioCompanionOptions(detected);
             if (!audioOpts) {
@@ -228,13 +215,13 @@ function createVideoRecorder({
                 audioPath = path.join(aDir, audioName);
             }
 
-            const folders = [{ folder, ext: videoExt }];
+            const folders = [{ folder, ext: videoExt, mediaType: 'video' }];
             if (audioName) {
-                folders.push({ folder: audioFolder, ext: audioExt });
+                folders.push({ folder: audioFolder, ext: audioExt, mediaType: 'audio' });
             }
             for (const f of folders) {
                 if (partNumber === 1) {
-                    dbWrite('start', (db) => recordingsDb.upsertRecordingStart(db, { folder: f.folder, stamp, ext: f.ext }));
+                    dbWrite('start', (db) => recordingsDb.upsertRecordingStart(db, { folder: f.folder, stamp, ext: f.ext, mediaType: f.mediaType }));
                 } else {
                     dbWrite('segment', (db) => recordingsDb.markSegment(db, { folder: f.folder, stamp, attempt: partNumber - 1 }));
                 }
@@ -296,9 +283,9 @@ function createVideoRecorder({
                     return;
                 }
                 if (clean) {
-                    backoff.delete(folder);
+                    attempts.clean(item, runMs);
                 } else {
-                    noteFailure(folder, runMs);
+                    attempts.failed(item, runMs, 'recording ended with an error');
                 }
                 if (!clean) {
                     log.error(`recorder: ffmpeg for ${item.name} (folder ${folder}) failed (${redact(reason)}); the 60s loop will retry.`);
@@ -306,7 +293,7 @@ function createVideoRecorder({
                 }
                 // VIDEO_TEST_SECS runs once: no immediate restart.
                 if (!testSecs && runMs >= IMMEDIATE_RESTART_MIN_RUN_MS) {
-                    startIfIdle(item).catch((err) => log.error(`recorder: restart for ${folder} failed:`, err));
+                    Promise.resolve(restart(folder, item)).catch((err) => log.error(`recorder: restart for ${folder} failed:`, err));
                 }
             };
             command
@@ -318,7 +305,7 @@ function createVideoRecorder({
             spawned = true;
         } catch (err) {
             log.error(`recorder: start for video folder ${folder} failed: ${redact(err && err.message)}`);
-            noteFailure(folder, null);
+            attempts.failed(item, null, 'start failed');
         } finally {
             if (!spawned && running.get(folder) === entry) {
                 running.delete(folder);
@@ -329,8 +316,7 @@ function createVideoRecorder({
         }
     }
 
-    const forget = (folder) => backoff.delete(folder);
-    return { startIfIdle, backoff, forget };
+    return { startIfIdle, backoff, forget: attempts.forget };
 }
 
 // ffprobe runner for the empty-attempt check of a video file without audio.

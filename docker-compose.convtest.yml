@@ -1,0 +1,48 @@
+# TEST-ONLY override for the isolated converter/resolver stack. Never use for
+# production. Always run with the project name asl-videotest-conv and an env
+# file under /tmp/asl-videotest-conv:
+#
+#   docker compose -p asl-videotest-conv --env-file /tmp/asl-videotest-conv/.env \
+#     -f docker-compose.yml -f docker-compose.convtest.yml up -d --build --wait
+#
+# Everything lives under /tmp/asl-videotest-conv (no real ./audio ./video ./data).
+# The fixture server (scripts/e2e-resolver-fixtures.mjs) runs on the host and is
+# reached from the containers as host.docker.internal; only in this stack is
+# that hostname allowed through the resolver SSRF guard.
+x-test-volumes: &test-volumes
+  - /tmp/asl-videotest-conv/audio:/usr/src/app/audio
+  - /tmp/asl-videotest-conv/video:/usr/src/app/video
+  - /tmp/asl-videotest-conv/data:/usr/src/app/data
+services:
+  recorder:
+    volumes: *test-volumes
+    environment:
+      - TZ=Europe/Amsterdam
+      - RECORD_MINUTES=${RECORD_MINUTES:-63}
+      - VIDEO_TEST_SECS=${VIDEO_TEST_SECS:-60}
+      - ALLOW_PRIVATE_SOURCE_HOSTS=host.docker.internal
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+  worker:
+    volumes: *test-volumes
+    environment:
+      - TZ=Europe/Amsterdam
+      - RECORD_MINUTES=${RECORD_MINUTES:-63}
+      - KEEP_MINUTES=${KEEP_MINUTES:-1}
+      - TEST_TREAT_HOURS_CLOSED=1
+  api:
+    volumes: *test-volumes
+    environment:
+      - TZ=Europe/Amsterdam
+      - SESSION_SECRET=${SESSION_SECRET:-conv-test-session-secret}
+      - COOKIE_SECURE=false
+      - TRUST_PROXY_HOPS=1
+      - ALLOW_PRIVATE_SOURCE_HOSTS=host.docker.internal
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+  frontend:
+    volumes:
+      - /tmp/asl-videotest-conv/audio:/usr/src/app/audio:ro
+      - /tmp/asl-videotest-conv/video:/usr/src/app/video:ro
+    ports: !override
+      - "127.0.0.1:${PORT:-19731}:80"

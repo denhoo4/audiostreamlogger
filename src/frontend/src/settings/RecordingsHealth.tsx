@@ -54,8 +54,8 @@ interface MergedRow {
   summary?: AnalysisStreamSummary;
   health?: StreamHealthEntry;
   estimate?: StorageEstimatePerStream;
-  /** Set from the streams list: "video" for video streams, "derived" for their audio companion. */
-  kind?: "video" | "derived";
+  /** Set from the streams list: "video" for video streams. */
+  kind?: "video";
 }
 
 /**
@@ -121,16 +121,40 @@ function groupRows(
   if (!streams) return [{ country: null, rows }];
   const byFolder = new Map(rows.map((r) => [r.folder, r]));
   const known = new Set(streams.map((s) => s.folder));
+  // Fold each derived audio companion into its parent video row: storage and
+  // projected bytes are summed, hours/gaps/recording-now stay the parent's.
+  const folded = new Set<string>();
+  for (const comp of streams) {
+    if (comp.derived_from == null) continue;
+    const parent = streams.find((p) => p.id === comp.derived_from);
+    const c = byFolder.get(comp.folder);
+    const p = parent ? byFolder.get(parent.folder) : undefined;
+    if (!c || !p) continue;
+    if (c.summary && p.summary) {
+      p.summary = {
+        ...p.summary,
+        storage_bytes: p.summary.storage_bytes + c.summary.storage_bytes,
+      };
+    }
+    if (c.estimate && p.estimate) {
+      p.estimate = {
+        ...p.estimate,
+        bytesPerHour: p.estimate.bytesPerHour + c.estimate.bytesPerHour,
+        projectedBytes: p.estimate.projectedBytes + c.estimate.projectedBytes,
+      };
+    }
+    folded.add(comp.folder);
+  }
   const ordered = sortStreamsByCountryOrder(
     [...streams].sort((a, b) => a.sort_order - b.sort_order),
     countryOrder,
   );
   const groups: RowGroup[] = [];
   for (const stream of ordered) {
+    if (folded.has(stream.folder)) continue;
     const row = byFolder.get(stream.folder);
     if (!row) continue;
     if (stream.kind === "video") row.kind = "video";
-    else if (stream.derived_from != null) row.kind = "derived";
     const last = groups[groups.length - 1];
     if (last && last.country === stream.country) last.rows.push(row);
     else groups.push({ country: stream.country, rows: [row] });
@@ -273,7 +297,7 @@ export default function RecordingsHealth() {
                               variant="light"
                               data-testid="kind-badge"
                             >
-                              {row.kind === "video" ? "Video" : "Audio from video"}
+                              Video
                             </Badge>
                           )}
                         </Table.Td>

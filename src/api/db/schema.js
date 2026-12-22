@@ -263,6 +263,17 @@ function migrateVideoColumns(db) {
 }
 
 /**
+ * Guarded in-place migration for `streams.resolver_state` (JSON text): the
+ * per-stream resolver strategy/mode/verification state and failure counter.
+ * Written only by the recorder; additive, nullable, no backfill.
+ */
+function migrateStreamsResolverState(db) {
+    const cols = db.prepare('PRAGMA table_info(streams)').all();
+    if (!cols.some((c) => c.name === 'resolver_state')) {
+        db.exec('ALTER TABLE streams ADD COLUMN resolver_state TEXT');
+    }
+}
+/**
  * Guarded in-place migration for the per-hour video facts on `recordings`
  * (width, height, video_codec, av_offset_ms). All nullable, no backfill.
  */
@@ -281,6 +292,26 @@ function migrateRecordingsVideoColumns(db) {
     if (!has('av_offset_ms')) {
         db.exec('ALTER TABLE recordings ADD COLUMN av_offset_ms INTEGER');
     }
+}
+
+/**
+ * Guarded in-place migration for `recordings.media_type` ('audio' | 'video'):
+ * the per-hour media type, needed because a stream converted between audio and
+ * video has hours of both kinds under one stream_folder. Adds the nullable
+ * column and backfills existing rows from the file extension; idempotent (the
+ * backfill only touches NULL rows).
+ */
+function migrateRecordingsMediaType(db) {
+    const cols = db.prepare('PRAGMA table_info(recordings)').all();
+    if (!cols.some((c) => c.name === 'media_type')) {
+        db.exec('ALTER TABLE recordings ADD COLUMN media_type TEXT');
+    }
+    db.exec(
+        `UPDATE recordings SET media_type = CASE
+            WHEN lower(file_path) LIKE '%.mkv' OR lower(file_path) LIKE '%.mp4' OR lower(file_path) LIKE '%.ts' THEN 'video'
+            ELSE 'audio' END
+         WHERE media_type IS NULL`
+    );
 }
 
 /**
@@ -452,6 +483,7 @@ function applySchema(db) {
     migrateStreamsQuality(db);
     migrateStreamsRetention(db);
     migrateVideoColumns(db);
+    migrateStreamsResolverState(db);
     db.exec(USERS_TABLE);
     db.exec(JOBS_TABLE);
     db.exec(SCHEDULES_TABLE);
@@ -463,6 +495,7 @@ function applySchema(db) {
     db.exec(RECORDINGS_TABLE);
     migrateRecordingsGapFlag(db);
     migrateRecordingsVideoColumns(db);
+    migrateRecordingsMediaType(db);
     db.exec(RECORDINGS_FOLDER_DATE_INDEX);
     db.exec(RECORDINGS_DATE_INDEX);
     db.exec(NOTIFICATION_INCIDENTS_TABLE);
@@ -475,7 +508,9 @@ module.exports = {
     migrateStreamsQuality,
     migrateStreamsRetention,
     migrateVideoColumns,
+    migrateStreamsResolverState,
     migrateRecordingsVideoColumns,
+    migrateRecordingsMediaType,
     migrateRecordingsGapFlag,
     migrateJobTypeCheck,
     migrateAppUsers,

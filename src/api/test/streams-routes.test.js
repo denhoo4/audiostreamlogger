@@ -400,12 +400,13 @@ test('POST kind=video is refused when <folder>-audio is taken, and rolls nothing
     assert.strictEqual(res.status, 409);
     assert.strictEqual((await reqJson('GET', '/api/streams')).body.length, 1);
 });
-test('video update: kind is immutable, derived follows, derived row is read-only', async () => {
+test('video update: an npo stream cannot become audio, derived follows, derived row is read-only', async () => {
     const created = (await reqJson('POST', '/api/streams', VIDEO)).body;
     const derivedId = created.derived.id;
     const changeKind = await reqJson('PUT', `/api/streams/${created.id}`, { ...VIDEO, kind: 'audio' });
     assert.strictEqual(changeKind.status, 400);
-    assert.strictEqual(changeKind.body.error, 'kind cannot change');
+    assert.strictEqual(changeKind.body.field, 'source_type');
+    assert.strictEqual((await reqJson('GET', '/api/streams')).body.find((s) => s.id === created.id).kind, 'video');
     const { kind, ...rest } = VIDEO;
     const upd = await reqJson('PUT', `/api/streams/${created.id}`, {
         ...rest,

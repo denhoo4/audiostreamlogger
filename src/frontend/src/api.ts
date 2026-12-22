@@ -27,6 +27,11 @@ export interface Stream {
   kind?: StreamKind;
   /** Folder holding the audio files: the derived "<folder>-audio" for video streams, else folder. */
   audio_folder?: string;
+  /**
+   * True for a video stream and for an audio stream that has video hours from
+   * before a conversion: the player then asks /api/video/hour before loading.
+   */
+  has_video_history?: boolean;
 }
 
 /**
@@ -56,6 +61,8 @@ export interface StreamRecord {
   probe_json?: Record<string, unknown> | null;
   /** Present on the create response of a video stream. */
   derived?: { id: number; folder: string };
+  /** Present on the response of an update that changed the kind. */
+  conversion?: { from: StreamKind; to: StreamKind; effective: "next_hour" };
   sort_order: number;
   created_at: string;
   updated_at: string;
@@ -472,8 +479,10 @@ export interface VideoHourInfo {
   /** start_time of the audio stream in the final video file, in ms (>= 0). */
   av_offset_ms?: number | null;
   status?: string;
+  /** The audio file of the hour: companion folder or the plain audio folder; null when none. */
+  audio?: { folder: string; ext: string } | null;
 }
-/** GET /api/video/hour?folder&date&hour (requireUser). `folder` is the VIDEO folder. */
+/** GET /api/video/hour?folder&date&hour (requireUser). `folder` is the stream folder (video or audio). */
 export async function getVideoHour(
   folder: string,
   year: string,
@@ -906,8 +915,22 @@ export interface VideoProbeSummary {
   browserPlayable?: boolean;
   warnings?: string[];
 }
+/** How the Test resolved the URL; the stream URL is redacted (host + path), never the real one. */
+export interface StreamResolution {
+  strategy: "direct" | "npo" | "scan" | "playlist" | null;
+  mode: "direct" | "tokenless" | "dynamic" | null;
+  tokenised: boolean | null;
+  tokenless: {
+    works: boolean | null;
+    tried: { label: string; ok: boolean; reason: string }[];
+  };
+  streamUrl: string | null;
+  candidates: { label: string; source: string; accepted: boolean; reason: string }[];
+  notes: string[];
+}
 export interface StreamTestResult {
   video?: VideoProbeSummary;
+  resolution?: StreamResolution;
   reachable: boolean;
   status?: number;
   contentType?: string;
@@ -1162,6 +1185,7 @@ export async function getStorageEstimate(): Promise<StorageEstimateResponse> {
 
 export const TELEGRAM_EVENT_KEYS = [
   "stream_down",
+  "source_failing",
   "hour_missing",
   "disk_high",
   "job_failed",

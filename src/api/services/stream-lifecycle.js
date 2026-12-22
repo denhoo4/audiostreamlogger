@@ -71,18 +71,36 @@ function safeFolderPath(folder, base = audioBaseDir()) {
 
 /** Folder of the derived audio stream of a video folder (see services/streams.js). */
 const derivedAudioFolder = (videoFolder) => `${videoFolder}-audio`;
-/**
- * The (folder, base dir) pairs a stream owns on disk: one for audio, two for a
- * video stream (video/<folder> and audio/<folder>-audio).
- */
-function dirsFor(folder, kind) {
-    if (kind === 'video') {
-        return [
-            { folder, base: videoBaseDir() },
-            { folder: derivedAudioFolder(folder), base: audioBaseDir() },
-        ];
+/** Does a derived audio companion row exist for this stream folder? */
+function hasCompanionRow(db, folder) {
+    try {
+        return (
+            db
+                .prepare('SELECT 1 FROM streams WHERE folder = ? AND derived_from IS NOT NULL')
+                .get(derivedAudioFolder(folder)) !== undefined
+        );
+    } catch {
+        return false;
     }
-    return [{ folder, base: audioBaseDir() }];
+}
+/**
+ * The (folder, base dir) pairs a stream owns on disk. A stream converted between
+ * audio and video keeps its folder, so its footprint is not a function of `kind`
+ * alone: audio/<f> and video/<f> (either may be empty or absent) plus, when a
+ * derived companion row exists (or the stream is video), audio/<f>-audio.
+ * Ownership is safe: folder <f> is unique, and audio/<f>-audio is only included
+ * when its derived row exists. Nonexistent dirs are skipped by the callers.
+ */
+function dirsForStream(db, stream) {
+    const folder = stream.folder;
+    const dirs = [
+        { folder, base: audioBaseDir() },
+        { folder, base: videoBaseDir() },
+    ];
+    if (stream.kind === 'video' || hasCompanionRow(db, folder)) {
+        dirs.push({ folder: derivedAudioFolder(folder), base: audioBaseDir() });
+    }
+    return dirs;
 }
 /**
  * Is `stream` (by its folder) recording the CURRENT Amsterdam-local hour-slot
@@ -117,8 +135,8 @@ function deletionImpact(folder, { fs = realFs, kind = 'audio', db = dbHandle, no
     let fileCount = 0;
     let recordingNow = false;
     let totalBytes = 0;
-    // A video stream owns video/<folder> AND audio/<folder>-audio.
-    for (const dir of dirsFor(folder, kind)) {
+    // A stream owns audio/<folder>, video/<folder> and (with a companion) audio/<folder>-audio.
+    for (const dir of dirsForStream(db, { folder, kind })) {
         const folderPath = safeFolderPath(dir.folder, dir.base);
         try {
             if (isRecordingNow(db, dir.folder, now)) {
@@ -194,7 +212,7 @@ function deleteStreamWithFolder(
     // Prove every path is safe BEFORE we touch any row, so a bad folder is a
     // clean refusal rather than a half-done delete. A video stream removes both
     // its video folder and its derived audio folder (and the derived row).
-    const dirs = dirsFor(folder, stream.kind).map((d) => ({
+    const dirs = dirsForStream(db, stream).map((d) => ({
         ...d,
         path: safeFolderPath(d.folder, d.base),
     }));
@@ -204,8 +222,8 @@ function deleteStreamWithFolder(
     // (not a FK), so they are deleted explicitly alongside the streams row.
     db.exec('BEGIN');
     try {
-                for (const d of dirs) {
-            db.prepare('DELETE FROM recordings WHERE stream_folder = ?').run(d.folder);
+        for (const f of new Set(dirs.map((d) => d.folder))) {
+            db.prepare('DELETE FROM recordings WHERE stream_folder = ?').run(f);
         }
         db.prepare('DELETE FROM streams WHERE id = ? OR derived_from = ?').run(id, id);
         db.exec('COMMIT');
@@ -305,7 +323,7 @@ function rebuildFilePath(oldFilePath, newFolder, baseDir = audioBaseDir()) {
  * After the move + row rebuild, disk and DB agree, so a subsequent reconcile is
  * a true no-op. Returns { from, to, movedFiles, rowsRepointed }.
  */
-function renameInBase(oldFolder, newFolder, base, { fs = realFs, db = dbHandle, now = new Date() } = {}) {
+function renameInBase(oldFolder, newFolder, base, { fs = realFs, db = dbHandle, now = new Date(), rowFilter = null } = {}) {
     if (!isValidFolder(newFolder)) {
         throw new RenameValidationError(`invalid folder: ${newFolder}`);
     }
@@ -373,9 +391,12 @@ function renameInBase(oldFolder, newFolder, base, { fs = realFs, db = dbHandle, 
     try {
         const rows = db
             .prepare(
-                'SELECT id, file_path FROM recordings WHERE stream_folder = ?'
+                'SELECT id, file_path, media_type FROM recordings WHERE stream_folder = ?'
             )
-            .all(oldFolder);
+            .all(oldFolder)
+            // A converted stream shares one stream_folder between audio/ and video/:
+            // each pair only re-points the rows that belong to its own base dir.
+            .filter((row) => (rowFilter ? rowFilter(row) : true));
         const update = db.prepare(
             "UPDATE recordings SET stream_folder = ?, file_path = ?, updated_at = datetime('now') WHERE id = ?"
         );
@@ -399,14 +420,27 @@ function renameInBase(oldFolder, newFolder, base, { fs = realFs, db = dbHandle, 
     return { from: oldFolder, to: newFolder, movedFiles, rowsRepointed };
 }
 
+/** Is this recordings row a video hour (media_type, else the file extension)? */
+function isVideoRow(row) {
+    if (row.media_type) {
+        return row.media_type === 'video';
+    }
+    return /\.(mkv|mp4|ts)$/i.test(String(row.file_path || ''));
+}
 /**
- * Rename a stream's folder. For kind 'video' the video folder AND the derived
- * `<folder>-audio` folder move together; everything is validated before the
- * first move so a refusal leaves both folders untouched.
+ * Rename a stream's folder. The whole footprint moves together (audio/<f>,
+ * video/<f> when it exists, and the derived audio/<f>-audio when a companion
+ * row exists); everything is validated before the first move so a refusal
+ * leaves every folder untouched. `kind` is kept for compatibility: a video
+ * stream always includes its video dir and companion.
  */
 function renameStreamFolder(oldFolder, newFolder, { kind = 'audio', ...ctx } = {}) {
     const { fs = realFs, db = dbHandle, now = new Date() } = ctx;
-    if (kind !== 'video') {
+    const isVideo = kind === 'video';
+    const videoExists = isVideo || fs.existsSync(safeFolderPath(oldFolder, videoBaseDir()));
+    const companion = isVideo || hasCompanionRow(db, oldFolder);
+    const audioPairNeeded = !isVideo || fs.existsSync(safeFolderPath(oldFolder, audioBaseDir()));
+    if (!videoExists && !companion) {
         return renameInBase(oldFolder, newFolder, audioBaseDir(), ctx);
     }
     if (!isValidFolder(newFolder)) {
@@ -415,10 +449,21 @@ function renameStreamFolder(oldFolder, newFolder, { kind = 'audio', ...ctx } = {
     if (newFolder === oldFolder) {
         throw new RenameValidationError('new folder must differ from the current folder');
     }
-    const pairs = [
-        { from: oldFolder, to: newFolder, base: videoBaseDir() },
-        { from: derivedAudioFolder(oldFolder), to: derivedAudioFolder(newFolder), base: audioBaseDir() },
-    ];
+    const pairs = [];
+    if (videoExists) {
+        pairs.push({ from: oldFolder, to: newFolder, base: videoBaseDir(), rowFilter: audioPairNeeded ? isVideoRow : null });
+    }
+    if (audioPairNeeded) {
+        pairs.push({ from: oldFolder, to: newFolder, base: audioBaseDir(), rowFilter: videoExists ? (row) => !isVideoRow(row) : null });
+    }
+    if (companion) {
+        pairs.push({
+            from: derivedAudioFolder(oldFolder),
+            to: derivedAudioFolder(newFolder),
+            base: audioBaseDir(),
+            rowFilter: null,
+        });
+    }
     for (const pair of pairs) {
         safeFolderPath(pair.from, pair.base);
         if (fs.existsSync(safeFolderPath(pair.to, pair.base))) {
@@ -428,16 +473,20 @@ function renameStreamFolder(oldFolder, newFolder, { kind = 'audio', ...ctx } = {
             throw new StreamRecordingNowError();
         }
     }
-    const [video, audio] = pairs.map((pair) => renameInBase(pair.from, pair.to, pair.base, ctx));
+    const results = pairs.map((pair) => renameInBase(pair.from, pair.to, pair.base, { ...ctx, rowFilter: pair.rowFilter }));
+    const main = results[0];
+    const derived = companion ? results[results.length - 1] : undefined;
     return {
         from: oldFolder,
         to: newFolder,
-        movedFiles: video.movedFiles,
-        rowsRepointed: video.rowsRepointed + audio.rowsRepointed,
-        derived: audio,
+        movedFiles: main.movedFiles,
+        rowsRepointed: results.reduce((n, r) => n + r.rowsRepointed, 0),
+        ...(derived ? { derived } : {}),
     };
 }
 module.exports = {
+    dirsForStream,
+    isVideoRow,
     deletionImpact,
     deleteStreamWithFolder,
     sweepDeleted,

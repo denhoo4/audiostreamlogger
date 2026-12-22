@@ -191,10 +191,14 @@ export default function App() {
   const audioFolder = isVideo
     ? (selectedStream?.audio_folder ?? `${selectedFolder}-audio`)
     : selectedFolder;
+  // A stream converted between audio and video has hours of both kinds: the
+  // video lookup (and the Video toggle) also applies to an audio stream with
+  // video history, never to a plain audio stream.
+  const hasVideoUi = isVideo || selectedStream?.has_video_history === true;
   const [videoInfo, setVideoInfo] = useState<VideoHourInfo | null>(null);
   // Incremented by the Load button only: re-arms the "open in video" default.
   const [loadSeq, setLoadSeq] = useState(0);
-  const media = useMediaSwitch(ws, videoInfo, isVideo, loadSeq);
+  const media = useMediaSwitch(ws, videoInfo, hasVideoUi, loadSeq);
   const videoMode = media.mode === "video";
 
   // File extension for the selected stream's recordings == its codec
@@ -358,11 +362,14 @@ export default function App() {
   // `?t=`) and fall back to decoding the audio directly when the .json is
   // missing — preserving the graceful missing/partial-peak behaviour.
   const reload = useCallback(
-    async (sel: LoadedSelection, cacheBust?: number) => {
+    async (sel: LoadedSelection, cacheBust?: number, preloaded?: VideoHourInfo | null) => {
       const { folder, year, month, day, hour: h, ext } = sel;
       const live = isLiveHour(currentAmsterdamSlot(), sel);
 
-      if (sel.videoFolder) {
+      if (preloaded !== undefined) {
+        // handleLoad already asked for this hour: do not ask twice.
+        setVideoInfo(preloaded);
+      } else if (sel.videoFolder) {
         getVideoHour(sel.videoFolder, year, month, day, h)
           .then(setVideoInfo)
           .catch(() => setVideoInfo(null));
@@ -426,25 +433,38 @@ export default function App() {
       alert("Please select a day and an hour first.");
       return;
     }
+    // Video streams and audio streams with video history: ask which audio file
+    // and which video file the hour has BEFORE loading, so an hour recorded
+    // before a conversion (audio in the other folder, or no video at all)
+    // plays correctly. Plain audio streams make no extra request.
+    let info: VideoHourInfo | null | undefined;
+    if (hasVideoUi) {
+      // Drop the previous hour's info so it cannot trigger the video default.
+      setVideoInfo(null);
+      setLoadSeq((n) => n + 1);
+      info = await getVideoHour(selectedFolder, parts.year, parts.month, parts.day, parts.hour).catch(
+        () => null,
+      );
+    }
+    // The audio of the hour may live in the companion folder or, for hours from
+    // before a conversion, in the plain audio folder.
+    const audioOfHour = info?.audio ?? null;
     const sel: LoadedSelection = {
-      folder: selectedFolder,
+      folder: audioOfHour?.folder ?? audioFolder,
       year: parts.year,
       month: parts.month,
       day: parts.day,
       hour: parts.hour,
-      ext: selectedCodec,
-      ...(isVideo ? { videoFolder: selectedFolder } : {}),
+      ext: (audioOfHour?.ext as Codec | undefined) ?? selectedCodec,
+      // The video poll only makes sense for an hour that has (or will get) a
+      // video file: not for an old audio-only hour of a video stream.
+      ...(info?.available || (isVideo && audioOfHour?.folder !== selectedFolder)
+        ? { videoFolder: selectedFolder }
+        : {}),
     };
-    // The loaded folder is the audio folder (the derived one for video streams).
-    sel.folder = audioFolder;
     setLoaded(sel);
-    if (isVideo) {
-      // Drop the previous hour's info so it cannot trigger the video default.
-      setVideoInfo(null);
-      setLoadSeq((n) => n + 1);
-    }
-    await reload(sel);
-  }, [date, hour, selectedFolder, audioFolder, isVideo, selectedCodec, reload]);
+    await reload(sel, undefined, info);
+  }, [date, hour, selectedFolder, audioFolder, hasVideoUi, isVideo, selectedCodec, reload]);
 
   // Live-hour auto-refresh: only when the loaded selection IS the current
   // Amsterdam hour-slot, poll every LIVE_POLL_MS and reload so the grown mp3 is
@@ -497,14 +517,15 @@ export default function App() {
     setDownloadWaiting(true);
     try {
       const blob = await exportSelection({
-        station_id: audioFolder,
+        // The folder/ext of the LOADED hour (may be the companion or legacy folder).
+        station_id: loaded?.folder ?? audioFolder,
         year: parts.year,
         month: parts.month,
         day: parts.day,
         hour: parts.hour,
         startTime: round1(region.start),
         endTime: round1(region.end),
-        ext: selectedCodec,
+        ext: loaded?.ext ?? selectedCodec,
       });
       const url = URL.createObjectURL(blob);
       const a = document.createElement("a");
@@ -518,7 +539,7 @@ export default function App() {
         { year: parts.year, month: parts.month, day: parts.day, hour: parts.hour },
         round1(region.start),
         round1(region.end),
-        selectedCodec,
+        loaded?.ext ?? selectedCodec,
       );
       document.body.appendChild(a);
       a.click();
@@ -552,7 +573,7 @@ export default function App() {
             covers the waveform zone and the time readout shows a placeholder,
             so it is clear the player is working; both clear on 'ready'. On an
             error the overlay clears and an inline error message shows. */}
-        {isVideo && (
+        {hasVideoUi && (
           <VideoView videoRef={media.videoRef} hidden={!videoMode} />
         )}
         <Stack gap="xs" style={videoMode ? { display: "none" } : undefined}>
@@ -604,7 +625,6 @@ export default function App() {
           align="center"
           gap="sm"
           wrap="wrap"
-          style={videoMode ? { display: "none" } : undefined}
         >
           <Group
             justify="center"
@@ -619,7 +639,7 @@ export default function App() {
                 className="skip-button"
                 variant="default"
                 size="xs"
-                onClick={() => ws.skip(b.value)}
+                onClick={() => (videoMode ? media.skip(b.value) : ws.skip(b.value))}
               >
                 {b.label}
               </Button>
@@ -627,13 +647,13 @@ export default function App() {
           </Group>
           <ActionIcon
             id="playPauseButton"
-            aria-label={ws.isPlaying ? "Pause" : "Play"}
+            aria-label={(videoMode ? media.playing : ws.isPlaying) ? "Pause" : "Play"}
             variant="filled"
             size="lg"
             radius="xl"
-            onClick={() => ws.playPause()}
+            onClick={() => (videoMode ? media.togglePlay() : ws.playPause())}
           >
-            {ws.isPlaying ? (
+            {(videoMode ? media.playing : ws.isPlaying) ? (
               <IconPlayerPause size={20} />
             ) : (
               <IconPlayerPlay size={20} />
@@ -652,7 +672,7 @@ export default function App() {
                 className="skip-button"
                 variant="default"
                 size="xs"
-                onClick={() => ws.skip(b.value)}
+                onClick={() => (videoMode ? media.skip(b.value) : ws.skip(b.value))}
               >
                 {b.label}
               </Button>
@@ -701,7 +721,7 @@ export default function App() {
           </Button>
         </Group>
 
-        {isVideo && (
+        {hasVideoUi && (
           <Group justify="center" gap="sm">
             <Tooltip
               label="Video available after processing"
@@ -737,7 +757,7 @@ export default function App() {
           >
             Download hour
           </Button>
-          {isVideo && (
+          {hasVideoUi && (
             <Button
               id="downloadvideobutton"
               component="a"
@@ -750,11 +770,12 @@ export default function App() {
               Download video
             </Button>
           )}
-          {!videoMode && (<>
+          <Tooltip label="Not available in video mode" disabled={!videoMode} events={{ hover: true, focus: true, touch: true }}><Group justify="center" gap="sm" wrap="wrap" data-testid="selection-tools">
           <Button
             id="createStartButton"
             variant="default"
             size="xs"
+            disabled={videoMode}
             onClick={() => ws.selectionStart()}
           >
             Selection start
@@ -763,6 +784,7 @@ export default function App() {
             id="createEndButton"
             variant="default"
             size="xs"
+            disabled={videoMode}
             onClick={() => ws.selectionEnd()}
           >
             Selection end
@@ -771,6 +793,7 @@ export default function App() {
             id="deleteRegionButton"
             variant="default"
             size="xs"
+            disabled={videoMode}
             onClick={() => ws.deleteRegion()}
           >
             Clear selection
@@ -779,7 +802,7 @@ export default function App() {
             id="playRegionButton"
             variant="default"
             size="xs"
-            disabled={!selectionEnabled}
+            disabled={!selectionEnabled || videoMode}
             onClick={() => ws.playRegion()}
           >
             Play selection
@@ -789,12 +812,12 @@ export default function App() {
             variant="light"
             size="xs"
             leftSection={<IconScissors size={16} />}
-            disabled={!selectionEnabled}
+            disabled={!selectionEnabled || videoMode}
             onClick={handleDownloadSelection}
           >
             Download fragment
           </Button>
-          </>)}
+          </Group></Tooltip>
         </Group>
 
         <Text

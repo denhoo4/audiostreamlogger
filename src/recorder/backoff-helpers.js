@@ -43,8 +43,8 @@ function segmentOutputName(folder, stamp, attempt, ext = 'mp3') {
     return `${folder}-${stamp}.part${n + 1}.${ext}`;
 }
 
-// Start backoff for VIDEO streams only (audio keeps the plain 60s loop): after
-// `failures` consecutive failed starts wait 1, 2, 5, then 10 minutes (capped).
+// Start backoff for audio and video streams: after `failures` consecutive failed
+// starts wait 1, 2, 5, then 10 minutes (capped).
 const VIDEO_BACKOFF_STEPS_MS = [60000, 120000, 300000, 600000];
 // A run of at least this long counts as a healthy start and resets the counter.
 const VIDEO_HEALTHY_RUN_MS = 60 * 1000;
@@ -66,8 +66,32 @@ function nextVideoFailures(failures, runMs) {
     return (Number.isFinite(failures) && failures > 0 ? Math.floor(failures) : 0) + 1;
 }
 
+// Per-folder start backoff on top of the two pure helpers above. `map` holds
+// { failures, notBefore } per folder. `seed` lets a restarted recorder continue
+// the persisted failure count instead of starting from 0.
+function createStartBackoff({ now = Date.now } = {}) {
+    const map = new Map();
+    return {
+        map,
+        blocked: (folder) => {
+            const e = map.get(folder);
+            return Boolean(e && now() < e.notBefore);
+        },
+        // -> { failures, delayMs }; failures 0 means a healthy-length run cleared the counter.
+        noteFailure: (folder, runMs, seed = 0) => {
+            const prev = map.get(folder);
+            const failures = nextVideoFailures(prev ? prev.failures : seed, runMs);
+            const delayMs = videoStartBackoffMs(failures);
+            map.set(folder, { failures, notBefore: failures === 0 ? 0 : now() + delayMs });
+            return { failures, delayMs };
+        },
+        noteClean: (folder) => map.delete(folder),
+        forget: (folder) => map.delete(folder),
+    };
+}
 module.exports = {
     backoffDelayMs,
+    createStartBackoff,
     shouldRestartWithinHour,
     segmentOutputName,
     videoStartBackoffMs,

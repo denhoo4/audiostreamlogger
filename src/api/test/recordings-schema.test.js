@@ -73,6 +73,7 @@ test('recordings has the exact documented column list', () => {
         'height',
         'video_codec',
         'av_offset_ms',
+        'media_type',
     ]);
 });
 

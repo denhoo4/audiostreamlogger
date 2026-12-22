@@ -145,7 +145,19 @@ function runReconcile(db) {
         // removing them as "file gone".
         let videoFolders = new Set();
         try {
-            videoFolders = new Set(db.prepare("SELECT folder FROM streams WHERE kind = 'video'").all().map((r) => r.folder));
+            // Streams that are video now or only hold video hours from before a conversion.
+            let rows;
+            try {
+                rows = db
+                    .prepare(
+                        `SELECT folder FROM streams s WHERE s.kind = 'video'
+                            OR EXISTS (SELECT 1 FROM recordings r WHERE r.stream_folder = s.folder AND r.media_type = 'video')`
+                    )
+                    .all();
+            } catch {
+                rows = db.prepare("SELECT folder FROM streams WHERE kind = 'video'").all();
+            }
+            videoFolders = new Set(rows.map((r) => r.folder));
         } catch {
             /* old schema: no video streams */
         }

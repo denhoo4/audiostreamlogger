@@ -7,6 +7,7 @@ const HOUR = 60 * MIN;
 const HOUR_START = Date.UTC(2026, 9, 23, 12, 0, 0);
 const ALL_ON = {
     stream_down: true,
+    source_failing: true,
     hour_missing: true,
     disk_high: true,
     job_failed: true,
@@ -118,4 +119,22 @@ test('open incident of a deleted stream closes silently', () => {
     const incidents = new Map([['stream_down:gone', { kind: 'stream_down', resolved_at: null }]]);
     const acts = evaluate(base({ incidents }));
     assert.deepStrictEqual(acts.map((a) => [a.op, a.key, Boolean(a.silent)]), [['resolve', 'stream_down:gone', true]]);
+});
+
+test('source_failing opens once at 3 failures, stays quiet, resolves at 0', () => {
+    const st = (failures) => [{ folder: 'a', name: 'Alpha', createdAtMs: HOUR_START - 5 * HOUR, failures, lastError: 'no stream found on page' }];
+    assert.deepStrictEqual(evaluate(base({ streams: st(2) })), []);
+    const opened = evaluate(base({ streams: st(3) }));
+    assert.deepStrictEqual(opened.map((a) => [a.op, a.kind, a.key, a.failures, a.reason]), [['open', 'source_failing', 'source_failing:a', 3, 'no stream found on page']]);
+    const incidents = new Map([['source_failing:a', { kind: 'source_failing', resolved_at: null }]]);
+    assert.deepStrictEqual(evaluate(base({ streams: st(7), incidents })), []);
+    assert.deepStrictEqual(evaluate(base({ streams: st(1), incidents })), []);
+    assert.deepStrictEqual(evaluate(base({ streams: st(0), incidents })).map((a) => [a.op, a.kind]), [['resolve', 'source_failing']]);
+});
+test('source_failing closes silently when the event is off or the stream is gone', () => {
+    const incidents = new Map([['source_failing:a', { kind: 'source_failing', resolved_at: null }]]);
+    const off = evaluate(base({ events: { ...ALL_ON, source_failing: false }, incidents }));
+    assert.deepStrictEqual(off.map((a) => [a.op, a.silent]), [['resolve', true]]);
+    const gone = evaluate(base({ streams: [], incidents }));
+    assert.deepStrictEqual(gone.map((a) => [a.op, a.silent]), [['resolve', true]]);
 });

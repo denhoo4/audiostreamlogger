@@ -85,13 +85,42 @@ function parseStamp(stamp) {
 // to 'mp3' so existing callers/tests stay on today's behaviour. ON
 // CONFLICT(stream_folder,date,hour) DO NOTHING so a retry/catch-up start for an
 // hour already tracked never clobbers a 'partial'/'complete' row.
-function upsertRecordingStart(db, { folder, stamp, ext = 'mp3' }) {
+//
+// mediaType ('audio' | 'video') is stored in recordings.media_type; when omitted
+// it is derived from ext. A schema without the column (api not yet migrated)
+// falls back to the legacy insert.
+const VIDEO_EXTS = new Set(['mkv', 'mp4', 'ts']);
+const mediaTypeSupport = new WeakSet();
+function hasMediaType(db) {
+    if (mediaTypeSupport.has(db)) {
+        return true;
+    }
+    try {
+        if (db.prepare('PRAGMA table_info(recordings)').all().some((c) => c.name === 'media_type')) {
+            mediaTypeSupport.add(db);
+            return true;
+        }
+    } catch {
+        /* no recordings table */
+    }
+    return false; // not cached: the api may add the column after we boot
+}
+function upsertRecordingStart(db, { folder, stamp, ext = 'mp3', mediaType }) {
     const parts = parseStamp(stamp);
     if (!parts) {
         throw new Error(`recorder: cannot parse hour stamp ${JSON.stringify(stamp)}`);
     }
     const filePath = `${folder}-${stamp}.${ext}`;
+    const media = mediaType || (VIDEO_EXTS.has(String(ext).toLowerCase()) ? 'video' : 'audio');
     return withBusyRetry(() => {
+        if (hasMediaType(db)) {
+            db.prepare(
+                `INSERT INTO recordings (stream_folder, date, hour, file_path, status, segment_count, media_type)
+                 VALUES (?, ?, ?, ?, 'recording', 1, ?)
+                 ON CONFLICT (stream_folder, date, hour) DO NOTHING`
+            ).run(folder, parts.date, parts.hour, filePath, media);
+            return;
+        }
         db.prepare(
             `INSERT INTO recordings (stream_folder, date, hour, file_path, status, segment_count)
              VALUES (?, ?, ?, ?, 'recording', 1)
@@ -170,6 +199,15 @@ function setVideoInfo(db, { folder, stamp, videoCodec, width, height }) {
             folder, parts.date, parts.hour);
     });
 }
+// Persists the resolver state (JSON object, never a URL) of one stream, looked up
+// by folder. A missing column (api not migrated yet) is tolerated by the caller's
+// dbWrite wrapper, which logs and moves on.
+function saveResolverState(db, { folder, state }) {
+    const text = state === null || state === undefined ? null : JSON.stringify(state);
+    return withBusyRetry(() => {
+        db.prepare('UPDATE streams SET resolver_state = ? WHERE folder = ? AND derived_from IS NULL').run(text, folder);
+    });
+}
 // Publishes "the recorder is alive" for the api's Telegram monitor, which cannot
 // read this container's /tmp/heartbeat. Upserts app_config.recorder_last_heartbeat.
 function writeHeartbeat(db, now = new Date()) {
@@ -191,6 +229,7 @@ module.exports = {
     markComplete,
     deleteRecordingRow,
     setVideoInfo,
+    saveResolverState,
     DB_PATH,
     SERVICE_NAME,
 };

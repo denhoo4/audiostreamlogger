@@ -8,7 +8,7 @@ see [HISTORY.md](HISTORY.md); for how the system fits together see
 [ARCHITECTURE.md](ARCHITECTURE.md); for working style and preferences see
 [HANDOVER.md](HANDOVER.md).
 
-Last updated: 2026-10-23 (running streams can be deleted, video view is the default after Load; video streams from a multi-variant HLS master, e.g. Radio 538 visual radio, map video and audio of the same variant; the NPO resolver passes direct .m3u8 URLs through; Video button enables itself after an hour is finalised; 63-minute recording trimmed to 60 minutes, chores worked
+Last updated: 2026-10-23 (generic URL resolver with token handling, SSRF guard, playlist files, backoff and source_failing alert; running streams can be deleted, video view is the default after Load; video streams from a multi-variant HLS master, e.g. Radio 538 visual radio, map video and audio of the same variant; the NPO resolver passes direct .m3u8 URLs through; Video button enables itself after an hour is finalised; 63-minute recording trimmed to 60 minutes, chores worked
 off: stale `recording` rows, INFO log for the previous-hour kill, frontend README,
 Dependabot comment; video logger on main (pushed 2026-10-23 as an interim release) and verified end
 to end in the isolated stack with the real NPO 3FM stream).
@@ -61,9 +61,9 @@ creates them: when an attempt leaves no file, `syncRow` calls
 - [x] Fix: reconcile drops `recording` rows without a file once their hour is past
       (the guard stays for the current hour). Done 2026-10-23; the stale rows
       disappear at the next 03:30 reconcile (or a manual Run now).
-- [ ] Not verified after the simple recorder: a persistently failing source (the
-      60 s loop retries it every minute, ~1460 log lines in 8 h, no backoff).
-      Consider a backoff or an attempts-per-hour cap if the noise matters.
+- [x] A persistently failing source is retried with a backoff of 1, 2, 5 and 10
+      minutes for audio and video (done 2026-10-23, `start-attempt.js`); one Telegram
+      alert after 3 failed attempts in a row plus a recovery message.
 
 ### 3. StuBru (HLS) hours are ~57 min, not late
 (With the 63-minute recording the "killed it" line is INFO now and the extra 3 minutes
@@ -167,8 +167,8 @@ HTTP 404 at the live edge forever (`-rw_timeout` does not apply), so accepting t
 content type would only make the Test misleading. Workaround: use the HLS variant,
 `.../audio/simulcast/hls/nonuk/pc_hd_abr_v2/aks/bbc_radio_one.m3u8` (HE-AAC 48 kHz;
 60 s of audio in 49 s wall-clock; Test suggests aac/96; not tested for a full hour).
-- [ ] Optional: make the Test answer "DASH is not supported, use the HLS (.m3u8)
-      variant" for `.mpd` / `application/dash+xml`.
+- [x] The Test answers "DASH is not supported, use the HLS (.m3u8) variant" for
+      `.mpd` / `application/dash+xml` (done 2026-10-23).
 
 ### 11. Login follow-ups (not built, by design)
 - [ ] Optional 5 s nginx auth cache (`proxy_cache` keyed on `als_user`) if seek bursts
@@ -193,6 +193,19 @@ content type would only make the Test misleading. Workaround: use the HLS varian
 - [ ] Restarting the worker mid-job fails that job ("worker restarted mid-job"); the
       next scheduled run catches up (shutdown waits up to 10 s first).
 
+- [ ] Resolver follow-ups (branch `feature/streams-convert-resolver`): the audio
+      Test request `probeOnce` is not SSRF-guarded (admin only); a directly typed
+      `.m3u8` or audio-extension URL skips the guard by design; the audio sniff fails
+      open (the typed URL is used when it cannot be read); a directly typed tokenised
+      URL that does not work tokenless is used as typed and cannot be refreshed;
+      `ALLOW_PRIVATE_SOURCE_HOSTS` must stay empty in production; no headless browser
+      (JavaScript-only sites, DRM), no BBC video resolver; `source_type` is legacy
+      and could be dropped in a later migration.
+- [ ] Kind conversion limits: it takes effect at the next hour (if the old kind wrote
+      the current hour and its ffmpeg dies, the new kind waits one more hour); a
+      `source_type=npo` stream cannot be converted video to audio until it is
+      re-saved with a plain URL; real ffmpeg recordings across a conversion and the
+      old-schema migration were only unit-tested in F2.
 - [ ] Video logger (branch `feature/video-logger`, local only, not pushed).
       Done: spike with the real 3FM stream, data model and API, recorder, worker
       `videofinalize`, frontend switch and download, isolated-stack tooling
@@ -203,9 +216,9 @@ content type would only make the Test misleading. Workaround: use the HLS varian
       Chromium, audio regression (report:
       `.agents/tasks/video-logger-2026-10-23/e2e-report.md`). Open: no late-start
       fallback when the stream is down at the hour boundary, a merged derived audio
-      hour with several parts is capped at `KEEP_MINUTES`, the Video option needs a
-      new Load after the hour is finalised (fixed on `main`: the player now re-checks every 30 s until the
-      hour is final), `./video` is created root-owned on first
+      hour with several parts is capped at `KEEP_MINUTES`, (the Video option
+      needs a new Load after the hour is finalised: fixed, the player re-checks every
+      30 s), `./video` is created root-owned on first
       `up`, a non-zero `av_offset_ms` is only covered by unit tests (3FM gives 0),
       the Matroska muxer adds `encoder=Lavf` and `DURATION` tags, nginx serves
       `.mkv`/`.aac` as `application/octet-stream`, 6 `notify-monitor` test
@@ -213,6 +226,11 @@ content type would only make the Test misleading. Workaround: use the HLS varian
       [VIDEO-LOGGER-PROPOSAL.md](VIDEO-LOGGER-PROPOSAL.md); spike:
       [VIDEO-LOGGER-SPIKE.md](VIDEO-LOGGER-SPIKE.md).
 ## Recently done
+- 2026-10-23 (branch `feature/streams-convert-resolver`, not pushed): Streams
+  Type column without a companion row, audio/video kind conversion, generic URL
+  resolver (direct, NPO, playlist files, page scan, token handling, SSRF guard),
+  start backoff and the `source_failing` Telegram alert; closes the DASH message
+  (item 10) and the failing-source backoff chores. See HISTORY.
 - 2026-10-23 (branch `fix/delete-running-video-default`, not pushed): a stream that is
   recording can be deleted (the recorder stops its ffmpeg within about 5 s, the
   running hour is lost, the dialog warns about it), and a video stream opens in the

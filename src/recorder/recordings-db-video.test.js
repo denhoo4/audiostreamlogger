@@ -41,3 +41,21 @@ test('setVideoInfo: throws on an old schema (callers wrap it in dbWrite)', () =>
     assert.throws(() => setVideoInfo(db, { folder: '3fm', stamp: '2026-10-23-14', videoCodec: 'h264', width: 1, height: 1 }));
     db.close();
 });
+test('upsertRecordingStart stores media_type (explicit, derived from ext, absent column falls back)', () => {
+    const { DatabaseSync } = require('node:sqlite');
+    const { upsertRecordingStart } = require('./recordings-db');
+    const ddl = (extra) => `CREATE TABLE recordings (id INTEGER PRIMARY KEY AUTOINCREMENT, stream_folder TEXT NOT NULL, date TEXT NOT NULL, hour TEXT NOT NULL, file_path TEXT NOT NULL, status TEXT NOT NULL, segment_count INTEGER NOT NULL DEFAULT 1${extra}, UNIQUE(stream_folder, date, hour))`;
+    const withCol = new DatabaseSync(':memory:');
+    withCol.exec(ddl(', media_type TEXT'));
+    upsertRecordingStart(withCol, { folder: 'a', stamp: '2026-10-23-14', ext: 'mkv' });
+    upsertRecordingStart(withCol, { folder: 'a', stamp: '2026-10-23-15', ext: 'aac' });
+    upsertRecordingStart(withCol, { folder: 'a', stamp: '2026-10-23-16', ext: 'mp3', mediaType: 'video' });
+    assert.deepStrictEqual(
+        withCol.prepare('SELECT hour, media_type FROM recordings ORDER BY hour').all().map((r) => [r.hour, r.media_type]),
+        [['14', 'video'], ['15', 'audio'], ['16', 'video']]
+    );
+    const old = new DatabaseSync(':memory:');
+    old.exec(ddl(''));
+    upsertRecordingStart(old, { folder: 'a', stamp: '2026-10-23-14', ext: 'mkv' });
+    assert.strictEqual(old.prepare('SELECT COUNT(*) AS n FROM recordings').get().n, 1);
+});

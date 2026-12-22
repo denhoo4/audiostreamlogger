@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { cleanup, screen } from "@testing-library/react";
+import { cleanup, screen, within } from "@testing-library/react";
 import { renderWithMantine } from "../test/render-with-mantine";
 import RecordingsHealth from "./RecordingsHealth";
 
@@ -8,7 +8,8 @@ vi.mock("../api", () => ({
   ApiError: class ApiError extends Error {},
   getAnalysisSummary: async () => ({
     per_stream: [
-      { stream_folder: "v", total_hours: 1, storage_bytes: MiB, recording_count: 1, avg_duration_seconds: 3600, silence_hours: 0, gap_seconds_total: 0, earliest: "2026-10-22-00", latest: "2026-10-22-00" },
+      { stream_folder: "v", total_hours: 1, storage_bytes: 10 * MiB, recording_count: 1, avg_duration_seconds: 3600, silence_hours: 0, gap_seconds_total: 0, earliest: "2026-10-22-00", latest: "2026-10-22-00" },
+      { stream_folder: "v-audio", total_hours: 1, storage_bytes: 2 * MiB, recording_count: 1, avg_duration_seconds: 3600, silence_hours: 0, gap_seconds_total: 0, earliest: "2026-10-22-00", latest: "2026-10-22-00" },
     ],
     overall: { total_hours: 1, storage_bytes: MiB, recording_count: 1, avg_duration_seconds: 3600, silence_hours: 0, gap_seconds_total: 0, earliest: null, latest: null, stream_count: 1 },
   }),
@@ -25,7 +26,10 @@ vi.mock("../api", () => ({
   getStorageEstimate: async () => ({
     retention_hours: 24,
     actual_bytes: MiB,
-    projection: { retentionHours: 24, totalProjectedBytes: MiB, perStream: [] },
+    projection: { retentionHours: 24, totalProjectedBytes: MiB, perStream: [
+      { folder: "v", name: "Vid", bytesPerHour: 4 * MiB, source: "measured", projectedBytes: 96 * MiB },
+      { folder: "v-audio", name: "Vid (audio)", bytesPerHour: MiB, source: "measured", projectedBytes: 24 * MiB },
+    ] },
   }),
   getStreams: async () => {
     const b = { country: "NL", codec: "aac", bitrate_kbps: null, bit_depth: null, retention_hours: null, created_at: "", updated_at: "", url: "u" };
@@ -38,12 +42,22 @@ vi.mock("../api", () => ({
   getPublicConfig: async () => ({ title: "", default_stream_folder: "", country_order: [] }),
 }));
 
-describe("RecordingsHealth kind badges", () => {
+describe("RecordingsHealth video rows", () => {
   afterEach(cleanup);
-  it("badges video and derived audio rows but not plain audio rows", async () => {
+  it("badges video rows, not plain audio rows", async () => {
     renderWithMantine(<RecordingsHealth />);
     await screen.findByText("Plain");
     const badges = screen.getAllByTestId("kind-badge").map((b) => b.textContent);
-    expect(badges).toEqual(["Video", "Audio from video"]);
+    expect(badges).toEqual(["Video"]);
+  });
+  it("folds the audio companion into the video row (one row, summed storage)", async () => {
+    renderWithMantine(<RecordingsHealth />);
+    await screen.findByText("Plain");
+    expect(screen.queryByText("Vid (audio)")).not.toBeInTheDocument();
+    expect(screen.queryByText(/Audio from video/)).not.toBeInTheDocument();
+    const row = screen.getByText("Vid").closest("tr") as HTMLElement;
+    expect(within(row).getByText("12 MB")).toBeInTheDocument();
+    expect(within(row).getByText("5 MB/h")).toBeInTheDocument();
+    expect(within(row).getByText("120 MB")).toBeInTheDocument();
   });
 });

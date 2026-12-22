@@ -10,7 +10,7 @@ import path from 'node:path';
 import { createRequire } from 'node:module';
 import { DatabaseSync } from 'node:sqlite';
 
-const ROOT = '/tmp/asl-videotest';
+const ROOT = process.argv[2] === '/tmp/asl-videotest-conv' ? '/tmp/asl-videotest-conv' : '/tmp/asl-videotest';
 const OLD_COMMIT = '848aeb5';
 const REPO = path.resolve(path.dirname(new URL(import.meta.url).pathname), '..');
 if (process.argv[2] && process.argv[2] !== ROOT) {

@@ -39,9 +39,9 @@ import {
   type Codec,
   type DeletionImpact,
   type ResolverConfig,
-  type SourceType,
   type StreamInput,
   type StreamRecord,
+  type StreamResolution,
   type StreamTestResult,
 } from "../api";
 import { COUNTRIES_BY_NAME, countryName } from "./countries";
@@ -118,7 +118,11 @@ function qualityLabel(row: {
   return row.codec;
 }
 
-/** Rows shown as own lines: derived audio rows are nested under their video stream. */
+/** Rows shown as own lines: derived audio companions are never listed (the Type column covers them). */
+function typeLabel(kind: string | undefined): string {
+  return kind === "video" ? "Video + Audio" : "Audio";
+}
+
 function primaryRows(rows: StreamRecord[]): StreamRecord[] {
   return rows.filter((r) => r.derived_from == null);
 }
@@ -151,6 +155,61 @@ function cleanResolver(cfg: ResolverConfig | null | undefined): ResolverConfig |
   return Object.keys(out).length > 0 ? out : null;
 }
 
+const STRATEGY_LABEL: Record<string, string> = {
+  direct: "direct stream",
+  npo: "NPO page",
+  scan: "web page scan",
+  playlist: "playlist file",
+};
+/** What the Test found: strategy, redacted stream, token state and rejected candidates. */
+function ResolutionDetails({ resolution }: { resolution: StreamResolution }) {
+  const works = resolution.tokenless.works;
+  const rejected = resolution.candidates.filter((c) => !c.accepted);
+  return (
+    <div data-testid="resolution-details">
+      {resolution.strategy && (
+        <Text size="xs">
+          Strategy: {STRATEGY_LABEL[resolution.strategy] ?? resolution.strategy}
+          {resolution.streamUrl ? ` · ${resolution.streamUrl}` : ""}
+        </Text>
+      )}
+      {resolution.tokenised !== null && (
+        <Text size="xs">
+          Token: {resolution.tokenised ? "yes" : "no"}
+          {resolution.tokenised
+            ? ` · works without token: ${works === null ? "not tested" : works ? "yes" : "no"}`
+            : ""}
+          {resolution.mode ? ` · mode: ${resolution.mode}` : ""}
+        </Text>
+      )}
+      {resolution.tokenless.tried.length > 0 && (
+        <Text size="xs" c="dimmed">
+          Tried:{" "}
+          {resolution.tokenless.tried
+            .map((t) => `${t.label} (${t.ok ? "works" : t.reason})`)
+            .join("; ")}
+        </Text>
+      )}
+      {resolution.notes.map((n) => (
+        <Text key={n} size="xs" c="dimmed">
+          {n}
+        </Text>
+      ))}
+      {rejected.length > 0 && (
+        <details>
+          <Text component="summary" size="xs" c="dimmed">
+            {rejected.length} rejected candidate{rejected.length === 1 ? "" : "s"}
+          </Text>
+          {rejected.map((c) => (
+            <Text key={`${c.label}-${c.source}`} size="xs" c="dimmed">
+              {c.label} ({c.source}): {c.reason}
+            </Text>
+          ))}
+        </details>
+      )}
+    </div>
+  );
+}
 /** Read-view label for a row's retention override, 'global' when unset. */
 function retentionLabel(hours: number | null): string {
   return hours == null ? "global" : `${hours} h`;
@@ -213,7 +272,7 @@ const EMPTY_FORM: StreamInput = {
 type EditState = { id: number | "new"; draft: StreamInput } | null;
 
 /** Column count of the table (used for the full-width new-row + headers). */
-const COLSPAN = 6;
+const COLSPAN = 7;
 
 /**
  * Admin stream CRUD table with INLINE row editing. Lists getStreams(); clicking
@@ -454,9 +513,28 @@ export default function StreamTable() {
     }
   }
 
-  /** Switch a NEW row between audio and video, resetting the kind-specific fields. */
+  /**
+   * Switch a row between audio and video, resetting the kind-specific fields.
+   * On an EXISTING row this is a conversion (saved as a mutation): switching
+   * back to the stored kind restores the stored values.
+   */
   function handleKindChange(kind: "audio" | "video") {
     clearTest();
+    const original =
+      editing && typeof editing.id === "number"
+        ? streams.find((r) => r.id === editing.id)
+        : undefined;
+    if (original && (original.kind === "video") === (kind === "video")) {
+      patchDraft({
+        kind: original.kind === "video" ? "video" : undefined,
+        source_type: original.kind === "video" ? (original.source_type ?? "hls") : undefined,
+        resolver_config: original.kind === "video" ? (original.resolver_config ?? null) : undefined,
+        codec: original.codec,
+        bitrate_kbps: original.bitrate_kbps,
+        bit_depth: original.bit_depth,
+      });
+      return;
+    }
     if (kind === "video") {
       patchDraft({
         kind: "video",
@@ -537,14 +615,22 @@ export default function StreamTable() {
         }
       } else {
         const original = streams.find((s) => s.id === editing.id);
-        await updateStream(
-          editing.id,
-          toPayload(
-            withResolver(editing.draft),
-            // Keep the STORED folder verbatim; never re-derive on a name edit.
-            original ? original.folder : editing.draft.folder,
-          ),
+        const payload = toPayload(
+          withResolver(editing.draft),
+          // Keep the STORED folder verbatim; never re-derive on a name edit.
+          original ? original.folder : editing.draft.folder,
         );
+        // An absent kind means "unchanged" to the API: converting a video row to
+        // audio must say so explicitly.
+        if (original?.kind === "video" && payload.kind !== "video") {
+          payload.kind = "audio";
+        }
+        const saved = await updateStream(editing.id, payload);
+        if (saved.conversion) {
+          setFolderNotice(
+            `Saved. Recording as ${typeLabel(saved.conversion.to)} from the next hour. Past recordings are kept.`,
+          );
+        }
       }
       cancelEdit();
       await refresh();
@@ -625,7 +711,6 @@ export default function StreamTable() {
     const draft = editing.draft;
     const opt = codecOption(draft.codec);
     const isVideo = draft.kind === "video";
-    const isNpo = isVideo && draft.source_type === "npo";
     const existingRow =
       typeof editing.id === "number"
         ? streams.find((r) => r.id === editing.id)
@@ -636,6 +721,13 @@ export default function StreamTable() {
         ? (existingRow.probe_json.bitrate_kbps as number)
         : null);
     const detected = isVideo ? describeVideoProbe(testResult?.video) : null;
+    // An existing row whose Type was changed in the editor is saved as a conversion.
+    const conversion =
+      existingRow && (existingRow.kind === "video") !== isVideo
+        ? isVideo
+          ? ("to_video" as const)
+          : ("to_audio" as const)
+        : null;
     return (
       <>
         {/* No star control while editing (placeholder kept first for alignment). */}
@@ -657,60 +749,15 @@ export default function StreamTable() {
         </Table.Td>
         <Table.Td>
           <Stack gap="xs">
-            {isVideo && (
-              <NativeSelect
-                aria-label="Source type"
-                value={draft.source_type ?? "hls"}
-                onChange={(e) => {
-                  patchDraft({ source_type: e.currentTarget.value as SourceType });
-                  clearTest();
-                }}
-                data={[
-                  { value: "hls", label: "Direct HLS" },
-                  { value: "npo", label: "NPO radio page" },
-                ]}
-              />
-            )}
             <TextInput
-              aria-label={isVideo ? (isNpo ? "Page URL" : "Stream URL") : "URL"}
+              aria-label="URL"
+              description="A stream, a playlist file or a web page that contains the stream."
               value={draft.url}
               onChange={(e) => {
                 patchDraft({ url: e.currentTarget.value });
                 clearTest();
               }}
             />
-            {isNpo && (
-              <Group gap="xs" wrap="nowrap">
-                <TextInput
-                  aria-label="Profile name"
-                  placeholder="Profile name (default hls)"
-                  value={draft.resolver_config?.profileName ?? ""}
-                  onChange={(e) => {
-                    patchDraft({
-                      resolver_config: {
-                        ...draft.resolver_config,
-                        profileName: e.currentTarget.value,
-                      },
-                    });
-                    clearTest();
-                  }}
-                />
-                <TextInput
-                  aria-label="DRM type"
-                  placeholder="DRM type (default unencrypted)"
-                  value={draft.resolver_config?.drmType ?? ""}
-                  onChange={(e) => {
-                    patchDraft({
-                      resolver_config: {
-                        ...draft.resolver_config,
-                        drmType: e.currentTarget.value,
-                      },
-                    });
-                    clearTest();
-                  }}
-                />
-              </Group>
-            )}
             <Group gap="xs" wrap="nowrap">
               <Button
                 type="button"
@@ -743,22 +790,31 @@ export default function StreamTable() {
                 ) : null}
               </div>
             </Group>
+            {testResult?.resolution && <ResolutionDetails resolution={testResult.resolution} />}
           </Stack>
         </Table.Td>
         <Table.Td>
+          <NativeSelect
+            aria-label="Kind"
+            value={isVideo ? "video" : "audio"}
+            onChange={(e) =>
+              handleKindChange(e.currentTarget.value as "audio" | "video")
+            }
+            data={[
+              { value: "audio", label: "Audio" },
+              { value: "video", label: "Video + Audio" },
+            ]}
+          />
+        </Table.Td>
+        <Table.Td>
           <Stack gap="xs">
-            {isNew && (
-              <NativeSelect
-                aria-label="Kind"
-                value={isVideo ? "video" : "audio"}
-                onChange={(e) =>
-                  handleKindChange(e.currentTarget.value as "audio" | "video")
-                }
-                data={[
-                  { value: "audio", label: "Audio" },
-                  { value: "video", label: "Video" },
-                ]}
-              />
+            {conversion && (
+              <Text size="xs" c="orange" role="note" data-testid="conversion-note">
+                {conversion === "to_video"
+                  ? "Converts to Video + Audio from the next hour. Checks that the source has video when you save. "
+                  : "Converts to Audio from the next hour; only audio is recorded from then on. "}
+                Past recordings are kept.
+              </Text>
             )}
             {isVideo && (
               <Text size="xs" c="dimmed">
@@ -897,6 +953,7 @@ export default function StreamTable() {
                   <Table.Th>Name</Table.Th>
                   <Table.Th style={{ width: 160 }}>Country</Table.Th>
                   <Table.Th>URL</Table.Th>
+                  <Table.Th style={{ width: 130 }}>Type</Table.Th>
                   <Table.Th style={{ width: 170 }}>Quality</Table.Th>
                   <Table.Th style={{ width: 120 }}>Actions</Table.Th>
                 </Table.Tr>
@@ -1005,9 +1062,6 @@ export default function StreamTable() {
                       );
                     }
                     const isVideoRow = s.kind === "video";
-                    const derivedRow = isVideoRow
-                      ? streams.find((d) => d.derived_from === s.id)
-                      : undefined;
                     return (
                       <Fragment key={s.id}>
                       <Table.Tr>
@@ -1043,6 +1097,9 @@ export default function StreamTable() {
                               {s.url}
                             </Text>
                           </Tooltip>
+                        </Table.Td>
+                        <Table.Td data-testid="stream-type">
+                          {typeLabel(s.kind)}
                         </Table.Td>
                         <Table.Td>
                           {isVideoRow ? (
@@ -1115,19 +1172,6 @@ export default function StreamTable() {
                           </Group>
                         </Table.Td>
                       </Table.Tr>
-                      {derivedRow && (
-                        <Table.Tr data-testid="derived-row">
-                          <Table.Td />
-                          <Table.Td colSpan={COLSPAN - 1} className={classes.derivedCell}>
-                            <Text size="sm" c="dimmed">
-                              ↳ Audio version of {s.name}
-                            </Text>
-                            <Text size="xs" c="dimmed">
-                              Audio track of the video recording, read-only ({derivedRow.folder})
-                            </Text>
-                          </Table.Td>
-                        </Table.Tr>
-                      )}
                       </Fragment>
                     );
                   })}

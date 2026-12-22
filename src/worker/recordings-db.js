@@ -14,6 +14,33 @@
  */
 const { withBusyRetry } = require('./db');
 
+const VIDEO_EXTS = new Set(['mkv', 'mp4', 'ts']);
+
+/** 'video' for a video container extension (or a path ending in one), else 'audio'. */
+function mediaTypeOf(extOrPath) {
+    const ext = String(extOrPath || '').split('.').pop().toLowerCase();
+    return VIDEO_EXTS.has(ext) ? 'video' : 'audio';
+}
+
+// Does the recordings table have the media_type column? Only a positive answer is
+// cached per handle (the api may add the column while this process runs); old
+// schemas (api not yet migrated, test DBs) keep working without it.
+const mediaTypeSupport = new WeakSet();
+function hasMediaType(db) {
+    if (mediaTypeSupport.has(db)) {
+        return true;
+    }
+    try {
+        if (db.prepare('PRAGMA table_info(recordings)').all().some((c) => c.name === 'media_type')) {
+            mediaTypeSupport.add(db);
+            return true;
+        }
+    } catch {
+        /* no recordings table */
+    }
+    return false;
+}
+
 // Split a 'YYYY-MM-DD-HH' stamp into { date, hour } matching the recordings
 // table columns, or null when the stamp is not the expected shape.
 function splitStamp(stamp) {
@@ -68,6 +95,14 @@ function upsertRecordingMeta(db, { folder, stamp, durationSeconds, sizeBytes, pa
             // with the real codec extension (defaults to mp3 — FEAT-002 §5.5).
             // A folded legacy multi-part hour inserts as 'complete' (FEAT-004).
             const filePath = `${folder}/${folder}-${stamp}.${ext}`;
+            if (hasMediaType(db)) {
+                db.prepare(
+                    `INSERT INTO recordings
+                       (stream_folder, date, hour, file_path, status, duration_seconds, size_bytes, segment_count, media_type)
+                     VALUES (?, ?, ?, ?, 'complete', ?, ?, ?, ?)`
+                ).run(folder, date, hour, filePath, duration, size, segment, mediaTypeOf(ext));
+                return true;
+            }
             db.prepare(
                 `INSERT INTO recordings
                    (stream_folder, date, hour, file_path, status, duration_seconds, size_bytes, segment_count)
@@ -134,21 +169,25 @@ function updateRecordingAfterMerge(db, { folder, stamp, ext, durationSeconds, si
         return false;
     }
     const { date, hour } = split;
+    const withMedia = hasMediaType(db);
     withBusyRetry(() =>
         db
             .prepare(
                 `INSERT INTO recordings
-                   (stream_folder, date, hour, file_path, status, duration_seconds, size_bytes, segment_count)
-                 VALUES (?, ?, ?, ?, 'complete', ?, ?, 1)
+                   (stream_folder, date, hour, file_path, status, duration_seconds, size_bytes, segment_count${withMedia ? ', media_type' : ''})
+                 VALUES (?, ?, ?, ?, 'complete', ?, ?, 1${withMedia ? ', ?' : ''})
                  ON CONFLICT (stream_folder, date, hour) DO UPDATE SET
                    file_path        = excluded.file_path,
                    status           = 'complete',
                    duration_seconds = excluded.duration_seconds,
                    size_bytes       = excluded.size_bytes,
-                   segment_count    = 1,
+                   segment_count    = 1,${withMedia ? '\n                   media_type       = excluded.media_type,' : ''}
                    updated_at       = datetime('now')`
             )
-            .run(folder, date, hour, `${folder}/${folder}-${stamp}.${ext}`, durationSeconds ?? null, sizeBytes ?? null)
+            .run(
+                folder, date, hour, `${folder}/${folder}-${stamp}.${ext}`, durationSeconds ?? null, sizeBytes ?? null,
+                ...(withMedia ? [mediaTypeOf(ext)] : [])
+            )
     );
     return true;
 }
@@ -183,19 +222,23 @@ function deleteRecordingByFile(db, { folder, stamp }) {
  * to fill. Wrapped in withBusyRetry. Returns the run result (`changes`).
  */
 function upsertRecordingRow(db, { stream_folder, date, hour, file_path, status, segment_count }) {
+    const withMedia = hasMediaType(db);
     return withBusyRetry(() =>
         db
             .prepare(
                 `INSERT INTO recordings
-                   (stream_folder, date, hour, file_path, status, segment_count)
-                 VALUES (?, ?, ?, ?, ?, ?)
+                   (stream_folder, date, hour, file_path, status, segment_count${withMedia ? ', media_type' : ''})
+                 VALUES (?, ?, ?, ?, ?, ?${withMedia ? ', ?' : ''})
                  ON CONFLICT (stream_folder, date, hour) DO UPDATE SET
                    file_path     = excluded.file_path,
                    status        = excluded.status,
-                   segment_count = excluded.segment_count,
+                   segment_count = excluded.segment_count,${withMedia ? '\n                   media_type    = excluded.media_type,' : ''}
                    updated_at    = datetime('now')`
             )
-            .run(stream_folder, date, hour, file_path, status, segment_count ?? 1)
+            .run(
+                stream_folder, date, hour, file_path, status, segment_count ?? 1,
+                ...(withMedia ? [mediaTypeOf(file_path)] : [])
+            )
     );
 }
 
@@ -206,15 +249,20 @@ function upsertRecordingRow(db, { stream_folder, date, hour, file_path, status, 
  * number of rows changed (0 when the row no longer exists).
  */
 function updateRecordingRow(db, { stream_folder, date, hour, status, segment_count, file_path }) {
+    const withMedia = hasMediaType(db);
     const result = withBusyRetry(() =>
         db
             .prepare(
                 `UPDATE recordings
-                   SET status = ?, segment_count = ?, file_path = ?,
+                   SET status = ?, segment_count = ?, file_path = ?,${withMedia ? ' media_type = ?,' : ''}
                        updated_at = datetime('now')
                  WHERE stream_folder = ? AND date = ? AND hour = ?`
             )
-            .run(status, segment_count ?? 1, file_path, stream_folder, date, hour)
+            .run(
+                status, segment_count ?? 1, file_path,
+                ...(withMedia ? [mediaTypeOf(file_path)] : []),
+                stream_folder, date, hour
+            )
     );
     return result.changes;
 }
@@ -250,13 +298,14 @@ function updateVideoRecording(
         return false;
     }
     const { date, hour } = split;
+    const withMedia = hasMediaType(db);
     withBusyRetry(() =>
         db
             .prepare(
                 `INSERT INTO recordings
                    (stream_folder, date, hour, file_path, status, duration_seconds, size_bytes, segment_count,
-                    width, height, video_codec, av_offset_ms)
-                 VALUES (?, ?, ?, ?, 'complete', ?, ?, 1, ?, ?, ?, ?)
+                    width, height, video_codec, av_offset_ms${withMedia ? ', media_type' : ''})
+                 VALUES (?, ?, ?, ?, 'complete', ?, ?, 1, ?, ?, ?, ?${withMedia ? ", 'video'" : ''})
                  ON CONFLICT (stream_folder, date, hour) DO UPDATE SET
                    file_path        = excluded.file_path,
                    status           = 'complete',
@@ -266,7 +315,7 @@ function updateVideoRecording(
                    width            = excluded.width,
                    height           = excluded.height,
                    video_codec      = excluded.video_codec,
-                   av_offset_ms     = excluded.av_offset_ms,
+                   av_offset_ms     = excluded.av_offset_ms,${withMedia ? "\n                   media_type       = 'video'," : ''}
                    updated_at       = datetime('now')`
             )
             .run(
@@ -292,6 +341,8 @@ function streamFolderExists(db, folder) {
 }
 
 module.exports = {
+    mediaTypeOf,
+    hasMediaType,
     streamFolderExists,
     updateVideoRecording,
     upsertRecordingMeta,

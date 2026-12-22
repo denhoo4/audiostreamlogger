@@ -114,7 +114,9 @@ function installMediaFakes() {
 const STREAMS = [
   { country: "nl", name: "3FM Video", folder: "3fm_video", url: "x", codec: "aac", kind: "video", audio_folder: "3fm_video-audio" },
 ];
-const TREE = { "3FM Video": { "2026": { "10": { "23": ["09", "10"] } } } };
+let streamList: unknown[] = STREAMS;
+let defaultFolder = "3fm_video";
+let tree: Record<string, unknown> = { "3FM Video": { "2026": { "10": { "23": ["09", "10"] } } } };
 let videoInfo: Record<string, unknown>;
 const videoCalls: string[] = [];
 
@@ -125,9 +127,9 @@ function stubFetch() {
       const url = String(input);
       const json = (b: unknown) =>
         Promise.resolve(new Response(JSON.stringify(b), { status: 200, headers: { "Content-Type": "application/json" } }));
-      if (url.includes("/api/app-config/public")) return json({ title: "", default_stream_folder: "3fm_video" });
-      if (url.includes("/api/settings2")) return json(TREE);
-      if (url.includes("/api/settings")) return json(STREAMS);
+      if (url.includes("/api/app-config/public")) return json({ title: "", default_stream_folder: defaultFolder });
+      if (url.includes("/api/settings2")) return json(tree);
+      if (url.includes("/api/settings")) return json(streamList);
       if (url.includes("/api/video/hour")) {
         videoCalls.push(url);
         return json(videoInfo);
@@ -173,7 +175,7 @@ async function pickOct23(): Promise<void> {
 
 async function loadHour(h: string) {
   const sel = document.getElementById("stringSelector") as HTMLSelectElement;
-  await waitFor(() => expect(sel.value).toBe("3fm_video"));
+  await waitFor(() => expect(sel.value).toBe(defaultFolder));
   await waitFor(() => expect(screen.getByLabelText("Date")).toBeInTheDocument());
   if ((screen.getByLabelText("Date").textContent ?? "").trim() === "Pick a day") await pickOct23();
   fireEvent.change(document.getElementById("hourSelector") as HTMLSelectElement, { target: { value: h } });
@@ -200,6 +202,9 @@ describe("App video streams", () => {
     wsCalls.length = 0;
     videoCalls.length = 0;
     videoInfo = FINAL;
+    streamList = STREAMS;
+    defaultFolder = "3fm_video";
+    tree = { "3FM Video": { "2026": { "10": { "23": ["09", "10"] } } } };
     stubFetch();
     vi.spyOn(console, "error").mockImplementation(() => {});
   });
@@ -224,6 +229,14 @@ describe("App video streams", () => {
     );
   });
 
+  it("lists only the video stream in the station picker (no separate audio companion entry)", async () => {
+    renderWithMantine(<App />);
+    const sel = document.getElementById("stringSelector") as HTMLSelectElement;
+    await waitFor(() => expect(sel.value).toBe("3fm_video"));
+    const labels = Array.from(sel.options).map((o) => o.textContent);
+    expect(labels).toEqual(["3FM Video"]);
+    expect(labels.join(" ")).not.toMatch(/\(audio\)/);
+  });
   it("disables the Video option while the hour is not final", async () => {
     videoInfo = { available: true, final: false, url: "/video/3fm_video/x.ts" };
     renderWithMantine(<App />);
@@ -265,7 +278,7 @@ describe("App video streams", () => {
     expect(wsState.muted).toBe(true);
     expect(wsLoads.length).toBe(1); // the waveform audio is still loaded
     expect(vid.paused).toBe(true); // no autoplay
-    expect(document.getElementById("createStartButton")).toBeNull();
+    expect(document.getElementById("createStartButton")).toBeDisabled();
   });
   it("stays in audio for a non-final (or live) hour and keeps the Video option disabled", async () => {
     videoInfo = { available: true, final: false, url: "/video/3fm_video/x.ts" };
@@ -317,8 +330,8 @@ describe("App video streams", () => {
     expect(wsState.playing).toBe(false);
     expect(wsState.muted).toBe(true);
     expect(screen.getByTestId("video-player").getAttribute("src")).toContain("/video/3fm_video/");
-    // selection tools are hidden in the video view
-    expect(document.getElementById("createStartButton")).toBeNull();
+    // selection tools stay visible but disabled in the video view
+    expect(document.getElementById("createStartButton")).toBeDisabled();
   });
   it("defaults to video again on the next Load after the user chose Audio", async () => {
     renderWithMantine(<App />);
@@ -349,6 +362,41 @@ describe("App video streams", () => {
     await waitFor(() => expect(screen.getByRole("radio", { name: "Video" })).toBeDisabled());
     expect(screen.getByRole("radio", { name: "Audio" })).toBeChecked();
   });
+  it("skip buttons seek the video by the same amount, clamped to the file, keeping play state and rate", async () => {
+    renderWithMantine(<App />);
+    await loadHour("09");
+    await waitFor(() => expect(screen.getByRole("radio", { name: "Video" })).toBeChecked());
+    const btn = (label: string) => screen.getByRole("button", { name: label });
+    for (const label of ["-1m", "-10s", "-1s", "+1s", "+10s", "+1m"]) expect(btn(label)).toBeEnabled();
+    Object.assign(vid, { time: 1000, rate: 1.5, paused: false });
+    fireEvent.click(btn("+1m"));
+    expect(vid.time).toBe(1060);
+    fireEvent.click(btn("-10s"));
+    expect(vid.time).toBe(1050);
+    fireEvent.click(btn("+1s"));
+    fireEvent.click(btn("-1s"));
+    expect(vid.time).toBe(1050);
+    vid.time = 5;
+    fireEvent.click(btn("-1m"));
+    expect(vid.time).toBe(0);
+    vid.time = 3595;
+    fireEvent.click(btn("+10s"));
+    expect(vid.time).toBe(3600);
+    expect(vid.rate).toBe(1.5);
+    expect(vid.paused).toBe(false);
+    // the wavesurfer audio is not touched
+    expect(wsState.time).not.toBe(3600);
+  });
+  it("play/pause button drives the video in video mode", async () => {
+    renderWithMantine(<App />);
+    await loadHour("09");
+    await waitFor(() => expect(screen.getByRole("radio", { name: "Video" })).toBeChecked());
+    await act(async () => {
+      fireEvent.click(screen.getByRole("button", { name: "Play" }));
+    });
+    expect(vid.paused).toBe(false);
+    expect(wsState.playing).toBe(false);
+  });
   it("switches Video -> Audio and carries the state back", async () => {
     renderWithMantine(<App />);
     await loadHour("09");
@@ -364,7 +412,7 @@ describe("App video streams", () => {
     expect(wsState.playing).toBe(true);
     expect(wsState.muted).toBe(false);
     expect(vid.paused).toBe(true);
-    expect(document.getElementById("createStartButton")).not.toBeNull();
+    expect(document.getElementById("createStartButton")).toBeEnabled();
   });
 
   it("keeps the video mode when another hour is loaded and points the video at the new file", async () => {
@@ -380,5 +428,76 @@ describe("App video streams", () => {
       expect(screen.getByTestId("video-player").getAttribute("src")).toContain("2026-10-23-10.mkv"),
     );
     expect(screen.getByRole("radio", { name: "Video" })).toBeChecked();
+  });
+  describe("mixed history of a converted stream", () => {
+    it("a video stream's old audio-only hour loads from the plain audio folder and keeps the Video option disabled", async () => {
+      videoInfo = { available: false, final: false, audio: { folder: "3fm_video", ext: "mp3" } };
+      renderWithMantine(<App />);
+      await loadHour("09");
+      await waitFor(() => expect(wsLoads.length).toBe(1));
+      expect(wsLoads[0]).toContain("/audio/3fm_video/3fm_video-2026-10-23-09.mp3");
+      expect(videoCalls.length).toBe(1);
+      expect(videoCalls[0]).toContain("folder=3fm_video");
+      expect(screen.getByRole("radio", { name: "Video" })).toBeDisabled();
+      expect(screen.getByRole("radio", { name: "Audio" })).toBeChecked();
+      expect(await screen.findByRole("link", { name: /Download hour/ })).toHaveAttribute(
+        "href",
+        expect.stringContaining("/audio/3fm_video/3fm_video-2026-10-23-09.mp3"),
+      );
+    });
+    it("a video stream's new hour still loads the companion audio and opens the video", async () => {
+      videoInfo = { ...FINAL, audio: { folder: "3fm_video-audio", ext: "aac" } };
+      renderWithMantine(<App />);
+      await loadHour("09");
+      await waitFor(() => expect(wsLoads.length).toBe(1));
+      expect(wsLoads[0]).toContain("/audio/3fm_video-audio/3fm_video-audio-2026-10-23-09.aac");
+      await waitFor(() => expect(screen.getByRole("radio", { name: "Video" })).toBeChecked());
+      expect(videoCalls.length).toBe(1);
+    });
+    it("an audio stream with video history offers the Video option for an old video hour (audio from the dormant companion)", async () => {
+      streamList = [
+        { country: "nl", name: "Radio", folder: "radio", url: "x", codec: "mp3", kind: "audio", audio_folder: "radio", has_video_history: true },
+      ];
+      defaultFolder = "radio";
+      tree = { Radio: { "2026": { "10": { "23": ["09", "10"] } } } };
+      videoInfo = {
+        available: true,
+        final: true,
+        url: "/video/radio/radio-2026-10-23-09.mkv",
+        file: "radio-2026-10-23-09.mkv",
+        av_offset_ms: 0,
+        audio: { folder: "radio-audio", ext: "aac" },
+      };
+      renderWithMantine(<App />);
+      await loadHour("09");
+      await waitFor(() => expect(wsLoads.length).toBe(1));
+      expect(wsLoads[0]).toContain("/audio/radio-audio/radio-audio-2026-10-23-09.aac");
+      await waitFor(() => expect(screen.getByRole("radio", { name: "Video" })).toBeEnabled());
+      expect(videoCalls[0]).toContain("folder=radio");
+    });
+    it("an audio stream with video history plays an audio-only hour from its own folder, Video disabled", async () => {
+      streamList = [
+        { country: "nl", name: "Radio", folder: "radio", url: "x", codec: "mp3", kind: "audio", audio_folder: "radio", has_video_history: true },
+      ];
+      defaultFolder = "radio";
+      tree = { Radio: { "2026": { "10": { "23": ["09", "10"] } } } };
+      videoInfo = { available: false, final: false, audio: { folder: "radio", ext: "mp3" } };
+      renderWithMantine(<App />);
+      await loadHour("09");
+      await waitFor(() => expect(wsLoads.length).toBe(1));
+      expect(wsLoads[0]).toContain("/audio/radio/radio-2026-10-23-09.mp3");
+      expect(screen.getByRole("radio", { name: "Video" })).toBeDisabled();
+    });
+    it("a plain audio stream makes no /api/video/hour request and shows no Video switch", async () => {
+      streamList = [{ country: "nl", name: "Radio", folder: "radio", url: "x", codec: "mp3", kind: "audio", audio_folder: "radio", has_video_history: false }];
+      defaultFolder = "radio";
+      tree = { Radio: { "2026": { "10": { "23": ["09", "10"] } } } };
+      renderWithMantine(<App />);
+      await loadHour("09");
+      await waitFor(() => expect(wsLoads.length).toBe(1));
+      expect(wsLoads[0]).toContain("/audio/radio/radio-2026-10-23-09.mp3");
+      expect(videoCalls.length).toBe(0);
+      expect(screen.queryByRole("radio", { name: "Video" })).not.toBeInTheDocument();
+    });
   });
 });

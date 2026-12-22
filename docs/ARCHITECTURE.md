@@ -255,10 +255,11 @@ non-selectable country `<optgroup>` headers in the configured country order.
 Status: implemented on the local branch `feature/video-logger`; the isolated
 end-to-end run is described in [TESTING.md](TESTING.md). Video and audio loggers are
 one product: same containers, same SQLite database, same UI.
-- **Stream kind.** `streams.kind` is `audio` (default, all existing rows) or `video`
-  and cannot be changed after creation. A video stream has `source_type` (`hls` =
-  direct HLS URL, `npo` = NPO radio page, resolved to a fresh tokenised HLS URL for
-  every attempt) and an optional `resolver_config` (`profileName`, `drmType`). It has
+- **Stream kind.** `streams.kind` is `audio` (default, all existing rows) or `video`.
+  The kind can be changed later (see *Kind conversion*). `source_type` stays for
+  compatibility (`hls` for new rows, `npo` rows keep the legacy NPO path); the UI no
+  longer offers it, the URL resolver decides. `resolver_config` still holds the
+  optional `profileName`/`drmType` of old rows. A video stream has
   no codec, bitrate or bit depth: the source is stream-copied and the probe result
   is stored in `probe_json` (shown read-only in Settings).
 - **Multi-variant masters.** `detect-video.js` runs `ffprobe -show_programs`. When the
@@ -277,12 +278,11 @@ one product: same containers, same SQLite database, same UI.
   is `.mkv` because MPEG-TS drops the source stream tags
   ([VIDEO-LOGGER-SPIKE.md](VIDEO-LOGGER-SPIKE.md)). Peak files (`.json`) are made for
   the audio companion by the normal peakfilegenerator job.
-- **Resolver.** `src/api/lib/resolvers/{index,hls,npo}.js` is copied byte for byte to
-  `src/recorder/resolvers/` (a parity test guards it). Error messages and logs never
-  contain the URL or token (`safeUrlLabel`, `redact()`).
+- **Resolver.** See *URL resolver* below.
 - **Recorder.** `video-recorder.js` runs for streams with `kind='video'`; the audio
   code path is unchanged. A failed probe or resolve spawns no ffmpeg and sets a
-  start backoff of 1, 2, 5, then 10 minutes (in memory, per folder). It writes a
+  start backoff of 1, 2, 5, then 10 minutes (in memory, per folder; shared code with
+  the audio branch, see *Failure handling*). It writes a
   `recordings` row for both folders. Part numbers are aligned between video and
   audio.
 - **videofinalize job** (worker, hourly at :06 by default). For a closed hour it
@@ -316,8 +316,66 @@ one product: same containers, same SQLite database, same UI.
   playing if it was playing. `Download video` links to the file under `/video/`.
 - **Known limits.** The next hour is not started late if the stream is down at the
   hour boundary (no fallback); a merged derived audio hour with several parts is
-  capped at `KEEP_MINUTES` by `merge-parts.js`; the Video option is enabled after
-  the next Load once the hour is finalised.
+  capped at `KEEP_MINUTES` by `merge-parts.js`.
+
+## Streams table, kind conversion and URL resolver
+- **Type column.** The Streams table shows `Audio` or `Video + Audio` per stream.
+  Video rows have the same layout and inline editing as audio rows. The derived
+  `<folder>-audio` row is not listed in the Streams tab; Health folds its storage and
+  hours into the parent; the Recordings picker only offers the parent (hours of the
+  companion are read from its folder).
+- **Kind conversion.** `PUT /api/streams/:id` accepts a changed `kind` (absent =
+  unchanged). Audio to video first runs the same probe as Test and answers 422
+  (`source has no video stream: ...`) when there is no video; on success the
+  companion row is created or reused. Video to audio keeps the companion row dormant.
+  The folder name stays the same, past hours are never moved, deleted or re-encoded.
+  The response carries `conversion {from, to, effective: 'next_hour'}`. The recorder
+  re-reads the stream row on restart (`restartFolder`); the running ffmpeg finishes its
+  hour and the new kind starts at the next hour. A guard (`otherKindHasHour` in
+  `supervise.js`) skips a start while the other kind's folder already holds that hour,
+  so there is no part-file collision. `recordings.media_type` (additive migration,
+  backfilled from the file extension) lets the player handle mixed history: the video
+  toggle only appears for hours with a video file. Delete, deletion-impact and rename
+  cover `audio/<f>`, `video/<f>` and the companion folder (`dirsForStream`).
+- **URL resolver** (`src/api/lib/resolvers/`, copied byte for byte to
+  `src/recorder/resolvers/`; a parity test compares every file). Files: `ssrf.js`,
+  `playlist.js` (HLS parsing, `.pls/.m3u/.asx/.xspf`, DASH message), `scan.js`,
+  `token.js`, `state.js`, `npo.js`, `index.js`. Chain: legacy `source_type=npo`, direct
+  (`.m3u8` path or HLS response), site registry by hostname (NPO), playlist files
+  (depth 2, loops cut, entries failing the SSRF guard skipped, always `dynamic`), then
+  sniff and generic page scan. Variant selection keeps video and audio of the same HLS
+  variant, prefers the highest resolution, ignores ad playlists; audio prefers the
+  audio-only/lowest variant. Logs and API output only carry `safeUrlLabel` (host and
+  short path, no query or token).
+- **Token modes and `resolver_state`.** `streams.resolver_state` (additive
+  migration, read-only through the API, not exported in backups) holds the strategy,
+  the mode `direct | tokenless | dynamic`, the cached `tokenlessUrl`, the last
+  verification time and the failure counter, tied to a hash of URL + kind so editing
+  the URL drops it. A tokenised result is tested without its token (strip token
+  params, then the whole query, then a token path segment, checked with playlist,
+  variant and first segment). A passing variant is cached; otherwise the stream is
+  `dynamic` and resolved again at every attempt and retry. The tokenless re-check runs
+  at most once per 24 h (always in Test). A tokenised URL is never stored or logged.
+- **SSRF guard** (`ssrf.js`, api and recorder): http/https only, no userinfo, every
+  DNS answer vetted and the connection pinned to the vetted address (defeats DNS
+  rebinding), blocked loopback, private, link-local, metadata and mapped/NAT64 IPv6
+  ranges, manual redirects (max 5, each hop re-checked), 2 MB / 15 s / 30 s caps and a
+  content-type filter. `ALLOW_PRIVATE_SOURCE_HOSTS` is read at call time, empty by
+  default, set only in `docker-compose.convtest.yml`. A directly typed `.m3u8` or audio
+  extension URL is used without a request (documented exemption), and the older audio
+  Test request (`probeOnce`) is not guarded (admin only).
+- **Failure handling.** `src/recorder/start-attempt.js` (resolve with 3 tries 10 s
+  apart, failure bookkeeping) and `backoff-helpers.js` (`createStartBackoff`: 1, 2, 5,
+  10 minutes, reset after a run of at least 60 s) serve the audio and video branches.
+  The failure counter lives in `resolver_state`. The notifier event `source_failing`
+  opens once at 3 consecutive failures for the stream's current URL and sends one
+  recovery message when the counter is 0 again.
+- **Test.** `probe-stream-url.js` runs the chain and returns `resolution`: strategy,
+  mode, tokenised, tokenless tried/works, redacted URL, rejected candidates, notes.
+  Unsupported schemes and DASH get explicit messages.
+- **Dockerfile.** `start-attempt.js` needs its `COPY` line in `Dockerfile.recorder`;
+  `src/recorder/dockerfile-copy.test.js` checks the require graph against the COPY
+  lines and `scripts/check-images.sh` builds the images and `require`s each module.
 
 ## Frontend login wall
 

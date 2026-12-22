@@ -2,6 +2,7 @@
 // tick). No ffmpeg, no DB; scanHour is the only fs touch and is a thin readdir.
 // Kept separate from recorder.js so tests can require it without boot side effects.
 const fs = require('fs');
+const path = require('path');
 const { segmentOutputName } = require('./backoff-helpers');
 
 // Do not start a new ffmpeg when fewer seconds than this remain in the hour: the
@@ -71,4 +72,24 @@ function isStaleEntry(entry, currentStamp) {
     return Boolean(entry && entry.stamp && entry.stamp !== currentStamp);
 }
 
-module.exports = { decideStart, scanHour, isStaleEntry, MIN_REMAINING_SECONDS };
+// Hour guard for a stream converted between audio and video: the same folder slug
+// is used under audio/ and video/, and recordings has UNIQUE(stream_folder, date,
+// hour). A start for `stamp` is refused while the OTHER kind's base dir already
+// holds a recording (primary or .partN) of that hour, so one hour never belongs
+// to two kinds and no part file collides. Peak/other sidecar files do not count.
+function otherKindHasHour(baseOther, folder, stamp) {
+    const { primary, parts } = scanHour(path.join(baseOther, folder), folder, stamp);
+    return parts.length > 0 || primary.some((name) => !name.endsWith('.json'));
+}
+// The stream item to restart with: the CURRENT streams row for `folder` (so an
+// edited kind/url/options applies at the hour rollover), not the item captured
+// when the previous ffmpeg started. `result` is readStreamsResult()'s shape
+// ({ok, streams}). A failed DB read keeps the captured item (fail open); a stream
+// that is gone yields null (nothing to restart).
+function freshItem(result, folder, captured) {
+    if (!result || !result.ok) {
+        return captured;
+    }
+    return result.streams.find((s) => s.folder === folder) || null;
+}
+module.exports = { decideStart, scanHour, isStaleEntry, otherKindHasHour, freshItem, MIN_REMAINING_SECONDS };
