@@ -13,6 +13,9 @@ const VIDEO_SQL = `SELECT s.id, s.country, s.name, s.folder, s.url, s.codec, s.b
         s.kind, s.source_type, s.resolver_config, s.derived_from,
         (SELECT d.folder FROM streams d WHERE d.derived_from = s.id LIMIT 1) AS audio_folder
    FROM streams s WHERE s.derived_from IS NULL`;
+// Newest schema: also reads the recorder-owned resolver state. A recorder that
+// starts before the api migration falls through to VIDEO_SQL, then LEGACY_SQL.
+const STATE_SQL = VIDEO_SQL.replace('s.derived_from,', 's.derived_from, s.resolver_state,');
 
 function parseConfig(raw) {
   if (raw && typeof raw === 'object') return raw;
@@ -34,16 +37,23 @@ function readStreamsResult() {
     try {
       db.exec('PRAGMA busy_timeout = 5000');
       let rows;
+      const shape = (r) => ({
+        ...r,
+        kind: r.kind || 'audio',
+        source_type: r.source_type || 'hls',
+        resolver_config: parseConfig(r.resolver_config),
+        resolver_state: parseConfig(r.resolver_state),
+      });
       try {
-        rows = db.prepare(VIDEO_SQL).all().map((r) => ({
-          ...r,
-          kind: r.kind || 'audio',
-          source_type: r.source_type || 'hls',
-          resolver_config: parseConfig(r.resolver_config),
-        }));
+        rows = db.prepare(STATE_SQL).all().map(shape);
       } catch {
-        // Old schema (no kind/derived_from columns yet): behave exactly as before.
-        rows = db.prepare(LEGACY_SQL).all();
+        try {
+          // No resolver_state column yet (api not migrated): video columns only.
+          rows = db.prepare(VIDEO_SQL).all().map(shape);
+        } catch {
+          // Old schema (no kind/derived_from columns yet): behave exactly as before.
+          rows = db.prepare(LEGACY_SQL).all();
+        }
       }
       return { ok: true, streams: rows };
     } finally {

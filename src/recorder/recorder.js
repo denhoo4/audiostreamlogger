@@ -17,6 +17,7 @@ const { parseRecordMinutes, overlapSeconds, isTailExpired } = require('./record-
 const { createVideoRecorder, parseVideoTestSecs } = require('./video-recorder');
 const { detectVideo } = require('./detect-video');
 const { resolveStreamUrl } = require('./resolvers');
+const { createAttemptTracker, redact: redactUrls } = require('./start-attempt');
 
 // Last-resort process-level safety net: a single stray async rejection must never
 // kill the recorder (a dead recorder records nothing for every stream). These
@@ -166,9 +167,16 @@ function killStale(command) {
     }, STALE_KILL_GRACE_MS).unref();
 }
 
-// Video streams (kind=video) are handled by video-recorder.js; the audio path
-// below is unchanged.
+// Per-attempt source handling shared by both kinds: resolve (hourly and on every
+// retry), persist the resolver state, 1/2/5/10 minute backoff, failure counter.
+const attempts = createAttemptTracker({
+    resolveStreamUrl: (item) => resolveStreamUrl(item),
+    saveState: (folder, state) => dbWrite('resolver-state', (db) => recordingsDb.saveResolverState(db, { folder, state })),
+    log,
+});
+// Video streams (kind=video) are handled by video-recorder.js.
 const videoRecorder = createVideoRecorder({
+    attempts,
     videoBase: VIDEO_BASE,
     audioBase: AUDIO_BASE,
     running,
@@ -269,14 +277,25 @@ async function startIfIdle(item) {
     if (hourBelongsToVideo(folder, currentHourStamp(new Date()), item.name)) {
         return;
     }
-    videoRecorder.forget(folder);
+    attempts.noteKind(item);
+    if (attempts.blocked(folder)) {
+        return;
+    }
     // Mark running synchronously, before the first await.
     const entry = { command: null, intentionalStop: false, stamp: currentHourStamp(new Date()) };
     running.set(folder, entry);
     let spawned = false;
     try {
+        // Resolve the source for this attempt (a plain audio URL passes straight through).
+        const url = await attempts.resolve(item, () => !shuttingDown && running.get(folder) === entry);
+        if (!url) {
+            if (!shuttingDown && running.get(folder) === entry) {
+                attempts.failed(item, null);
+            }
+            return;
+        }
         // Bounded (<=8s) source probe; resolves null on any failure -> transcode.
-        const detected = await detectSource(item.url);
+        const detected = await detectSource(url);
         if (shuttingDown) {
             return;
         }
@@ -319,7 +338,7 @@ async function startIfIdle(item) {
             dbWrite('segment', (db) => recordingsDb.markSegment(db, { folder, stamp, attempt: decision.partNumber - 1 }));
         }
         const startedAt = Date.now();
-        const command = spawnFfmpeg(item, outPath, secondsLeft + OVERLAP_SECONDS, detected);
+        const command = spawnFfmpeg({ ...item, url }, outPath, secondsLeft + OVERLAP_SECONDS, detected);
         entry.command = command;
         let settled = false;
         const onExit = async (reason, clean) => {
@@ -349,22 +368,26 @@ async function startIfIdle(item) {
                 log.info(`recorder: ffmpeg for ${item.name} (folder ${folder}) stopped (${reason}).`);
                 return;
             }
+            const runMs = Date.now() - startedAt;
             if (!clean) {
-                log.error(`recorder: ffmpeg for ${item.name} (folder ${folder}) failed (${reason}); the 60s loop will retry.`);
+                attempts.failed(item, runMs, 'recording ended with an error');
+                log.error(`recorder: ffmpeg for ${item.name} (folder ${folder}) failed (${redactUrls(reason)}); the 60s loop will retry.`);
                 return;
             }
-            if (Date.now() - startedAt >= IMMEDIATE_RESTART_MIN_RUN_MS) {
+            attempts.clean(item, runMs);
+            if (runMs >= IMMEDIATE_RESTART_MIN_RUN_MS) {
                 Promise.resolve(restartFolder(folder, item)).catch((err) => log.error(`recorder: restart for ${folder} failed:`, err));
             }
         };
         command
             .on('start', () => log.info(`Started recording for ${item.name} in folder ${folder} -> ${decision.outputName}.`))
-            .on('error', (err) => { onExit(`error: ${err.message}`, false); })
+            .on('error', (err) => { onExit(`error: ${redactUrls(err.message)}`, false); })
             .on('end', () => { onExit('finished', true); });
         command.run();
         spawned = true;
     } catch (err) {
-        log.error(`recorder: start for ${folder} failed:`, err);
+        attempts.failed(item, null, 'start failed');
+        log.error(`recorder: start for ${folder} failed: ${redactUrls(err && err.message)}`);
     } finally {
         if (!spawned && running.get(folder) === entry) {
             running.delete(folder);

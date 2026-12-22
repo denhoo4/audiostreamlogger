@@ -199,6 +199,15 @@ function setVideoInfo(db, { folder, stamp, videoCodec, width, height }) {
             folder, parts.date, parts.hour);
     });
 }
+// Persists the resolver state (JSON object, never a URL) of one stream, looked up
+// by folder. A missing column (api not migrated yet) is tolerated by the caller's
+// dbWrite wrapper, which logs and moves on.
+function saveResolverState(db, { folder, state }) {
+    const text = state === null || state === undefined ? null : JSON.stringify(state);
+    return withBusyRetry(() => {
+        db.prepare('UPDATE streams SET resolver_state = ? WHERE folder = ? AND derived_from IS NULL').run(text, folder);
+    });
+}
 // Publishes "the recorder is alive" for the api's Telegram monitor, which cannot
 // read this container's /tmp/heartbeat. Upserts app_config.recorder_last_heartbeat.
 function writeHeartbeat(db, now = new Date()) {
@@ -220,6 +229,7 @@ module.exports = {
     markComplete,
     deleteRecordingRow,
     setVideoInfo,
+    saveResolverState,
     DB_PATH,
     SERVICE_NAME,
 };
