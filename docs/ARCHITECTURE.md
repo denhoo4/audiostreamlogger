@@ -297,7 +297,10 @@ one product: same containers, same SQLite database, same UI.
   (>= 0). The player maps `video_time = audio_time + av_offset_ms / 1000` and back.
 - **Retention.** The cleaner has a second pass over `./video`. A video stream uses
   its own `retention_hours` or the global one, and its derived audio follows the
-  parent through `COALESCE(parent, own)`.
+  parent through `COALESCE(parent, own)`. The row of an hour is removed only when
+  no segment file (`.mkv`, `.partN.mkv`) of that hour is left in the folder. The log
+  prints a summary per root (audio, video). `scripts/cleaner-dryrun.sh` is a
+  read-only preview.
 - **API additions.** `kind`, `source_type`, `resolver_config` on `/api/streams`;
   `POST /api/streams/test-url` accepts them and returns the detected video
   summary; `GET /api/video/hour?folder=&date=&hour=` (player route) returns
