@@ -118,7 +118,11 @@ function qualityLabel(row: {
   return row.codec;
 }
 
-/** Rows shown as own lines: derived audio rows are nested under their video stream. */
+/** Rows shown as own lines: derived audio companions are never listed (the Type column covers them). */
+function typeLabel(kind: string | undefined): string {
+  return kind === "video" ? "Video + Audio" : "Audio";
+}
+
 function primaryRows(rows: StreamRecord[]): StreamRecord[] {
   return rows.filter((r) => r.derived_from == null);
 }
@@ -213,7 +217,7 @@ const EMPTY_FORM: StreamInput = {
 type EditState = { id: number | "new"; draft: StreamInput } | null;
 
 /** Column count of the table (used for the full-width new-row + headers). */
-const COLSPAN = 6;
+const COLSPAN = 7;
 
 /**
  * Admin stream CRUD table with INLINE row editing. Lists getStreams(); clicking
@@ -746,7 +750,6 @@ export default function StreamTable() {
           </Stack>
         </Table.Td>
         <Table.Td>
-          <Stack gap="xs">
             {isNew && (
               <NativeSelect
                 aria-label="Kind"
@@ -760,6 +763,10 @@ export default function StreamTable() {
                 ]}
               />
             )}
+          {!isNew && typeLabel(draft.kind)}
+        </Table.Td>
+        <Table.Td>
+          <Stack gap="xs">
             {isVideo && (
               <Text size="xs" c="dimmed">
                 Stream copy: stored in the source format
@@ -897,6 +904,7 @@ export default function StreamTable() {
                   <Table.Th>Name</Table.Th>
                   <Table.Th style={{ width: 160 }}>Country</Table.Th>
                   <Table.Th>URL</Table.Th>
+                  <Table.Th style={{ width: 130 }}>Type</Table.Th>
                   <Table.Th style={{ width: 170 }}>Quality</Table.Th>
                   <Table.Th style={{ width: 120 }}>Actions</Table.Th>
                 </Table.Tr>
@@ -1005,9 +1013,6 @@ export default function StreamTable() {
                       );
                     }
                     const isVideoRow = s.kind === "video";
-                    const derivedRow = isVideoRow
-                      ? streams.find((d) => d.derived_from === s.id)
-                      : undefined;
                     return (
                       <Fragment key={s.id}>
                       <Table.Tr>
@@ -1043,6 +1048,9 @@ export default function StreamTable() {
                               {s.url}
                             </Text>
                           </Tooltip>
+                        </Table.Td>
+                        <Table.Td data-testid="stream-type">
+                          {typeLabel(s.kind)}
                         </Table.Td>
                         <Table.Td>
                           {isVideoRow ? (
@@ -1115,19 +1123,6 @@ export default function StreamTable() {
                           </Group>
                         </Table.Td>
                       </Table.Tr>
-                      {derivedRow && (
-                        <Table.Tr data-testid="derived-row">
-                          <Table.Td />
-                          <Table.Td colSpan={COLSPAN - 1} className={classes.derivedCell}>
-                            <Text size="sm" c="dimmed">
-                              ↳ Audio version of {s.name}
-                            </Text>
-                            <Text size="xs" c="dimmed">
-                              Audio track of the video recording, read-only ({derivedRow.folder})
-                            </Text>
-                          </Table.Td>
-                        </Table.Tr>
-                      )}
                       </Fragment>
                     );
                   })}

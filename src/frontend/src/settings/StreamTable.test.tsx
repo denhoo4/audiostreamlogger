@@ -304,6 +304,16 @@ describe("StreamTable", () => {
     });
   });
 
+  it("shows a Type column with 'Audio' for audio rows", async () => {
+    getStreams.mockResolvedValue(ROWS);
+    renderWithMantine(<StreamTable />);
+    await screen.findByText(ROWS[0].name);
+    expect(screen.getByRole("columnheader", { name: "Type" })).toBeInTheDocument();
+    for (const cell of screen.getAllByTestId("stream-type")) {
+      expect(cell).toHaveTextContent("Audio");
+      expect(cell).not.toHaveTextContent("Video");
+    }
+  });
   // --- CREATE via the inline '+ New stream' row ---------------------------
 
   it("'+ New stream' -> fill the inline row -> Save calls createStream with a DERIVED folder", async () => {

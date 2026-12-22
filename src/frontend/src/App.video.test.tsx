@@ -224,6 +224,14 @@ describe("App video streams", () => {
     );
   });
 
+  it("lists only the video stream in the station picker (no separate audio companion entry)", async () => {
+    renderWithMantine(<App />);
+    const sel = document.getElementById("stringSelector") as HTMLSelectElement;
+    await waitFor(() => expect(sel.value).toBe("3fm_video"));
+    const labels = Array.from(sel.options).map((o) => o.textContent);
+    expect(labels).toEqual(["3FM Video"]);
+    expect(labels.join(" ")).not.toMatch(/\(audio\)/);
+  });
   it("disables the Video option while the hour is not final", async () => {
     videoInfo = { available: true, final: false, url: "/video/3fm_video/x.ts" };
     renderWithMantine(<App />);

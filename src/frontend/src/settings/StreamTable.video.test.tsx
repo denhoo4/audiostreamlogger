@@ -5,7 +5,6 @@ import {
   renderWithMantine,
   screen,
   waitFor,
-  within,
 } from "../test/render-with-mantine";
 import StreamTable from "./StreamTable";
 import type { StreamInput, StreamRecord } from "../api";
@@ -135,19 +134,19 @@ describe("StreamTable video streams", () => {
     expect(screen.queryByLabelText("Source type")).not.toBeInTheDocument();
   });
 
-  it("shows detected container/codecs and nests the derived audio stream as a read-only row", async () => {
+  it("shows detected probe info and a Type column; the derived audio row is not listed", async () => {
     getStreams.mockResolvedValue([VIDEO_ROW, DERIVED_ROW]);
     renderWithMantine(<StreamTable />);
     await screen.findByText("3FM Video");
     expect(screen.getByTestId("detected-video")).toHaveTextContent("mkv · 1080p25 h264 + aac");
-    const derived = screen.getByTestId("derived-row");
-    expect(derived).toHaveTextContent("Audio version of 3FM Video");
-    expect(within(derived).queryByRole("button")).not.toBeInTheDocument();
-    // the derived stream has no own edit/delete controls
+    expect(screen.queryByTestId("derived-row")).not.toBeInTheDocument();
+    expect(screen.queryByText(/Audio version of/)).not.toBeInTheDocument();
+    expect(screen.queryByText(/read-only/)).not.toBeInTheDocument();
+    expect(screen.getByRole("columnheader", { name: "Type" })).toBeInTheDocument();
+    expect(screen.getByTestId("stream-type")).toHaveTextContent("Video + Audio");
     expect(screen.queryByRole("button", { name: "Edit 3FM Video (audio)" })).not.toBeInTheDocument();
     expect(screen.getByRole("button", { name: "Edit 3FM Video" })).toBeInTheDocument();
   });
-
   it("updates a video stream without codec fields and keeps the stored folder", async () => {
     getStreams.mockResolvedValue([VIDEO_ROW, DERIVED_ROW]);
     updateStream.mockResolvedValue(VIDEO_ROW);
