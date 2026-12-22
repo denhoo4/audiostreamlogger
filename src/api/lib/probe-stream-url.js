@@ -495,7 +495,8 @@ async function probeViaResolver(url, first, { resolve, request, runFfprobe, now,
         res = await resolve({ url, kind: 'audio', source_type, resolver_config: resolver_config || null });
     } catch (err) {
         const detail = err && err.name === 'ResolveError' ? err.message : first.detail;
-        return { ...first, detail, resolution: failedResolution(err) };
+        // A playlist file answers like audio but yields nothing usable: not reachable.
+        return { ...first, reachable: false, detail, resolution: failedResolution(err) };
     }
     if (!res || !res.url || res.url === url) {
         return first;

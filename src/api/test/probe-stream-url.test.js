@@ -151,6 +151,12 @@ test('a .pls / audio/x-mpegurl playlist file served as audio/* still runs the re
         assert.strictEqual(r.resolution.strategy, 'playlist');
         assert.match(r.detail, /found via playlist/);
     }
+    const dead = makeFakeRequest({ 'https://h.example.hu/dead.pls': { kind: 'response', status: 200, headers: { 'content-type': 'audio/x-scpls' } } });
+    const bad = await probeStreamUrl('https://h.example.hu/dead.pls', {
+        request: dead, runFfprobe: NOOP_FFPROBE,
+        resolve: async () => { throw Object.assign(new Error('playlist: no working entry'), { name: 'ResolveError', candidates: [], notes: [] }); },
+    });
+    assert.deepStrictEqual([bad.reachable, bad.detail], [false, 'playlist: no working entry']);
 });
 test('a plain reachable audio stream reports resolution strategy direct', async () => {
     const request = makeFakeRequest({ [URL1]: { kind: 'response', status: 200, headers: { 'content-type': 'audio/mpeg' } } });
