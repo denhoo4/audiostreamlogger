@@ -73,6 +73,7 @@ function round1(x: number): number {
 // the still-growing mp3 keeps filling the client-decoded waveform in the UI.
 // Past hours never poll.
 const LIVE_POLL_MS = 30000;
+const VIDEO_POLL_MS = 30000;
 
 /** The folder + date/hour parts of a loaded recording (for live detection). */
 interface LoadedSelection {
@@ -457,6 +458,27 @@ export default function App() {
     return () => clearInterval(id);
   }, [loaded, reload]);
 
+  // Video streams: the worker finalises an hour (trim, merge parts, audio
+  // alignment) a few minutes after it ends. Re-ask the video info while the
+  // loaded hour is not final, so the Video button enables itself without a
+  // reload. Stops as soon as the hour is final.
+  const videoFolderLoaded = loaded?.videoFolder;
+  const videoFinal = videoInfo?.final === true;
+  useEffect(() => {
+    if (!loaded || !videoFolderLoaded || videoFinal) return;
+    let stale = false;
+    const id = setInterval(() => {
+      getVideoHour(videoFolderLoaded, loaded.year, loaded.month, loaded.day, loaded.hour)
+        .then((info) => {
+          if (!stale) setVideoInfo(info);
+        })
+        .catch(() => undefined);
+    }, VIDEO_POLL_MS);
+    return () => {
+      stale = true;
+      clearInterval(id);
+    };
+  }, [loaded, videoFolderLoaded, videoFinal]);
   // Download Selection (#downloadRegionButton): show wait message, POST the
   // selection, trigger a browser download of the returned mp3, hide the message.
   const handleDownloadSelection = useCallback(async () => {

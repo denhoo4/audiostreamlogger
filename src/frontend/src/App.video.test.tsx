@@ -233,6 +233,30 @@ describe("App video streams", () => {
     expect(screen.getByRole("radio", { name: "Audio" })).toBeChecked();
   });
 
+  it("enables the Video option by itself once the worker has finalised a loaded past hour", async () => {
+    videoInfo = { available: true, final: false, url: "/video/3fm_video/x.ts" };
+    // Capture the 30 s video poll so the test can fire it without waiting.
+    const polls: Array<() => void> = [];
+    const realSetInterval = globalThis.setInterval;
+    vi.spyOn(globalThis, "setInterval").mockImplementation(((fn: () => void, ms?: number) => {
+      if (ms === 30000) {
+        polls.push(fn);
+        return 0 as unknown as ReturnType<typeof setInterval>;
+      }
+      return realSetInterval(fn, ms);
+    }) as typeof setInterval);
+    renderWithMantine(<App />);
+    await loadHour("09");
+    await waitFor(() => expect(videoCalls.length).toBe(1));
+    expect(screen.getByRole("radio", { name: "Video" })).toBeDisabled();
+    await waitFor(() => expect(polls.length).toBeGreaterThan(0));
+    videoInfo = FINAL;
+    await act(async () => {
+      polls.forEach((fn) => fn());
+    });
+    await waitFor(() => expect(screen.getByRole("radio", { name: "Video" })).toBeEnabled());
+    expect(videoCalls.length).toBeGreaterThan(1);
+  });
   it("switches Audio -> Video at the same position and carries play state, speed and volume", async () => {
     renderWithMantine(<App />);
     await loadHour("09");
