@@ -146,8 +146,8 @@ credentials in the URL, loopback, private, link-local and metadata addresses
 blocked after DNS resolution and on every redirect, at most 5 redirects, size and
 time caps). `ALLOW_PRIVATE_SOURCE_HOSTS` (comma-separated hosts, empty by default)
 lifts the block for named hosts and exists for the isolated test stack only; never
-URLs that already end in `.m3u8` or an audio extension skip the page fetch and go straight to ffmpeg (and the audio Test probe), so they are not covered by this guard; only authenticated admins can enter them.
 set it in production.
+URLs that already end in `.m3u8` or an audio extension skip the page fetch and go straight to ffmpeg (and the audio Test probe), so they are not covered by this guard; only authenticated admins can enter them.
 
 A source that fails to start is retried with a backoff of 1, 2, 5 and 10 minutes
 (reset after a run of at least a minute), for audio and video. After 3 failed
