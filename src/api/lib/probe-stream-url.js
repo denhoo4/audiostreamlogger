@@ -478,6 +478,17 @@ async function probeVideo(url, { now, source_type, resolver_config, resolve, run
         resolution,
     });
 }
+const PLAYLIST_FILE_TYPES = new Set(['audio/x-scpls', 'audio/scpls', 'audio/x-mpegurl', 'audio/mpegurl', 'application/xspf+xml', 'video/x-ms-asf']);
+function isPlaylistFile(url, contentTypeRaw) {
+    let pathname = '';
+    try {
+        pathname = new URL(url).pathname.toLowerCase();
+    } catch {
+        return false;
+    }
+    if (/\.(pls|m3u|asx|xspf)$/.test(pathname)) return true;
+    return PLAYLIST_FILE_TYPES.has(normalizeContentType(contentTypeRaw));
+}
 async function probeViaResolver(url, first, { resolve, request, runFfprobe, now, source_type, resolver_config }) {
     let res;
     try {
@@ -537,8 +548,14 @@ async function probeStreamUrl(
     let result = await probeOnce(url, request, runFfprobe, deadline, MAX_REDIRECTS);
     // A 2xx answer that is not an audio stream may be a page or a playlist file
     // (.pls/.m3u/.asx/.xspf): run the resolver chain and probe what it finds.
-    if (!result.reachable && typeof result.status === 'number' && result.status >= 200 && result.status < 300) {
-        result = await probeViaResolver(url, result, { resolve, request, runFfprobe, now, source_type, resolver_config });
+    // Playlist files are often served as audio/x-scpls or audio/x-mpegurl, which the
+    // classifier accepts as audio, so they are recognised by extension / type here.
+    const playlistFile = result.reachable && isPlaylistFile(url, result.contentType);
+    if ((!result.reachable && typeof result.status === 'number' && result.status >= 200 && result.status < 300) || playlistFile) {
+        const resolved = await probeViaResolver(url, result, { resolve, request, runFfprobe, now, source_type, resolver_config });
+        result = resolved.resolution
+            ? resolved
+            : { ...resolved, resolution: summarizeResolution({ url, strategy: 'direct', mode: 'direct', tokenised: false, candidates: [], notes: [] }) };
     } else if (result.reachable) {
         result = { ...result, resolution: summarizeResolution({ url, strategy: 'direct', mode: 'direct', tokenised: false, candidates: [], notes: [] }) };
     }

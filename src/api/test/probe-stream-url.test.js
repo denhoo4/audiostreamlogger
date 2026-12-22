@@ -135,6 +135,23 @@ test('2xx page: the resolver chain finds a stream, it is probed and reported wit
     });
     assert.deepStrictEqual([failed.reachable, failed.detail], [false, 'no stream found on page']);
 });
+test('a .pls / audio/x-mpegurl playlist file served as audio/* still runs the resolver chain', async () => {
+    const FOUND = 'https://stream.example.hu/radio.mp3';
+    for (const [url, type] of [['https://h.example.hu/radio.pls', 'audio/x-scpls'], ['https://h.example.hu/list', 'audio/x-mpegurl'], ['https://h.example.hu/radio.m3u', 'audio/mpeg']]) {
+        const request = makeFakeRequest({
+            [url]: { kind: 'response', status: 200, headers: { 'content-type': type } },
+            [FOUND]: { kind: 'response', status: 200, headers: { 'content-type': 'audio/mpeg' } },
+        });
+        let asked = 0;
+        const r = await probeStreamUrl(url, {
+            request, runFfprobe: NOOP_FFPROBE,
+            resolve: async () => { asked += 1; return { url: FOUND, strategy: 'playlist', mode: 'dynamic', tokenised: false, tokenless: { works: null, tried: [] }, candidates: [], notes: [] }; },
+        });
+        assert.strictEqual(asked, 1, `${url} asked the resolver`);
+        assert.strictEqual(r.resolution.strategy, 'playlist');
+        assert.match(r.detail, /found via playlist/);
+    }
+});
 test('a plain reachable audio stream reports resolution strategy direct', async () => {
     const request = makeFakeRequest({ [URL1]: { kind: 'response', status: 200, headers: { 'content-type': 'audio/mpeg' } } });
     const r = await probeStreamUrl(URL1, { request, runFfprobe: NOOP_FFPROBE });

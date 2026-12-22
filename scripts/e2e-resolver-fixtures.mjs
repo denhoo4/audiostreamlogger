@@ -99,6 +99,26 @@ export function createFixtureServer({ dir }) {
             res.writeHead(200, { 'Content-Type': 'audio/mpeg', 'icy-name': 'Fixture Radio', 'icy-br': '64' });
             return res.end(fs.existsSync(path.join(dir, 'radio.mp3')) ? fs.readFileSync(path.join(dir, 'radio.mp3')) : Buffer.alloc(2048, 0xff));
         }
+        if (p === '/live.mp3') {
+            // Endless mp3 at real time (64 kbit/s) so a recording really runs for a while.
+            const src = fs.existsSync(path.join(dir, 'radio.mp3')) ? fs.readFileSync(path.join(dir, 'radio.mp3')) : Buffer.alloc(8000, 0xff);
+            res.writeHead(200, { 'Content-Type': 'audio/mpeg', 'icy-name': 'Fixture Live Radio', 'icy-br': '64' });
+            let off = 0;
+            const timer = setInterval(() => {
+                const end = Math.min(off + 800, src.length);
+                res.write(src.subarray(off, end));
+                off = end >= src.length ? 0 : end;
+            }, 100);
+            req.on('close', () => clearInterval(timer));
+            return;
+        }
+        if (p.startsWith('/static/')) {
+            // Files under the media dir (live HLS written by a running ffmpeg), never cached.
+            const rel = path.normalize(decodeURIComponent(p.slice('/static/'.length)));
+            const abs = path.join(dir, rel);
+            if (rel.startsWith('..') || !abs.startsWith(dir)) return send(res, 400, 'text/plain', 'bad path');
+            return file(res, abs, rel.endsWith('.m3u8') ? HLS : 'video/mp2t');
+        }
         if (p === '/live.mpd') return send(res, 200, 'application/dash+xml', '<MPD/>');
         if (p === '/__stats') return send(res, 200, 'application/json', JSON.stringify({ hits, minted }));
         if (p === '/__reset') { Object.keys(hits).forEach((k) => delete hits[k]); return send(res, 200, 'text/plain', 'ok'); }
