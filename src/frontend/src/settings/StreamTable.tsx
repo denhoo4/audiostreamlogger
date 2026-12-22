@@ -39,9 +39,9 @@ import {
   type Codec,
   type DeletionImpact,
   type ResolverConfig,
-  type SourceType,
   type StreamInput,
   type StreamRecord,
+  type StreamResolution,
   type StreamTestResult,
 } from "../api";
 import { COUNTRIES_BY_NAME, countryName } from "./countries";
@@ -155,6 +155,61 @@ function cleanResolver(cfg: ResolverConfig | null | undefined): ResolverConfig |
   return Object.keys(out).length > 0 ? out : null;
 }
 
+const STRATEGY_LABEL: Record<string, string> = {
+  direct: "direct stream",
+  npo: "NPO page",
+  scan: "web page scan",
+  playlist: "playlist file",
+};
+/** What the Test found: strategy, redacted stream, token state and rejected candidates. */
+function ResolutionDetails({ resolution }: { resolution: StreamResolution }) {
+  const works = resolution.tokenless.works;
+  const rejected = resolution.candidates.filter((c) => !c.accepted);
+  return (
+    <div data-testid="resolution-details">
+      {resolution.strategy && (
+        <Text size="xs">
+          Strategy: {STRATEGY_LABEL[resolution.strategy] ?? resolution.strategy}
+          {resolution.streamUrl ? ` · ${resolution.streamUrl}` : ""}
+        </Text>
+      )}
+      {resolution.tokenised !== null && (
+        <Text size="xs">
+          Token: {resolution.tokenised ? "yes" : "no"}
+          {resolution.tokenised
+            ? ` · works without token: ${works === null ? "not tested" : works ? "yes" : "no"}`
+            : ""}
+          {resolution.mode ? ` · mode: ${resolution.mode}` : ""}
+        </Text>
+      )}
+      {resolution.tokenless.tried.length > 0 && (
+        <Text size="xs" c="dimmed">
+          Tried:{" "}
+          {resolution.tokenless.tried
+            .map((t) => `${t.label} (${t.ok ? "works" : t.reason})`)
+            .join("; ")}
+        </Text>
+      )}
+      {resolution.notes.map((n) => (
+        <Text key={n} size="xs" c="dimmed">
+          {n}
+        </Text>
+      ))}
+      {rejected.length > 0 && (
+        <details>
+          <Text component="summary" size="xs" c="dimmed">
+            {rejected.length} rejected candidate{rejected.length === 1 ? "" : "s"}
+          </Text>
+          {rejected.map((c) => (
+            <Text key={`${c.label}-${c.source}`} size="xs" c="dimmed">
+              {c.label} ({c.source}): {c.reason}
+            </Text>
+          ))}
+        </details>
+      )}
+    </div>
+  );
+}
 /** Read-view label for a row's retention override, 'global' when unset. */
 function retentionLabel(hours: number | null): string {
   return hours == null ? "global" : `${hours} h`;
@@ -656,7 +711,6 @@ export default function StreamTable() {
     const draft = editing.draft;
     const opt = codecOption(draft.codec);
     const isVideo = draft.kind === "video";
-    const isNpo = isVideo && draft.source_type === "npo";
     const existingRow =
       typeof editing.id === "number"
         ? streams.find((r) => r.id === editing.id)
@@ -695,60 +749,15 @@ export default function StreamTable() {
         </Table.Td>
         <Table.Td>
           <Stack gap="xs">
-            {isVideo && (
-              <NativeSelect
-                aria-label="Source type"
-                value={draft.source_type ?? "hls"}
-                onChange={(e) => {
-                  patchDraft({ source_type: e.currentTarget.value as SourceType });
-                  clearTest();
-                }}
-                data={[
-                  { value: "hls", label: "Direct HLS" },
-                  { value: "npo", label: "NPO radio page" },
-                ]}
-              />
-            )}
             <TextInput
-              aria-label={isVideo ? (isNpo ? "Page URL" : "Stream URL") : "URL"}
+              aria-label="URL"
+              description="A stream, a playlist file or a web page that contains the stream."
               value={draft.url}
               onChange={(e) => {
                 patchDraft({ url: e.currentTarget.value });
                 clearTest();
               }}
             />
-            {isNpo && (
-              <Group gap="xs" wrap="nowrap">
-                <TextInput
-                  aria-label="Profile name"
-                  placeholder="Profile name (default hls)"
-                  value={draft.resolver_config?.profileName ?? ""}
-                  onChange={(e) => {
-                    patchDraft({
-                      resolver_config: {
-                        ...draft.resolver_config,
-                        profileName: e.currentTarget.value,
-                      },
-                    });
-                    clearTest();
-                  }}
-                />
-                <TextInput
-                  aria-label="DRM type"
-                  placeholder="DRM type (default unencrypted)"
-                  value={draft.resolver_config?.drmType ?? ""}
-                  onChange={(e) => {
-                    patchDraft({
-                      resolver_config: {
-                        ...draft.resolver_config,
-                        drmType: e.currentTarget.value,
-                      },
-                    });
-                    clearTest();
-                  }}
-                />
-              </Group>
-            )}
             <Group gap="xs" wrap="nowrap">
               <Button
                 type="button"
@@ -781,6 +790,7 @@ export default function StreamTable() {
                 ) : null}
               </div>
             </Group>
+            {testResult?.resolution && <ResolutionDetails resolution={testResult.resolution} />}
           </Stack>
         </Table.Td>
         <Table.Td>

@@ -57,7 +57,7 @@ test('probeStreamUrl kind=video with the npo resolver: resolves, probes, never r
         runVideo: async (url) => { seen.probed = url; return parseVideoProbe(master); },
     });
     assert.strictEqual(seen.probed, SECRET);
-    assert.deepStrictEqual(seen.item, { url: 'https://www.npo3fm.nl/live', source_type: 'npo', resolver_config: { profileName: 'hls' } });
+    assert.deepStrictEqual(seen.item, { url: 'https://www.npo3fm.nl/live', kind: 'video', source_type: 'npo', resolver_config: { profileName: 'hls' } });
     assert.strictEqual(out.reachable, true);
     assert.strictEqual(out.video.height, 1080);
     assert.strictEqual(out.detectedCodec, 'aac');
@@ -77,15 +77,30 @@ test('probeStreamUrl kind=video failure branches', async () => {
     assert.strictEqual(noVideo.reachable, false);
     assert.match(noVideo.detail, /no video stream/);
 });
-test('direct HLS video skips the resolver; DASH is refused with a clear message', async () => {
-    let resolved = false;
-    const direct = await probeStreamUrl('https://h/live.m3u8', {
+test('video Test goes through the resolver chain and reports the resolution without the URL; DASH is refused', async () => {
+    const SECRET = 'https://cdn.example.test/ftTOKENTOKENTOKENTOKENTOKEN/live/index.m3u8?hdnts=SECRET';
+    const direct = await probeStreamUrl('https://page.example/live', {
         kind: 'video',
-        resolve: async () => { resolved = true; return { url: 'x' }; },
-        runVideo: async (url) => { assert.strictEqual(url, 'https://h/live.m3u8'); return parseVideoProbe(master); },
+        resolve: async () => ({
+            url: SECRET, strategy: 'scan', mode: 'dynamic', tokenised: true,
+            tokenless: { works: false, tried: [{ label: 'without query string', ok: false, reason: 'playlist HTTP 403' }] },
+            candidates: [{ label: 'cdn.example.test/ad.m3u8', source: 'regex', accepted: false, reason: 'ad/preroll playlist ignored' }],
+            notes: [],
+        }),
+        runVideo: async (url) => { assert.strictEqual(url, SECRET); return parseVideoProbe(master); },
     });
-    assert.strictEqual(resolved, false);
     assert.strictEqual(direct.reachable, true);
+    assert.deepStrictEqual(
+        [direct.resolution.strategy, direct.resolution.mode, direct.resolution.tokenised, direct.resolution.tokenless.works, direct.resolution.streamUrl],
+        ['scan', 'dynamic', true, false, 'cdn.example.test/.../live/index.m3u8']
+    );
+    assert.strictEqual(direct.resolution.candidates[0].reason, 'ad/preroll playlist ignored');
+    assert.ok(!JSON.stringify(direct).includes('SECRET'));
+    const failed = await probeStreamUrl('https://page.example/live', {
+        kind: 'video',
+        resolve: async () => { throw Object.assign(new Error('no stream found on page'), { name: 'ResolveError', candidates: [{ label: 'x', source: 'regex', accepted: false, reason: 'r' }], notes: ['n'] }); },
+    });
+    assert.deepStrictEqual([failed.reachable, failed.detail, failed.resolution.candidates.length, failed.resolution.notes], [false, 'could not resolve the stream: no stream found on page', 1, ['n']]);
     const dash = await probeStreamUrl('https://h/live.mpd', { kind: 'video', runVideo: async () => assert.fail('not probed') });
     assert.strictEqual(dash.reachable, false);
     assert.strictEqual(dash.detail, DASH_DETAIL);

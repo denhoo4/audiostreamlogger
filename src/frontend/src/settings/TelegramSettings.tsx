@@ -39,6 +39,12 @@ const EVENTS: Record<
       "A stream has not written audio for more than 10 minutes. You get a second message when it records again.",
     preview: "🔴 Stream NPO Radio 1 ligt al 10+ minuten uit",
   },
+  source_failing: {
+    label: "Source failing",
+    description:
+      "The recorder could not start a stream's source 3 times in a row. One alert, plus a message when it works again.",
+    preview: "🔴 Bron van NPO 3FM mislukt (3x achter elkaar): no stream found on page",
+  },
   hour_missing: {
     label: "Hour missing",
     description:

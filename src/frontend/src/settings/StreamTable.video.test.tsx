@@ -74,38 +74,51 @@ describe("StreamTable video streams", () => {
     vi.clearAllMocks();
   });
 
-  it("creates a video stream with source type NPO, runs Test and shows the detected codecs", async () => {
+  it("creates a video stream with one URL field, runs Test and shows the resolution and detected codecs", async () => {
     testStreamUrl.mockResolvedValue({
       reachable: true,
       detail: "ok",
       video: { videoCodec: "h264", height: 1080, fps: 25, audioCodec: "aac", bitrate_kbps: 3093 },
+      resolution: {
+        strategy: "npo",
+        mode: "dynamic",
+        tokenised: true,
+        tokenless: { works: false, tried: [{ label: "without query string", ok: false, reason: "playlist HTTP 403" }] },
+        streamUrl: "ft.example.nl/.../live/index.m3u8",
+        candidates: [{ label: "cdn.example.test/ssai/x.m3u8", source: "regex", accepted: false, reason: "ad/preroll playlist ignored" }],
+        notes: [],
+      },
     });
     createStream.mockResolvedValue(VIDEO_ROW);
     renderWithMantine(<StreamTable />);
     await screen.findByText("No streams yet.");
     fireEvent.click(screen.getByRole("button", { name: "New stream" }));
     fireEvent.change(screen.getByLabelText("Kind"), { target: { value: "video" } });
-    // codec/bitrate fields disappear for video
+    // codec/bitrate fields disappear for video; there is no source type dropdown any more
     expect(screen.queryByLabelText("Codec")).not.toBeInTheDocument();
     expect(screen.queryByLabelText("Bitrate (kbps)")).not.toBeInTheDocument();
-    expect(screen.getByLabelText("Stream URL")).toBeInTheDocument();
-    fireEvent.change(screen.getByLabelText("Source type"), { target: { value: "npo" } });
-    expect(screen.getByLabelText("Page URL")).toBeInTheDocument();
-    expect(screen.getByLabelText("Profile name")).toBeInTheDocument();
-    expect(screen.getByLabelText("DRM type")).toBeInTheDocument();
+    expect(screen.queryByLabelText("Source type")).not.toBeInTheDocument();
+    expect(screen.queryByLabelText("Page URL")).not.toBeInTheDocument();
+    expect(screen.queryByLabelText("Profile name")).not.toBeInTheDocument();
+    expect(screen.queryByLabelText("DRM type")).not.toBeInTheDocument();
     fireEvent.change(screen.getByLabelText("Name"), { target: { value: "3FM Video" } });
     fireEvent.change(screen.getByLabelText("Country"), { target: { value: "NL" } });
-    fireEvent.change(screen.getByLabelText("Page URL"), { target: { value: "https://www.npo3fm.nl/live" } });
-    fireEvent.change(screen.getByLabelText("Profile name"), { target: { value: "hls" } });
+    fireEvent.change(screen.getByLabelText("URL"), { target: { value: "https://www.npo3fm.nl/live" } });
     fireEvent.click(screen.getByRole("button", { name: "Test" }));
     await waitFor(() =>
       expect(testStreamUrl).toHaveBeenCalledWith("https://www.npo3fm.nl/live", {
         kind: "video",
-        source_type: "npo",
-        resolver_config: { profileName: "hls" },
+        source_type: "hls",
+        resolver_config: null,
       }),
     );
     expect((await screen.findAllByText(/1080p25 h264 \+ aac/)).length).toBeGreaterThan(0);
+    const details = screen.getByTestId("resolution-details");
+    expect(details).toHaveTextContent("Strategy: NPO page · ft.example.nl/.../live/index.m3u8");
+    expect(details).toHaveTextContent("Token: yes · works without token: no · mode: dynamic");
+    expect(details).toHaveTextContent("without query string (playlist HTTP 403)");
+    expect(details).toHaveTextContent("1 rejected candidate");
+    expect(details).toHaveTextContent("ad/preroll playlist ignored");
     // estimate text uses the measured bitrate
     expect(screen.getByText(/Estimated .* per day at 3093 kbps/)).toBeInTheDocument();
     fireEvent.click(screen.getByRole("button", { name: "Save new stream" }));
@@ -113,16 +126,15 @@ describe("StreamTable video streams", () => {
     const body = createStream.mock.calls[0][0] as unknown as Record<string, unknown>;
     expect(body).toMatchObject({
       kind: "video",
-      source_type: "npo",
+      source_type: "hls",
       name: "3FM Video",
       url: "https://www.npo3fm.nl/live",
-      resolver_config: { profileName: "hls" },
+      resolver_config: null,
     });
     expect(body).not.toHaveProperty("codec");
     expect(body).not.toHaveProperty("bitrate_kbps");
     expect(body).not.toHaveProperty("bit_depth");
   });
-
   it("switching a new row back to audio restores the audio defaults", async () => {
     renderWithMantine(<StreamTable />);
     await screen.findByText("No streams yet.");
@@ -155,7 +167,8 @@ describe("StreamTable video streams", () => {
     fireEvent.click(screen.getByRole("button", { name: "Edit 3FM Video" }));
     expect(screen.getByLabelText("Kind")).toHaveValue("video");
     expect(screen.queryByTestId("conversion-note")).not.toBeInTheDocument();
-    expect(screen.getByLabelText("Page URL")).toHaveValue("https://www.npo3fm.nl/live");
+    expect(screen.getByLabelText("URL")).toHaveValue("https://www.npo3fm.nl/live");
+    expect(screen.queryByLabelText("Source type")).not.toBeInTheDocument();
     fireEvent.change(screen.getByLabelText("Retention (hours)"), { target: { value: "48" } });
     fireEvent.click(screen.getByRole("button", { name: "Save 3FM Video" }));
     await waitFor(() => expect(updateStream).toHaveBeenCalledTimes(1));

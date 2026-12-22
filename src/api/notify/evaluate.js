@@ -11,6 +11,8 @@ const MIN = 60 * 1000;
 const STREAM_DOWN_AFTER_MS = 10 * MIN;
 const STREAM_UP_WITHIN_MS = 2 * MIN;
 const RECORDER_STALE_AFTER_MS = 5 * MIN;
+// Consecutive failed recording attempts of a source before one alert is sent.
+const SOURCE_FAILING_AFTER = 3;
 const DISK_OPEN_PCT = 85;
 const DISK_CLEAR_PCT = 80;
 
@@ -23,7 +25,7 @@ function isOpen(incidents, key) {
  * @param {object} s
  * @param {number} s.nowMs
  * @param {Record<string, boolean>} s.events enabled flags per event kind
- * @param {{folder:string,name:string,createdAtMs:number|null}[]} s.streams
+ * @param {{folder:string,name:string,createdAtMs:number|null,failures?:number,lastError?:string|null}[]} s.streams
  * @param {Record<string, number|null>} s.lastActivityMs newest audio mtime of the current hour per folder
  * @param {number} s.hourStartMs start of the current local hour
  * @param {{date:string,hour:string,startMs:number,present:Set<string>}|null} s.prev previous hour (null when not due)
@@ -57,6 +59,21 @@ function evaluate(s) {
         }
     }
 
+    // (a2) source failing: >= 3 consecutive failed attempts (recorder counter in
+    // streams.resolver_state), one alert, one recovery when the counter is back to 0.
+    if (on('source_failing')) {
+        for (const st of s.streams) {
+            const key = `source_failing:${st.folder}`;
+            seen.add(key);
+            const failures = st.failures || 0;
+            const open = isOpen(s.incidents, key);
+            if (!open && failures >= SOURCE_FAILING_AFTER) {
+                actions.push({ op: 'open', kind: 'source_failing', key, name: st.name, failures, reason: st.lastError || null });
+            } else if (open && failures === 0) {
+                actions.push({ op: 'resolve', kind: 'source_failing', key, name: st.name });
+            }
+        }
+    }
     // (b) hour missing (one-shot per stream+hour)
     if (on('hour_missing') && s.prev) {
         for (const st of s.streams) {
@@ -122,7 +139,7 @@ function evaluate(s) {
     // Close incidents that are no longer evaluated (event off, stream deleted).
     for (const [key, inc] of s.incidents) {
         if (inc.resolved_at || seen.has(key)) continue;
-        if (['stream_down', 'disk_high', 'recorder_stale'].includes(inc.kind)) {
+        if (['stream_down', 'source_failing', 'disk_high', 'recorder_stale'].includes(inc.kind)) {
             actions.push({ op: 'resolve', kind: inc.kind, key, silent: true });
         }
     }
@@ -134,6 +151,7 @@ module.exports = {
     STREAM_DOWN_AFTER_MS,
     STREAM_UP_WITHIN_MS,
     RECORDER_STALE_AFTER_MS,
+    SOURCE_FAILING_AFTER,
     DISK_OPEN_PCT,
     DISK_CLEAR_PCT,
 };

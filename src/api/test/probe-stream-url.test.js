@@ -106,10 +106,45 @@ test('2xx + text/html → not reachable (non-audio content-type)', async () => {
     const request = makeFakeRequest({
         [URL1]: { kind: 'response', status: 200, headers: { 'content-type': 'text/html' } },
     });
-    const r = await probeStreamUrl(URL1, { request });
+    const nothing = async () => { throw Object.assign(new Error('x'), { name: 'Other' }); };
+    const r = await probeStreamUrl(URL1, { request, resolve: nothing });
     assert.strictEqual(r.reachable, false);
     assert.match(r.detail, /not an audio stream/);
     assert.match(r.detail, /text\/html/);
+});
+test('2xx page: the resolver chain finds a stream, it is probed and reported without its URL', async () => {
+    const FOUND = 'https://icast.example.hu/radio1.mp3?token=SECRETSECRETSECRETSECRETSECRET';
+    const request = makeFakeRequest({
+        [URL1]: { kind: 'response', status: 200, headers: { 'content-type': 'text/html' } },
+        [FOUND]: { kind: 'response', status: 200, headers: { 'content-type': 'audio/mpeg' } },
+    });
+    let asked;
+    const r = await probeStreamUrl(URL1, {
+        request, runFfprobe: NOOP_FFPROBE,
+        resolve: async (item) => { asked = item; return { url: FOUND, strategy: 'scan', mode: 'dynamic', tokenised: true, tokenless: { works: false, tried: [] }, candidates: [], notes: [] }; },
+    });
+    assert.strictEqual(asked.kind, 'audio');
+    assert.strictEqual(r.reachable, true);
+    assert.match(r.detail, /found via scan/);
+    assert.strictEqual(r.resolution.strategy, 'scan');
+    assert.strictEqual(r.resolution.streamUrl, 'icast.example.hu/radio1.mp3');
+    assert.ok(!JSON.stringify(r).includes('SECRET'));
+    const failed = await probeStreamUrl(URL1, {
+        request,
+        resolve: async () => { throw Object.assign(new Error('no stream found on page'), { name: 'ResolveError', candidates: [], notes: [] }); },
+    });
+    assert.deepStrictEqual([failed.reachable, failed.detail], [false, 'no stream found on page']);
+});
+test('a plain reachable audio stream reports resolution strategy direct', async () => {
+    const request = makeFakeRequest({ [URL1]: { kind: 'response', status: 200, headers: { 'content-type': 'audio/mpeg' } } });
+    const r = await probeStreamUrl(URL1, { request, runFfprobe: NOOP_FFPROBE });
+    assert.deepStrictEqual([r.resolution.strategy, r.resolution.tokenised], ['direct', false]);
+});
+test('unsupported schemes get a clear message', async () => {
+    for (const u of ['rtmp://h.example/live', 'rtsp://h.example/x', 'mms://h.example/x', 'rtp://h.example:5004']) {
+        await assert.rejects(probeStreamUrl(u), (e) => e instanceof ProbeInputError && /only http and https/.test(e.message));
+    }
+    await assert.rejects(probeStreamUrl('not a url'), (e) => e.message === 'invalid url');
 });
 
 test('404 → not reachable ("server returned HTTP 404")', async () => {

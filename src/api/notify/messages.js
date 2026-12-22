@@ -24,6 +24,9 @@ const messages = {
         names.length === 1
             ? `🟢 Stream ${names[0]} neemt weer op`
             : `🟢 ${names.length} streams nemen weer op:\n${list(names)}`,
+    sourceFailing: (name, failures, reason) =>
+        `🔴 Bron van ${name} mislukt (${failures}x achter elkaar)${reason ? `: ${reason}` : ''}`,
+    sourceRecovered: (name) => `🟢 Bron van ${name} werkt weer`,
     hoursMissing: (names, date, hour) =>
         `⚠️ Uur ontbreekt (${date} ${hour}:00):\n${list(names)}`,
     diskHigh: (pct) => `💾 Schijf is voor ${pct}% vol`,

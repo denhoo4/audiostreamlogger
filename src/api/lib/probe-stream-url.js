@@ -32,14 +32,24 @@ const { execFile } = require('node:child_process');
 const { validateUrl } = require('./validate-stream');
 const { suggestRecording } = require('./codec-detect');
 const { runVideoProbe, VIDEO_PROBE_TIMEOUT_MS } = require('./probe-video');
-const { resolveStreamUrl } = require('./resolvers');
+const { resolveStreamUrl, safeUrlLabel, DASH_DETAIL } = require('./resolvers');
 
-const DASH_DETAIL = 'DASH is not supported, use the HLS (.m3u8) variant';
 
 /** Hard overall timeout for the whole probe (connection + headers). */
 const PROBE_TIMEOUT_MS = 6000;
 /** Max http(s)-only redirect hops, sharing the single overall timeout budget. */
 const MAX_REDIRECTS = 3;
+
+const UNSUPPORTED_SCHEME_DETAIL = 'unsupported URL scheme: only http and https are supported (rtmp, rtsp, mms and rtp are not)';
+/** True for a well-formed URL whose scheme is not http(s) (rtmp://, rtsp://, mms://, ...). */
+function unsupportedScheme(url) {
+    try {
+        const p = new URL(url).protocol;
+        return p !== 'http:' && p !== 'https:';
+    } catch {
+        return false;
+    }
+}
 
 /**
  * Input error for a malformed / non-http(s) URL. The route maps this to a 400
@@ -408,10 +418,35 @@ function isDashUrl(url) {
         return false;
     }
 }
+/** The Test output about how the URL was resolved. Never contains the resolved URL itself. */
+function summarizeResolution(res) {
+    return {
+        strategy: res.strategy || null,
+        mode: res.mode || null,
+        tokenised: typeof res.tokenised === 'boolean' ? res.tokenised : null,
+        tokenless: res.tokenless || { works: null, tried: [] },
+        streamUrl: res.url ? safeUrlLabel(res.url) : null,
+        candidates: Array.isArray(res.candidates) ? res.candidates : [],
+        notes: Array.isArray(res.notes) ? res.notes : [],
+    };
+}
+function failedResolution(err) {
+    return {
+        strategy: null,
+        mode: null,
+        tokenised: null,
+        tokenless: { works: null, tried: [] },
+        streamUrl: null,
+        candidates: Array.isArray(err && err.candidates) ? err.candidates : [],
+        notes: Array.isArray(err && err.notes) ? err.notes : [],
+    };
+}
+const resolveReason = (err) => (err && err.name === 'ResolveError' ? `: ${err.message}` : '');
 /**
- * Test a VIDEO stream: resolve (npo page -> fresh HLS URL), then ffprobe it.
- * The resolved URL is tokenised and is never returned or logged; failures map
- * to short fixed-shape details.
+ * Test a VIDEO stream: resolve through the strategy chain (direct, site registry,
+ * playlist file, page scan; tokenised results are tested without their token),
+ * then ffprobe the result. The resolved URL is tokenised and is never returned or
+ * logged; failures map to short fixed-shape details.
  */
 async function probeVideo(url, { now, source_type, resolver_config, resolve, runVideo }) {
     const finish = (result) => ({
@@ -422,18 +457,17 @@ async function probeVideo(url, { now, source_type, resolver_config, resolve, run
     if (isDashUrl(url)) {
         return finish({ reachable: false, detail: DASH_DETAIL });
     }
-    let target = url;
-    if (source_type && source_type !== 'hls') {
-        try {
-            ({ url: target } = await resolve({ url, source_type, resolver_config: resolver_config || null }));
-        } catch (err) {
-            const reason = err && err.name === 'ResolveError' ? `: ${err.message}` : '';
-            return finish({ reachable: false, detail: `could not resolve the stream${reason}` });
-        }
+    let res;
+    try {
+        res = await resolve({ url, kind: 'video', source_type, resolver_config: resolver_config || null });
+    } catch (err) {
+        const detail = err && err.message === DASH_DETAIL ? DASH_DETAIL : `could not resolve the stream${resolveReason(err)}`;
+        return finish({ reachable: false, detail, resolution: failedResolution(err) });
     }
-    const video = await runVideo(target, now() + VIDEO_PROBE_TIMEOUT_MS);
+    const resolution = summarizeResolution(res);
+    const video = await runVideo(res.url, now() + VIDEO_PROBE_TIMEOUT_MS);
     if (!video) {
-        return finish({ reachable: false, detail: 'no video stream found (ffprobe failed or timed out)' });
+        return finish({ reachable: false, detail: 'no video stream found (ffprobe failed or timed out)', resolution });
     }
     return finish({
         reachable: true,
@@ -441,7 +475,26 @@ async function probeVideo(url, { now, source_type, resolver_config, resolve, run
         detectedCodec: video.audioCodec,
         formatName: 'hls',
         video,
+        resolution,
     });
+}
+async function probeViaResolver(url, first, { resolve, request, runFfprobe, now, source_type, resolver_config }) {
+    let res;
+    try {
+        res = await resolve({ url, kind: 'audio', source_type, resolver_config: resolver_config || null });
+    } catch (err) {
+        const detail = err && err.name === 'ResolveError' ? err.message : first.detail;
+        return { ...first, detail, resolution: failedResolution(err) };
+    }
+    if (!res || !res.url || res.url === url) {
+        return first;
+    }
+    const resolution = summarizeResolution(res);
+    const found = await probeOnce(res.url, request, runFfprobe, now() + PROBE_TIMEOUT_MS, MAX_REDIRECTS);
+    if (!found.reachable) {
+        return { ...found, detail: `found a stream via ${res.strategy}, but it is not reachable: ${found.detail}`, resolution };
+    }
+    return { ...found, detail: `reachable audio stream (found via ${res.strategy})`, resolution };
 }
 /**
  * Probe whether `url` is a reachable audio stream and, on a terminal 2xx,
@@ -469,19 +522,26 @@ async function probeStreamUrl(
         kind,
         source_type,
         resolver_config,
-        resolve = resolveStreamUrl,
+        resolve = (item) => resolveStreamUrl(item, { forceProbe: true }),
         runVideo = runVideoProbe,
     } = {}
 ) {
     const invalid = validateUrl(url);
     if (invalid) {
-        throw new ProbeInputError(invalid.error);
+        throw new ProbeInputError(unsupportedScheme(url) ? UNSUPPORTED_SCHEME_DETAIL : invalid.error);
     }
     if (kind === 'video') {
         return probeVideo(url, { now, source_type, resolver_config, resolve, runVideo });
     }
     const deadline = now() + PROBE_TIMEOUT_MS;
-    const result = await probeOnce(url, request, runFfprobe, deadline, MAX_REDIRECTS);
+    let result = await probeOnce(url, request, runFfprobe, deadline, MAX_REDIRECTS);
+    // A 2xx answer that is not an audio stream may be a page or a playlist file
+    // (.pls/.m3u/.asx/.xspf): run the resolver chain and probe what it finds.
+    if (!result.reachable && typeof result.status === 'number' && result.status >= 200 && result.status < 300) {
+        result = await probeViaResolver(url, result, { resolve, request, runFfprobe, now, source_type, resolver_config });
+    } else if (result.reachable) {
+        result = { ...result, resolution: summarizeResolution({ url, strategy: 'direct', mode: 'direct', tokenised: false, candidates: [], notes: [] }) };
+    }
 
     // Backfill the detection contract on EVERY branch so the shape is stable.
     const detectedCodec =

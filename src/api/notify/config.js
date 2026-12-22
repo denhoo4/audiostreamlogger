@@ -10,6 +10,7 @@ const TELEGRAM_TOKEN_RE = /^\d+:[A-Za-z0-9_-]{20,}$/;
 const TELEGRAM_CHAT_ID_RE = /^-?\d+$/;
 const TELEGRAM_EVENT_KEYS = [
     'stream_down',
+    'source_failing',
     'hour_missing',
     'disk_high',
     'job_failed',

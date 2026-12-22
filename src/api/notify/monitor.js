@@ -15,6 +15,7 @@ const { readTelegramConfig } = require('./config');
 const { sendTelegram, defaultHttpClient } = require('./telegram');
 const { evaluate } = require('./evaluate');
 const { messages } = require('./messages');
+const { stateFor } = require('../lib/resolvers/state');
 
 const TICK_MS = 60 * 1000;
 const HOUR_MS = 60 * 60 * 1000;
@@ -70,19 +71,25 @@ function collectState(deps, cfg) {
     // cannot raise a false stream_down.
     const rows = db
         .prepare(
-            `SELECT s.folder, s.name, s.created_at,
+            `SELECT s.folder, s.name, s.created_at, s.url, s.kind, s.resolver_state,
                     CASE WHEN s.kind = 'video'
                          THEN COALESCE((SELECT d.folder FROM streams d WHERE d.derived_from = s.id LIMIT 1), s.folder || '-audio')
                          ELSE s.folder END AS activity_folder
                FROM streams s WHERE s.derived_from IS NULL ORDER BY s.sort_order, s.id`
         )
         .all();
-    const streams = rows.map((r) => ({
+    const streams = rows.map((r) => {
+        // Failure counter of the recorder, valid only for the stream's current URL.
+        const rs = stateFor(r.resolver_state, { url: r.url, kind: r.kind });
+        return {
+        failures: rs ? rs.failures || 0 : 0,
+        lastError: rs && rs.lastError ? rs.lastError : null,
         folder: r.folder,
         name: r.name,
         activityFolder: r.activity_folder,
         createdAtMs: Date.parse(`${String(r.created_at).replace(' ', 'T')}Z`) || null,
-    }));
+        };
+    });
 
     const lastActivityMs = {};
     for (const st of streams) {
@@ -184,6 +191,12 @@ async function runOnce(deps) {
     if (downs.length) batches.push({ text: messages.streamsDown(downs.map((a) => a.name)), actions: downs });
     const ups = names('resolve', 'stream_down');
     if (ups.length) batches.push({ text: messages.streamsRecovered(ups.map((a) => a.name)), actions: ups });
+    for (const a of names('open', 'source_failing')) {
+        batches.push({ text: messages.sourceFailing(a.name, a.failures, a.reason), actions: [a] });
+    }
+    for (const a of names('resolve', 'source_failing')) {
+        batches.push({ text: messages.sourceRecovered(a.name), actions: [a] });
+    }
     const missing = names('open', 'hour_missing');
     if (missing.length) {
         batches.push({

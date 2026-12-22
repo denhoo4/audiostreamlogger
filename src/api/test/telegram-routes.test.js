@@ -82,7 +82,7 @@ test('GET defaults: not configured, all events on', async () => {
         chat_id: '',
         token_set: false,
         token_hint: '',
-        events: { stream_down: true, hour_missing: true, disk_high: true, job_failed: true, recorder_stale: true },
+        events: { stream_down: true, source_failing: true, hour_missing: true, disk_high: true, job_failed: true, recorder_stale: true },
     });
 });
 

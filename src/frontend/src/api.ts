@@ -915,8 +915,22 @@ export interface VideoProbeSummary {
   browserPlayable?: boolean;
   warnings?: string[];
 }
+/** How the Test resolved the URL; the stream URL is redacted (host + path), never the real one. */
+export interface StreamResolution {
+  strategy: "direct" | "npo" | "scan" | "playlist" | null;
+  mode: "direct" | "tokenless" | "dynamic" | null;
+  tokenised: boolean | null;
+  tokenless: {
+    works: boolean | null;
+    tried: { label: string; ok: boolean; reason: string }[];
+  };
+  streamUrl: string | null;
+  candidates: { label: string; source: string; accepted: boolean; reason: string }[];
+  notes: string[];
+}
 export interface StreamTestResult {
   video?: VideoProbeSummary;
+  resolution?: StreamResolution;
   reachable: boolean;
   status?: number;
   contentType?: string;
@@ -1171,6 +1185,7 @@ export async function getStorageEstimate(): Promise<StorageEstimateResponse> {
 
 export const TELEGRAM_EVENT_KEYS = [
   "stream_down",
+  "source_failing",
   "hour_missing",
   "disk_high",
   "job_failed",
