@@ -92,7 +92,23 @@ await page.waitForFunction(() => {
     return r && !r.disabled;
 }, null, { timeout: 30000 });
 pass('Video radio enabled for a final hour');
-await page.waitForSelector('#waveform canvas, #waveform div', { timeout: 30000 });
+page.on('pageerror', (e) => console.log(`INFO: pageerror ${String(e.message).slice(0, 200)}`));
+page.on('console', (m) => { if (m.type() === 'error') console.log(`INFO: console.error ${m.text().slice(0, 200)}`); });
+// The app opens a final hour with a video in VIDEO mode (default); this script starts from audio.
+// Wait until the mode has settled (the default switch to video can land a moment after load).
+await page.waitForTimeout(2000);
+if (await page.evaluate(() => { const v = document.querySelector('#videoPlayer'); return !!v && getComputedStyle(v).display !== 'none'; })) {
+    await page.evaluate(() => document.querySelector('#videoPlayer').pause());
+    await clickMode('audio');
+    await page.waitForFunction(() => getComputedStyle(document.querySelector('#videoPlayer')).display === 'none', null, { timeout: 15000 });
+}
+try {
+    await page.waitForSelector('#waveform canvas, #waveform div', { timeout: 30000 });
+} catch (e) {
+    await shot('00-waveform-timeout').catch(() => {});
+    console.log(`INFO: waveform html: ${(await page.evaluate(() => document.querySelector('#waveform')?.outerHTML?.slice(0, 600)))}`);
+    throw e;
+}
 await page.waitForTimeout(1500);
 
 // The wavesurfer media element is the one with a src.
