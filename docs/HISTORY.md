@@ -474,3 +474,30 @@ retention. The work ran in phases on a local branch (production deploys on push)
   because audio first and a click was the complaint. Live and unfinished hours stay in
   audio. Only a Load click arms this, so the 30 s re-poll never pulls a user out of
   audio they are listening to.
+## Type column, kind conversion, generic URL resolver (2026-10-23, branch `feature/streams-convert-resolver`, not pushed)
+The user did not want a source-type distinction in the dashboard (NPO needed a
+special type), wanted to turn a stream from audio into video and back without
+delete and re-add, wanted video rows laid out like audio rows with a Type column,
+and wanted the system to find the stream URL on a page itself, check whether a token
+is really needed, and otherwise fetch a fresh URL every hour.
+- **Type column and unified rows.** `Audio` / `Video + Audio`; the derived
+  audio sub-row is gone from the Streams table (Health folds it into its parent).
+- **Kind conversion.** A mutation in the inline editor. Audio to video is refused
+  unless the Test probe finds video. Past hours stay untouched, the folder stays,
+  the new kind starts at the next hour; `recordings.media_type` makes mixed history
+  work in the player. Rejected: moving or re-encoding history, a second stream row
+  per conversion.
+- **One resolver instead of source types.** Chain: direct, NPO registry, playlist
+  files, generic page scan; token test with a cached tokenless URL or a dynamic
+  re-resolve at every attempt; `source_type` kept for old rows. Decisions from the
+  research report: keep the Radio 538 direct URL, BBC audio only (no BBC video
+  resolver), no headless browser, alert after 3 failures. The DASH message and the
+  failing-source backoff chores were closed on the way.
+- **SSRF guard.** The resolver fetches user-supplied pages, so it got a guard in api
+  and recorder (DNS vetting, pinned connect, redirect re-check, caps), and
+  `ALLOW_PRIVATE_SOURCE_HOSTS` so the isolated e2e can use local fixture servers.
+- **Backoff and alert.** 1, 2, 5, 10 minute start backoff for audio and video and a
+  Telegram `source_failing` alert after 3 failures plus a recovery message.
+- **Verification state.** Unit suites and image builds passed; real-network
+  checks (NPO 3FM, Radio 538, 538.nl, radio1.hu) and the isolated-stack run are
+  reported in `.agents/tasks/streams-convert-resolver-2026-10-23/`.

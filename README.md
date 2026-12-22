@@ -95,8 +95,8 @@ changed: see the selective-restart cronjob in [docs/HANDOVER.md](docs/HANDOVER.m
 
 ## Adding streams
 
-In `/settings` -> **Streams** add a stream: country, display name, stream URL,
-and the recording codec (`mp3`, `opus`, `aac`, `flac`, with a bitrate or bit
+In `/settings` -> **Streams** add a stream: country, display name, one URL field,
+the type (**Audio** or **Video + Audio**) and, for audio, the recording codec (`mp3`, `opus`, `aac`, `flac`, with a bitrate or bit
 depth). The folder name is derived from the display name for new streams. Use the
 **Test** button first: it checks that the URL answers like audio and, when it
 can, detects the source codec and suggests a matching setting. Optionally give

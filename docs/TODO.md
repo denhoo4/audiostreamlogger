@@ -175,6 +175,19 @@ content type would only make the Test misleading. Workaround: use the HLS varian
 - [ ] Restarting the worker mid-job fails that job ("worker restarted mid-job"); the
       next scheduled run catches up (shutdown waits up to 10 s first).
 
+- [ ] Resolver follow-ups (branch `feature/streams-convert-resolver`): the audio
+      Test request `probeOnce` is not SSRF-guarded (admin only); a directly typed
+      `.m3u8` or audio-extension URL skips the guard by design; the audio sniff fails
+      open (the typed URL is used when it cannot be read); a directly typed tokenised
+      URL that does not work tokenless is used as typed and cannot be refreshed;
+      `ALLOW_PRIVATE_SOURCE_HOSTS` must stay empty in production; no headless browser
+      (JavaScript-only sites, DRM), no BBC video resolver; `source_type` is legacy
+      and could be dropped in a later migration.
+- [ ] Kind conversion limits: it takes effect at the next hour (if the old kind wrote
+      the current hour and its ffmpeg dies, the new kind waits one more hour); a
+      `source_type=npo` stream cannot be converted video to audio until it is
+      re-saved with a plain URL; real ffmpeg recordings across a conversion and the
+      old-schema migration were only unit-tested in F2.
 - [ ] Video logger (branch `feature/video-logger`, local only, not pushed).
       Done: spike with the real 3FM stream, data model and API, recorder, worker
       `videofinalize`, frontend switch and download, isolated-stack tooling
@@ -185,9 +198,9 @@ content type would only make the Test misleading. Workaround: use the HLS varian
       Chromium, audio regression (report:
       `.agents/tasks/video-logger-2026-10-23/e2e-report.md`). Open: no late-start
       fallback when the stream is down at the hour boundary, a merged derived audio
-      hour with several parts is capped at `KEEP_MINUTES`, the Video option needs a
-      new Load after the hour is finalised (fixed on `main`: the player now re-checks every 30 s until the
-      hour is final), `./video` is created root-owned on first
+      hour with several parts is capped at `KEEP_MINUTES`, (the Video option
+      needs a new Load after the hour is finalised: fixed, the player re-checks every
+      30 s), `./video` is created root-owned on first
       `up`, a non-zero `av_offset_ms` is only covered by unit tests (3FM gives 0),
       the Matroska muxer adds `encoder=Lavf` and `DURATION` tags, nginx serves
       `.mkv`/`.aac` as `application/octet-stream`, 6 `notify-monitor` test
@@ -195,6 +208,11 @@ content type would only make the Test misleading. Workaround: use the HLS varian
       [VIDEO-LOGGER-PROPOSAL.md](VIDEO-LOGGER-PROPOSAL.md); spike:
       [VIDEO-LOGGER-SPIKE.md](VIDEO-LOGGER-SPIKE.md).
 ## Recently done
+- 2026-10-23 (branch `feature/streams-convert-resolver`, not pushed): Streams
+  Type column without a companion row, audio/video kind conversion, generic URL
+  resolver (direct, NPO, playlist files, page scan, token handling, SSRF guard),
+  start backoff and the `source_failing` Telegram alert; closes the DASH message
+  (item 10) and the failing-source backoff chores. See HISTORY.
 - 2026-10-23 (branch `fix/delete-running-video-default`, not pushed): a stream that is
   recording can be deleted (the recorder stops its ffmpeg within about 5 s, the
   running hour is lost, the dialog warns about it), and a video stream opens in the
