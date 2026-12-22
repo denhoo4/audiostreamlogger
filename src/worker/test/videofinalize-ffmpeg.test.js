@@ -88,3 +88,201 @@ test('an .mkv keeps its source stream tags through the cut and two parts are joi
     assert.strictEqual(db.prepare("SELECT segment_count FROM recordings WHERE hour='09'").get().segment_count, 1);
     assert.ok(fs.readdirSync(dir).every((n) => !n.startsWith('.trim-tmp-')));
 });
+
+// ---- MP4 (fragmented recorder output -> one regular faststart .mp4) ----
+const { needsFaststart } = require('../handlers/mp4-layout');
+const { spawn } = require('node:child_process');
+// The recorder's exact output options for h264 + aac (src/recorder/video-options.js).
+const FRAG_OPTS = [
+    '-map', '0', '-c', 'copy', '-map_metadata', '0', '-fflags', '+bitexact', '-bsf:a', 'aac_adtstoasc',
+    '-movflags', '+frag_keyframe+empty_moov+delay_moov+default_base_moof', '-flush_packets', '1', '-f', 'mp4',
+];
+const TS_ARGS = (seconds, extra = []) => [
+    '-y', '-v', 'error',
+    '-f', 'lavfi', '-i', `testsrc=size=320x180:rate=25:duration=${seconds}`,
+    '-f', 'lavfi', '-i', `sine=frequency=440:duration=${seconds}`,
+    '-c:v', 'libx264', '-preset', 'ultrafast', '-g', '25', '-pix_fmt', 'yuv420p', '-c:a', 'aac', ...extra,
+    '-f', 'mpegts',
+];
+/** HLS-like MPEG-TS (ADTS aac). `jump` seconds: a second segment whose timestamps leap forward (discontinuity). */
+function genTs(out, seconds, jump = null) {
+    if (jump === null) {
+        execFileSync('ffmpeg', [...TS_ARGS(seconds), out]);
+        return;
+    }
+    const first = Math.floor(seconds * 0.6);
+    execFileSync('ffmpeg', [...TS_ARGS(first), `${out}.a`]);
+    execFileSync('ffmpeg', [...TS_ARGS(seconds - first, ['-output_ts_offset', String(jump)]), `${out}.b`]);
+    fs.writeFileSync(out, Buffer.concat([fs.readFileSync(`${out}.a`), fs.readFileSync(`${out}.b`)]));
+    fs.rmSync(`${out}.a`);
+    fs.rmSync(`${out}.b`);
+}
+/** Record `src` into a fragmented mp4 like the recorder does. killAfterMs: real-time input, SIGKILL mid-write. */
+function recordFrag(src, out, killAfterMs = null) {
+    if (killAfterMs === null) {
+        execFileSync('ffmpeg', ['-y', '-v', 'error', '-i', src, ...FRAG_OPTS, out]);
+        return Promise.resolve();
+    }
+    return new Promise((resolve) => {
+        const p = spawn('ffmpeg', ['-y', '-v', 'error', '-re', '-i', src, ...FRAG_OPTS, out], { stdio: 'ignore' });
+        p.on('exit', () => resolve());
+        setTimeout(() => p.kill('SIGKILL'), killAfterMs);
+    });
+}
+const decodeErrors = (f) => spawnSync('ffmpeg', ['-v', 'error', '-i', f, '-f', 'null', '-']).stderr.toString().trim();
+function packetTimes(f, sel) {
+    const out = execFileSync('ffprobe', ['-v', 'error', '-select_streams', sel, '-show_entries', 'packet=dts_time', '-of', 'csv=p=0', f]).toString();
+    return out.split('\n').filter(Boolean).map(Number);
+}
+function assertMonotonic(f, label) {
+    for (const sel of ['v:0', 'a:0']) {
+        const t = packetTimes(f, sel);
+        assert.ok(t.length > 10, `${label} ${sel}: packets`);
+        for (let i = 1; i < t.length; i++) {
+            assert.ok(t[i] > t[i - 1], `${label} ${sel}: dts not strictly increasing at ${i} (${t[i - 1]} -> ${t[i]})`);
+        }
+    }
+}
+function assertSync(f, label) {
+    const s = probe(f, 'stream=codec_type,start_time,duration').streams;
+    const v = s.find((x) => x.codec_type === 'video');
+    const a = s.find((x) => x.codec_type === 'audio');
+    assert.ok(Math.abs(Number(v.start_time) - Number(a.start_time)) < 0.2, `${label}: start ${v.start_time} vs ${a.start_time}`);
+    // Matroska has no per-stream duration: compare the last packet times instead.
+    const vEnd = packetTimes(f, 'v:0').pop();
+    const aEnd = packetTimes(f, 'a:0').pop();
+    assert.ok(Math.abs(vEnd - aEnd) < 0.5, `${label}: last packet ${vEnd} vs ${aEnd}`);
+}
+function assertRegularMp4(f, label) {
+    assert.strictEqual(needsFaststart(f), false, `${label}: still fragmented / moov after mdat`);
+    const boxes = [];
+    const buf = fs.readFileSync(f);
+    for (let p = 0; p + 8 <= buf.length; ) {
+        boxes.push(buf.toString('latin1', p + 4, p + 8));
+        p += buf.readUInt32BE(p) || buf.length;
+    }
+    assert.ok(boxes.indexOf('moov') !== -1 && boxes.indexOf('moov') < boxes.indexOf('mdat'), `${label}: boxes ${boxes}`);
+    assert.ok(!boxes.includes('moof'), `${label}: has moof`);
+    assert.strictEqual(decodeErrors(f), '', `${label}: decode errors`);
+}
+const dummyNext = (dir, hour) => fs.writeFileSync(path.join(dir, `tv-2026-10-23-${hour}.mkv`), 'next hour exists');
+const duration = (f) => Number(probe(f, 'format=duration').format.duration);
+
+test('needsFaststart tells a fragmented recorder mp4 from a faststart one', { skip }, () => {
+    const dir = fs.mkdtempSync(path.join(tmp, 'frag-'));
+    genTs(path.join(dir, 's.ts'), 6);
+    recordFrag(path.join(dir, 's.ts'), path.join(dir, 'frag.mp4'));
+    assert.strictEqual(needsFaststart(path.join(dir, 'frag.mp4')), true);
+    execFileSync('ffmpeg', ['-y', '-v', 'error', '-i', path.join(dir, 'frag.mp4'), '-c', 'copy', '-movflags', '+faststart', path.join(dir, 'fast.mp4')]);
+    assert.strictEqual(needsFaststart(path.join(dir, 'fast.mp4')), false);
+    execFileSync('ffmpeg', ['-y', '-v', 'error', '-i', path.join(dir, 'frag.mp4'), '-c', 'copy', path.join(dir, 'tail.mp4')]);
+    assert.strictEqual(needsFaststart(path.join(dir, 'tail.mp4')), true, 'moov after mdat');
+});
+
+test('a 63 s fragmented .mp4 with a timestamp jump is trimmed to ~60 s and becomes one faststart .mp4', { skip }, async () => {
+    const dir = path.join(videoDir, 'tv');
+    const stamp = '2026-10-23-01';
+    dummyNext(dir, '02');
+    const src = path.join(tmp, 'disc.ts');
+    genTs(src, 63, 100); // 38 s, then a 100 s leap in the timestamps
+    recordFrag(src, path.join(dir, `tv-${stamp}.mp4`));
+    assert.strictEqual(needsFaststart(path.join(dir, `tv-${stamp}.mp4`)), true);
+    const srcDur = duration(path.join(dir, `tv-${stamp}.mp4`));
+    assert.ok(Math.abs(srcDur - 63) < 1.5, `the recorder-side remux closes the jump: ${srcDur}`);
+    const out = await run();
+    const f = path.join(dir, `tv-${stamp}.mp4`);
+    assert.ok(fs.existsSync(f), out);
+    assert.match(out, /Trimmed tv-2026-10-23-01\.mp4 to 60s/);
+    assert.ok(Math.abs(duration(f) - 60) <= 2.5, `duration ${duration(f)}`);
+    assertRegularMp4(f, 'trimmed');
+    assertMonotonic(f, 'trimmed');
+    assertSync(f, 'trimmed');
+    assert.ok(fs.readdirSync(dir).every((n) => !n.startsWith('.trim-tmp-')));
+    const r = db.prepare("SELECT * FROM recordings WHERE hour='01'").get();
+    assert.strictEqual(r.file_path, `tv/tv-${stamp}.mp4`);
+    assert.strictEqual(r.size_bytes, fs.statSync(f).size);
+    assert.ok(r.av_offset_ms >= 0 && r.av_offset_ms < 200);
+    // Audio companion: stream copy of the aac track, aligned with the video, decodes clean.
+    const aac = path.join(audioDir, 'tv-audio', `tv-audio-${stamp}.aac`);
+    assert.ok(fs.existsSync(aac), out);
+    assert.strictEqual(decodeErrors(aac), '');
+    assert.ok(Math.abs(duration(aac) - duration(f)) < 0.6, `audio ${duration(aac)} vs video ${duration(f)}`);
+    // A second run leaves the finished file alone (idempotent).
+    const before = fs.statSync(f);
+    const again = await run();
+    assert.match(again, /unchanged/);
+    assert.strictEqual(fs.statSync(f).mtimeMs, before.mtimeMs);
+});
+
+test('a SIGKILLed fragmented part plus .part2.mp4 are joined into one faststart .mp4', { skip }, async () => {
+    const dir = path.join(videoDir, 'tv');
+    const stamp = '2026-10-23-03';
+    dummyNext(dir, '04');
+    const s1 = path.join(tmp, 'p1.ts');
+    const s2 = path.join(tmp, 'p2.ts');
+    genTs(s1, 20);
+    genTs(s2, 10);
+    const p1 = path.join(dir, `tv-${stamp}.mp4`);
+    const p2 = path.join(dir, `tv-${stamp}.part2.mp4`);
+    await recordFrag(s1, p1, 5000);
+    recordFrag(s2, p2);
+    const d1 = duration(p1);
+    const d2 = duration(p2);
+    assert.ok(d1 > 1 && d1 < 19, `killed part is readable: ${d1}`);
+    const out = await run();
+    const f = path.join(dir, `tv-${stamp}.mp4`);
+    assert.ok(fs.existsSync(f), out);
+    assert.ok(!fs.existsSync(p2));
+    assert.ok(Math.abs(duration(f) - (d1 + d2)) < 1, `joined ${duration(f)} vs ${d1}+${d2}`);
+    assertRegularMp4(f, 'joined');
+    assertMonotonic(f, 'joined');
+    assertSync(f, 'joined');
+    assert.strictEqual(db.prepare("SELECT segment_count FROM recordings WHERE hour='03'").get().segment_count, 1);
+    assert.strictEqual(decodeErrors(path.join(audioDir, 'tv-audio', `tv-audio-${stamp}.aac`)), '');
+});
+
+test('an hour that mixes an .mkv part with a .part2.mp4 becomes one .mkv', { skip }, async () => {
+    const dir = path.join(videoDir, 'tv');
+    const stamp = '2026-10-23-05';
+    dummyNext(dir, '06');
+    const s = path.join(tmp, 'mix.ts');
+    genTs(s, 10);
+    execFileSync('ffmpeg', ['-y', '-v', 'error', '-i', s, '-map', '0', '-c', 'copy', path.join(dir, `tv-${stamp}.mkv`)]);
+    recordFrag(s, path.join(dir, `tv-${stamp}.part2.mp4`));
+    const out = await run();
+    assert.ok(fs.existsSync(path.join(dir, `tv-${stamp}.mkv`)), out);
+    assert.ok(!fs.existsSync(path.join(dir, `tv-${stamp}.part2.mp4`)));
+    assert.ok(!fs.existsSync(path.join(dir, `tv-${stamp}.mp4`)));
+    assert.ok(Math.abs(duration(path.join(dir, `tv-${stamp}.mkv`)) - 20) < 1.5);
+    assert.strictEqual(decodeErrors(path.join(dir, `tv-${stamp}.mkv`)), '');
+    assertMonotonic(path.join(dir, `tv-${stamp}.mkv`), 'mixed');
+    assertSync(path.join(dir, `tv-${stamp}.mkv`), 'mixed');
+});
+
+test('an old single .mkv hour is left untouched', { skip }, async () => {
+    const dir = path.join(videoDir, 'tv');
+    const stamp = '2026-10-23-07';
+    dummyNext(dir, '08');
+    const f = path.join(dir, `tv-${stamp}.mkv`);
+    genTs(path.join(tmp, 'old.ts'), 8);
+    execFileSync('ffmpeg', ['-y', '-v', 'error', '-i', path.join(tmp, 'old.ts'), '-map', '0', '-c', 'copy', f]);
+    const bytes = fs.readFileSync(f);
+    const out = await run();
+    assert.ok(fs.readFileSync(f).equals(bytes), out);
+    assert.ok(!fs.existsSync(path.join(dir, `tv-${stamp}.mp4`)));
+});
+
+test('mp4 keeps the source stream language tag and adds no format encoder tag', { skip }, async () => {
+    const dir = path.join(videoDir, 'tv');
+    // A closed slot of the previous day, with its next hour present (no keep-full fallback).
+    const day = '2026-10-22-09';
+    fs.writeFileSync(path.join(dir, 'tv-2026-10-22-10.mkv'), 'next hour exists');
+    genTs(path.join(tmp, 'tag.ts'), 8, null);
+    execFileSync('ffmpeg', ['-y', '-v', 'error', '-i', path.join(tmp, 'tag.ts'), '-map', '0', '-c', 'copy', '-metadata:s:a:0', 'language=nld', '-bsf:a', 'aac_adtstoasc', '-movflags', '+frag_keyframe+empty_moov+delay_moov+default_base_moof', '-flush_packets', '1', '-f', 'mp4', path.join(dir, `tv-${day}.mp4`)]);
+    await run();
+    const f = path.join(dir, `tv-${day}.mp4`);
+    const info = probe(f, 'format_tags:stream=codec_type:stream_tags');
+    assert.ok(info.streams.some((s) => s.codec_type === 'audio' && s.tags && s.tags.language === 'nld'));
+    assert.strictEqual(info.format.tags && info.format.tags.encoder, undefined);
+    assertRegularMp4(f, 'tags');
+});

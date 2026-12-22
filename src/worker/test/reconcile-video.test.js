@@ -97,3 +97,17 @@ test('a video row whose file is gone from an existing video dir is removed', () 
     reconcile.runReconcile(db);
     assert.strictEqual(rows().length, 0);
 });
+
+test('a mixed .mkv / .mp4 folder: one row per slot, .partN.mp4 counts as a part, file_path keeps the real ext', () => {
+    put('tv-2020-01-01-00.mkv');
+    put('tv-2020-01-01-01.mp4');
+    put('tv-2020-01-01-02.mkv');
+    put('tv-2020-01-01-02.part2.mp4');
+    const out = reconcile.runReconcile(db);
+    const r = rows();
+    assert.strictEqual(r.length, 3);
+    assert.match(out, /3 added/);
+    assert.ok(r.some((x) => x.hour === '01' && x.file_path.endsWith('.mp4')));
+    assert.ok(r.some((x) => x.hour === '00' && x.file_path.endsWith('.mkv')));
+    assert.strictEqual(r.find((x) => x.hour === '02').segment_count, 2);
+});

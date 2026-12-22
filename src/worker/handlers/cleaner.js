@@ -155,7 +155,7 @@ function removeRecordingRow(db, dir, fileName, log, counters) {
     }
     const folder = path.basename(dir);
     try {
-        // One row covers every segment of the hour (`.mkv`, `.part2.mkv`, ...).
+        // One row covers every segment of the hour (`.mkv`/`.mp4`, `.partN.<ext>`).
         // Keep it while any segment of the same hour is still on disk, so a
         // surviving file never becomes invisible orphan in the UI.
         if (hourHasFiles(dir, parts.stamp)) {

@@ -6,12 +6,16 @@
  * metadata kept):
  *  - several parts (<folder>-<stamp>.partN.<ext>) are joined with the concat
  *    demuxer ONLY when video codec/size and the audio codec of every part
- *    match; otherwise the parts are left untouched and reported;
+ *    match; otherwise the parts are left untouched and reported. For an .mkv
+ *    output an .mp4 part is remuxed to a transient .mkv first (concat keeps
+ *    the first file's time base);
  *  - a recording longer than KEEP_MINUTES + 2 s is cut to KEEP_MINUTES, unless
  *    the keep-63 fallback applies (the next hour started but has no file);
- *  - a legacy .ts becomes .mp4 (+faststart) when every stream is mp4 compatible,
- *    else .mkv. A recorder .mkv stays .mkv (an mp4 remux would drop the source
- *    stream tags, see docs/VIDEO-LOGGER-SPIKE.md);
+ *  - the recorder's fragmented .mp4 is remuxed once to a regular .mp4 with
+ *    +faststart (moov before mdat); a legacy .ts becomes .mp4 when every stream
+ *    is mp4 compatible, else .mkv. A recorder .mkv (older hours, or the codec
+ *    fallback) stays .mkv, and an hour that mixes .mkv with .mp4 parts becomes
+ *    one .mkv (mixed history, no mp4 remux of old hours);
  *  - the recordings row gets file_path, duration, size, width, height,
  *    video_codec and av_offset_ms; streams.video_container is updated;
  *  - when the derived audio hour is missing it is extracted from the final video.
@@ -35,6 +39,7 @@ const { withBusyRetry } = require('../db');
 const { AUDIO_DIR, VIDEO_DIR } = require('./paths');
 const { parseWindow, isHourClosed, shouldKeepFull, nextStamp } = require('../hour-window');
 const { TRIM_TMP_PREFIX } = require('./trim-hour');
+const { needsFaststart } = require('./mp4-layout');
 
 // Cut only above keep + this many seconds (the user accepts a few seconds either way).
 const TRIM_TOLERANCE_SECONDS = 2;
@@ -89,6 +94,11 @@ function sameShape(a, b) {
 }
 
 function chooseContainer(sources, info) {
+    // Recorder output: every source mp4 -> mp4. Any mkv source (old hour, or the
+    // deploy-boundary hour .mkv + .part2.mp4) -> mkv, which holds both.
+    if (sources.every((s) => s.ext === '.mp4')) {
+        return 'mp4';
+    }
     const legacyTs = sources.every((s) => s.ext === '.ts');
     const compatible =
         MP4_VIDEO_CODECS.has(info.video.codec) &&
@@ -157,7 +167,8 @@ async function finalizeHour(ctx, folder, stamp, files, names) {
     if (sources.length === 1 && sources[0].ext !== '.ts') {
         const f = sources[0];
         const stat = fs.statSync(path.join(folderPath, f.name));
-        const measured = row && row.av_offset_ms !== null && row.av_offset_ms !== undefined && row.size_bytes === stat.size;
+        const fragmented = f.ext === '.mp4' && needsFaststart(path.join(folderPath, f.name));
+        const measured = !fragmented && row && row.av_offset_ms !== null && row.av_offset_ms !== undefined && row.size_bytes === stat.size;
         if (measured && (row.duration_seconds <= limit || keepFull)) {
             counters.skipped += 1;
             return { final: f, ext: f.ext };
@@ -189,7 +200,13 @@ async function finalizeHour(ctx, folder, stamp, files, names) {
 
     const sumDuration = infos.every((i) => i.duration !== null) ? infos.reduce((t, i) => t + i.duration, 0) : null;
     const cut = !keepFull && sumDuration !== null && sumDuration > limit ? keepSeconds : null;
-    const needsWork = sources.length > 1 || sources[0].ext === '.ts' || sources[0].part !== 1 || cut !== null || sumDuration === null;
+    const needsWork =
+        sources.length > 1 ||
+        sources[0].ext === '.ts' ||
+        sources[0].part !== 1 ||
+        cut !== null ||
+        sumDuration === null ||
+        (sources[0].ext === '.mp4' && needsFaststart(path.join(folderPath, sources[0].name)));
     // Untouched files keep their name; remuxed ones get the chosen container.
     const container = needsWork ? chooseContainer(sources, infos[0]) : sources[0].ext.slice(1);
     const finalName = needsWork ? `${folder}-${stamp}.${container}` : sources[0].name;
@@ -198,11 +215,28 @@ async function finalizeHour(ctx, folder, stamp, files, names) {
     if (needsWork) {
         const tmp = path.join(folderPath, `${TRIM_TMP_PREFIX}${finalName}`);
         let listPath = null;
+        const pre = [];
         try {
             if (sources.length > 1) {
+                // The concat demuxer keeps the first file's time base, so an .mp4 part
+                // (1/90000) joined into an .mkv (1/1000) gets its timestamps scaled
+                // wrong (measured: 10 s became 30 min). Remux such a part to a
+                // transient .mkv first (stream copy), then join.
+                const inputs = [];
+                for (const [i, s] of sources.entries()) {
+                    const p = path.join(folderPath, s.name);
+                    if (container === 'mkv' && s.ext === '.mp4') {
+                        const mkvPart = path.join(folderPath, `${TRIM_TMP_PREFIX}pre${i}-${stamp}.mkv`);
+                        pre.push(mkvPart);
+                        await exec('ffmpeg', ffmpegVideoFinalizeArgs(p, mkvPart, { container: 'mkv' }));
+                        inputs.push(mkvPart);
+                    } else {
+                        inputs.push(p);
+                    }
+                }
                 listPath = path.join(folderPath, `${TRIM_TMP_PREFIX}list-${stamp}.txt`);
-                const list = sources
-                    .map((s) => `file '${path.join(folderPath, s.name).replace(/'/g, "'\\''")}'`)
+                const list = inputs
+                    .map((p) => `file '${p.replace(/'/g, "'\\''")}'`)
                     .join('\n');
                 fs.writeFileSync(listPath, `${list}\n`);
                 await exec('ffmpeg', ffmpegConcatArgs(listPath, tmp, { keepSeconds: cut, container }));
@@ -225,6 +259,9 @@ async function finalizeHour(ctx, folder, stamp, files, names) {
         } finally {
             if (listPath) {
                 fs.rmSync(listPath, { force: true });
+            }
+            for (const p of pre) {
+                fs.rmSync(p, { force: true });
             }
         }
         // The new file is in place: drop every source that is not the final file itself.
