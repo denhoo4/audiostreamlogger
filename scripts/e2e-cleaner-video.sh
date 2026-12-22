@@ -43,8 +43,8 @@ KEEP_MINUTES=1
 ENV
 chmod 600 "$ROOT/.env"
 # Same override pattern as docker-compose.videotest.yml, with this project's paths.
-sed -e "s#/tmp/asl-videotest/#/tmp/asl-videotest-clean/#g" "$REPO/docker-compose.videotest.yml" > "$ROOT/override.yml"
-grep -q "/tmp/asl-videotest/" "$ROOT/override.yml" && fail "override still points at asl-videotest"
+sed -e "s#\${VIDEOTEST_ROOT:-/tmp/asl-videotest}/#/tmp/asl-videotest-clean/#g" "$REPO/docker-compose.videotest.yml" > "$ROOT/override.yml"
+grep -q "asl-videotest}/" "$ROOT/override.yml" && fail "override still points at asl-videotest"
 COMPOSE=(docker compose -p "$PROJECT" --env-file "$ROOT/.env" -f "$REPO/docker-compose.yml" -f "$ROOT/override.yml")
 RESULT=1
 teardown() {

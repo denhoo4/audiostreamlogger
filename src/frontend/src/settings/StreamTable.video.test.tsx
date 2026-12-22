@@ -146,6 +146,15 @@ describe("StreamTable video streams", () => {
     expect(screen.queryByLabelText("Source type")).not.toBeInTheDocument();
   });
 
+  it("shows the mp4 container of a new video stream", async () => {
+    getStreams.mockResolvedValue([
+      { ...VIDEO_ROW, video_container: "mp4", probe_json: { ...(VIDEO_ROW.probe_json as object), container: "mp4" } },
+      DERIVED_ROW,
+    ]);
+    renderWithMantine(<StreamTable />);
+    await screen.findByText("3FM Video");
+    expect(screen.getByTestId("detected-video")).toHaveTextContent("mp4 · 1080p25 h264 + aac");
+  });
   it("shows detected probe info and a Type column; the derived audio row is not listed", async () => {
     getStreams.mockResolvedValue([VIDEO_ROW, DERIVED_ROW]);
     renderWithMantine(<StreamTable />);

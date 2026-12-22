@@ -93,6 +93,14 @@ const m = stamp(3);
 plant(`video/cvid/cvid-${stampStr(m)}.mkv`, 3, 'gone');
 plant(`video/cvid/cvid-${stampStr(m)}.part2.mkv`, 0.1, 'kept');
 row('cvid', m, `video/cvid/cvid-${stampStr(m)}.mkv`, 'partial', 'kept');
+// X: mixed history, the same cases with .mp4 files (expired mp4 + part2.mp4 gone; expired .mkv + fresh .part2.mp4 kept)
+const x1 = stamp(6);
+for (const f of [`cvid-${stampStr(x1)}.mp4`, `cvid-${stampStr(x1)}.part2.mp4`]) plant(`video/cvid/${f}`, 6, 'gone');
+row('cvid', x1, `video/cvid/cvid-${stampStr(x1)}.mp4`, 'complete', 'gone');
+const x2 = stamp(7);
+plant(`video/cvid/cvid-${stampStr(x2)}.mkv`, 7, 'gone');
+plant(`video/cvid/cvid-${stampStr(x2)}.part2.mp4`, 0.1, 'kept');
+row('cvid', x2, `video/cvid/cvid-${stampStr(x2)}.mkv`, 'partial', 'kept');
 // F: fresh hour (1 h stamp, 30 min mtime) with companion
 const f1 = stamp(1);
 plant(`video/cvid/cvid-${stampStr(f1)}.mkv`, 0.5, 'kept');
@@ -102,7 +110,7 @@ row('cvid-audio', f1, `audio/cvid-audio/cvid-audio-${stampStr(f1)}.aac`, 'comple
 // C: current hour, still being written (status recording)
 const c0 = stamp(0);
 plant(`video/cvid/cvid-${stampStr(c0)}.mkv`, 0, 'kept');
-plant(`video/cvid/cvid-${stampStr(c0)}.part2.mkv`, 0, 'kept');
+plant(`video/cvid/cvid-${stampStr(c0)}.part2.mp4`, 0, 'kept');
 plant(`audio/cvid-audio/cvid-audio-${stampStr(c0)}.aac`, 0, 'kept');
 row('cvid', c0, `video/cvid/cvid-${stampStr(c0)}.mkv`, 'recording', 'kept');
 row('cvid-audio', c0, `audio/cvid-audio/cvid-audio-${stampStr(c0)}.aac`, 'recording', 'kept');

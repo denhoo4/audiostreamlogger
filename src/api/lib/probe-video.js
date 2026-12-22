@@ -4,9 +4,11 @@
  *
  * The URL may be tokenised (resolver streams), so it is only ever passed to
  * ffprobe as an argv entry and NEVER logged or returned. The recorder stores the
- * source as delivered: capture container is always Matroska (.mkv, keeps the
- * source stream tags, see docs/VIDEO-LOGGER-SPIKE.md) and the audio companion is
- * the extracted audio track (-vn -c:a copy) as .aac or .mp3.
+ * source as delivered: capture container is fragmented MP4 (.mp4, plays on
+ * phones) when h264/hevc + aac/mp3 can be copied into it, else Matroska (.mkv).
+ * The decision is duplicated from src/recorder/video-options.js (separate images,
+ * keep in sync). The audio companion is the extracted audio track
+ * (-vn -c:a copy) as .aac or .mp3.
  */
 const { execFile } = require('node:child_process');
 /** ffprobe on an HLS master playlist can take a few seconds. */
@@ -14,6 +16,15 @@ const VIDEO_PROBE_TIMEOUT_MS = 25000;
 const AUDIO_EXT = { aac: 'aac', mp3: 'mp3' };
 const BROWSER_VIDEO = new Set(['h264', 'vp9', 'av1']);
 const BROWSER_AUDIO = new Set(['aac', 'mp3', 'opus', 'vorbis', 'flac']);
+// Keep in sync with src/recorder/video-options.js.
+const MP4_VIDEO_CODECS = new Set(['h264', 'hevc']);
+const MP4_AUDIO_CODECS = new Set(['aac', 'mp3']);
+function chooseContainer(videoCodec, audioCodec, otherStreams, explicitMap) {
+    if (!MP4_VIDEO_CODECS.has(videoCodec)) return 'mkv';
+    if (audioCodec != null && !MP4_AUDIO_CODECS.has(audioCodec)) return 'mkv';
+    if (!explicitMap && otherStreams.some((o) => o.type === 'subtitle')) return 'mkv';
+    return 'mp4';
+}
 function parseFps(rate) {
     const m = /^(\d+)\/(\d+)$/.exec(String(rate || ''));
     if (!m || Number(m[2]) === 0) {
@@ -66,7 +77,11 @@ function parseVideoProbe(doc) {
         );
     }
     if (videoCodec && !BROWSER_VIDEO.has(videoCodec)) {
-        warnings.push(`Video codec ${videoCodec} may not play in a browser (download still works).`);
+        warnings.push(
+            videoCodec === 'hevc'
+                ? 'Video codec HEVC may not play in all browsers; download still works.'
+                : `Video codec ${videoCodec} may not play in a browser (download still works).`
+        );
     }
     const videoBps = bitrateOf(video);
     const audioBps = bitrateOf(audio);
@@ -85,7 +100,7 @@ function parseVideoProbe(doc) {
         audioCodec,
         sampleRate: audio && audio.sample_rate ? Number(audio.sample_rate) : null,
         channels: audio && audio.channels ? Number(audio.channels) : null,
-        container: 'mkv',
+        container: chooseContainer(videoCodec, audioCodec, otherStreams, programs.length > 1),
         audioExt,
         otherStreams,
         bitrate_kbps: totalBps ? Math.round(totalBps / 1000) : null,

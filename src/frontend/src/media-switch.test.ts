@@ -33,5 +33,6 @@ describe("media-switch", () => {
     expect(canSwitchToVideo({ available: false, final: false })).toBe(false);
     expect(canSwitchToVideo({ available: true, final: false, url: "/video/a/b.ts" })).toBe(false);
     expect(canSwitchToVideo({ available: true, final: true, url: "/video/a/b.mkv" })).toBe(true);
+    expect(canSwitchToVideo({ available: true, final: true, url: "/video/a/b.mp4" })).toBe(true);
   });
 });

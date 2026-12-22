@@ -20,7 +20,7 @@ const PASS = process.env.ASL_ADMIN_PASSWORD || 'admin';
 const TEST_SECS = Number(process.env.VIDEO_TEST_SECS || 180);
 const PAGE_URL = 'https://www.npo3fm.nl/live';
 const FOLDER = 'npo3fm-video';
-if (!BASE || ROOT !== '/tmp/asl-videotest' || PROJECT !== 'asl-videotest') {
+if (!BASE || !/^\/tmp\/asl-videotest(-[a-z0-9]+)*$/.test(ROOT || '') || !/^asl-videotest(-[a-z0-9]+)*$/.test(PROJECT || '')) {
     console.error('refusing to run outside the isolated stack (use scripts/e2e-video.sh)');
     process.exit(2);
 }
@@ -196,16 +196,18 @@ console.log('== recording');
 const vdir = path.join(ROOT, 'video', FOLDER);
 const adir = path.join(ROOT, 'audio', `${FOLDER}-audio`);
 const deadline = Date.now() + 8 * 60 * 1000;
-while (!listDir(vdir).some((f) => f.endsWith('.mkv')) && Date.now() < deadline) await sleep(5000);
-check(listDir(vdir).some((f) => f.endsWith('.mkv')), `recorder wrote ${listDir(vdir)[0]}`);
+const isVideoFile = (f) => /\.(mkv|mp4)$/.test(f);
+while (!listDir(vdir).some(isVideoFile) && Date.now() < deadline) await sleep(5000);
+check(listDir(vdir).some(isVideoFile), `recorder wrote ${listDir(vdir)[0]}`);
 await sleep(30000);
 compose('restart', 'recorder');
 info('recorder restarted mid-run to force a .partN file');
-while (!listDir(vdir).some((f) => /\.part2\.mkv$/.test(f)) && Date.now() < deadline) await sleep(5000);
-check(listDir(vdir).some((f) => /\.part2\.mkv$/.test(f)), 'part file .part2.mkv created after the restart');
+const isPart2 = (f) => /\.part2\.(mkv|mp4)$/.test(f);
+while (!listDir(vdir).some(isPart2) && Date.now() < deadline) await sleep(5000);
+check(listDir(vdir).some(isPart2), 'part file .part2.mkv/.mp4 created after the restart');
 check(listDir(adir).some((f) => /\.part2\./.test(f)), 'audio companion also has .part2');
 // The recorder's 60 s loop starts a new VIDEO_TEST_SECS attempt after each one, so stop the
-// test recorder (project asl-videotest only) after 40 s of part2 to freeze the files.
+// test recorder (this isolated project only) after 40 s of part2 to freeze the files.
 await sleep(40000);
 compose('stop', 'recorder');
 info('test recorder stopped after ~40 s of part2');
@@ -262,6 +264,32 @@ info(`video files: ${vfiles.join(', ')}`);
 const finals = vfiles.filter((f) => /\.(mkv|mp4)$/.test(f));
 check(finals.length >= 1 && !vfiles.some((f) => f.endsWith('.ts')), 'final video file(s) present, no .ts left');
 const file = finals[0];
+const fileExt = path.extname(file).slice(1);
+// MP4 after finalise must be faststart (moov before mdat) and no longer fragmented (no moof).
+function topLevelBoxes(abs) {
+    const fd = fs.openSync(abs, 'r');
+    const size = fs.fstatSync(fd).size;
+    const boxes = [];
+    const hdr = Buffer.alloc(16);
+    for (let pos = 0; pos + 8 <= size;) {
+        fs.readSync(fd, hdr, 0, 16, pos);
+        let len = hdr.readUInt32BE(0);
+        if (len === 1) len = Number(hdr.readBigUInt64BE(8));
+        else if (len === 0) len = size - pos;
+        boxes.push(hdr.toString('latin1', 4, 8));
+        if (len < 8) break;
+        pos += len;
+    }
+    fs.closeSync(fd);
+    return boxes;
+}
+if (fileExt === 'mp4') {
+    const boxes = topLevelBoxes(path.join(vdir, file));
+    info(`mp4 top-level boxes: ${boxes.join(',')}`);
+    check(boxes.includes('moov') && boxes.indexOf('moov') < boxes.indexOf('mdat'), 'finalised mp4 is faststart: moov before mdat');
+    check(!boxes.includes('moof'), 'finalised mp4 is no longer fragmented (no moof)');
+    evidence.mp4Boxes = boxes;
+}
 const stem = file.replace(/\.[^.]+$/, '');
 const m = /-(\d{4}-\d{2}-\d{2})-(\d{2})(?:\.part\d+)?\.[a-z0-9]+$/.exec(file);
 check(!!m, `file name carries date and hour (${file})`);
@@ -287,7 +315,7 @@ const pk = (rel, sel) => ffprobe(rel, ['-select_streams', sel, '-show_entries', 
 const aPackets = pk(arel, 'a:0');
 const vaPackets = pk(vrel, 'a:0');
 // span = end of the last packet - start of the first (a missing duration_time on
-// some Matroska packets would make a plain sum too short)
+// some Matroska/MP4 packets would make a plain sum too short)
 const span = (ps) => {
     const ts = ps.map((p) => Number(p.pts_time)).filter(Number.isFinite);
     const last = ps[ps.length - 1];
@@ -300,7 +328,7 @@ info(`packets: companion ${aPackets.length}, video audio track ${vaPackets.lengt
 check(Math.abs(dA - dV) < 2.5, `companion duration ${dA.toFixed(3)} s vs video audio ${dV.toFixed(3)} s (diff ${Math.abs(dA - dV).toFixed(3)} s, bound 2.5 s = one GOP)`);
 // alignment: the first 20 packet sizes of the companion must appear in the video's audio
 // track. A raw ADTS .aac packet carries the 7 (or 9 with CRC) byte ADTS header that
-// Matroska strips, so a constant size difference k in {0, 7, 9} is accepted.
+// Matroska and MP4 strip, so a constant size difference k in {0, 7, 9} is accepted.
 let matchedIndex = -1;
 let headerBytes = null;
 outer: for (const k of [0, 7, 9]) {
@@ -321,6 +349,7 @@ evidence.alignment = { matchedIndex, headerBytes, commonPackets: n, equal: same,
 const hourInfo = (await json('GET', `/api/video/hour?folder=${FOLDER}&date=${date}&hour=${hour}`)).data;
 evidence.hourInfo = hourInfo;
 check(hourInfo?.available && hourInfo.final, 'GET /api/video/hour: available and final');
+check(hourInfo.file === file && hourInfo.ext === fileExt, `GET /api/video/hour returns the real file ${hourInfo.file} (ext ${hourInfo.ext})`);
 const audioStart = Number(vj.streams.find((s) => s.codec_type === 'audio')?.start_time || 0);
 const minStart = Math.min(...vj.streams.filter((s) => ['audio', 'video'].includes(s.codec_type)).map((s) => Number(s.start_time || 0)));
 check(Math.abs(hourInfo.av_offset_ms - (audioStart - minStart) * 1000) <= 25,
@@ -345,6 +374,7 @@ async function serve(url, size, extra = {}) {
     const buf = Buffer.from(await full.arrayBuffer());
     check(full.status === 200 && buf.length === size, `${url} full download = ${size} bytes`);
     check((full.headers.get('accept-ranges') || '') === 'bytes', 'Accept-Ranges: bytes on the full response');
+    if (/\.mp4$/.test(url)) check(/^video\/mp4\b/.test(full.headers.get('content-type') || ''), `mp4 Content-Type is video/mp4 (${full.headers.get('content-type')})`);
     info(`download headers: Content-Type=${full.headers.get('content-type')} Content-Length=${full.headers.get('content-length')} Cache-Control=${full.headers.get('cache-control')} Content-Disposition=${full.headers.get('content-disposition')}`);
     return { contentType: full.headers.get('content-type'), cacheControl: full.headers.get('cache-control'), contentRange: r.headers.get('content-range') };
 }
@@ -380,7 +410,7 @@ evidence.nginx = {
 }
 
 fs.writeFileSync(path.join(ROOT, 'state.json'), JSON.stringify({
-    folder: FOLDER, audioFolder: `${FOLDER}-audio`, date, hour, file, source,
+    folder: FOLDER, hourInfo: { ext: hourInfo.ext, container: hourInfo.container }, audioFolder: `${FOLDER}-audio`, date, hour, file, source,
     avOffsetMs: hourInfo.av_offset_ms, stream: stream.name,
 }));
 fs.writeFileSync(path.join(EVIDENCE, 'e2e-evidence.json'), JSON.stringify({ source, notVerified, ...evidence }, null, 2));

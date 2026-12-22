@@ -10,7 +10,7 @@ const { probeStreamUrl, DASH_DETAIL } = require('../lib/probe-stream-url');
 const FIX = path.join(__dirname, '../../recorder/test-fixtures');
 const master = require(path.join(FIX, 'ffprobe-3fm-hls-master.json'));
 const recorded = require(path.join(FIX, 'ffprobe-3fm-recorded-mkv.json'));
-test('3FM master playlist: picks 1080p h264 + aac, mkv container, aac companion', () => {
+test('3FM master playlist: picks 1080p h264 + aac, mp4 container, aac companion', () => {
     const v = parseVideoProbe(master);
     assert.strictEqual(v.videoCodec, 'h264');
     assert.deepStrictEqual([v.width, v.height, v.fps], [1920, 1080, 25]);
@@ -18,7 +18,7 @@ test('3FM master playlist: picks 1080p h264 + aac, mkv container, aac companion'
     assert.strictEqual(v.audioExt, 'aac');
     assert.strictEqual(v.sampleRate, 48000);
     assert.strictEqual(v.channels, 2);
-    assert.strictEqual(v.container, 'mkv');
+    assert.strictEqual(v.container, 'mp4');
     assert.strictEqual(v.bitrate_kbps, 3093);
     assert.strictEqual(v.browserPlayable, true);
     assert.deepStrictEqual(v.warnings, []);
@@ -42,7 +42,8 @@ test('no video stream -> null; no audio / unsupported audio -> warnings', () => 
     ] });
     assert.strictEqual(ac3.audioExt, null);
     assert.ok(ac3.warnings.some((w) => /ac3/.test(w)));
-    assert.ok(ac3.warnings.some((w) => /hevc/.test(w)));
+    assert.ok(ac3.warnings.includes('Video codec HEVC may not play in all browsers; download still works.'));
+    assert.strictEqual(ac3.container, 'mkv');
     assert.strictEqual(ac3.browserPlayable, false);
     assert.deepStrictEqual(ac3.otherStreams, [{ type: 'subtitle', codec: 'webvtt' }]);
 });
@@ -112,4 +113,18 @@ test('Radio 538 master: audio of the chosen 1080p variant, data streams of that 
     assert.strictEqual(v.audioCodec, 'aac');
     assert.strictEqual(v.sampleRate, 48000);
     assert.deepStrictEqual(v.otherStreams, [{ type: 'data', codec: 'scte_35' }, { type: 'data', codec: 'timed_id3' }]);
+});
+
+test('container choice: mp4 for h264/hevc + aac/mp3, mkv otherwise', () => {
+    const v = (vc, ac, extra = []) => parseVideoProbe({ streams: [
+        { codec_type: 'video', codec_name: vc, width: 640, height: 360 },
+        ...(ac ? [{ codec_type: 'audio', codec_name: ac }] : []),
+        ...extra,
+    ] }).container;
+    assert.strictEqual(v('hevc', 'aac'), 'mp4');
+    assert.strictEqual(v('h264', 'mp3'), 'mp4');
+    assert.strictEqual(v('h264', null), 'mp4');
+    assert.strictEqual(v('mpeg2video', 'aac'), 'mkv');
+    assert.strictEqual(v('h264', 'eac3'), 'mkv');
+    assert.strictEqual(v('h264', 'aac', [{ codec_type: 'subtitle', codec_name: 'webvtt' }]), 'mkv');
 });

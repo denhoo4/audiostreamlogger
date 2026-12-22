@@ -220,7 +220,7 @@ async function convertStart() {
     for (const [base, folder] of [['audio', 'conv-a2v'], ['video', 'conv-v2a'], ['audio', 'conv-v2a-audio']]) {
         for (const f of files(folder, base)) {
             const p = path.join(ROOT, base, folder, f);
-            if (/\.part\d*|\.json$/.test(f) && !/\.(mkv|aac|mp3)$/.test(f)) continue;
+            if (/\.part\d*|\.json$/.test(f) && !/\.(mkv|mp4|aac|mp3)$/.test(f)) continue;
             snapshot.hashes[`${base}/${folder}/${f}`] = fs.statSync(p).size;
         }
     }
@@ -263,7 +263,7 @@ async function convertVerify() {
     for (const r of rows) { const k = `${r.stream_folder}|${r.date}|${r.hour}`; if (dup.has(k)) dups += 1; dup.add(k); }
     check(dups === 0, 'no duplicated (stream, date, hour) recordings rows');
     check(rows.every((r) => r.status !== 'recording' || fs.existsSync(path.join(ROOT, r.media_type === 'video' ? 'video' : 'audio', r.stream_folder, path.basename(r.file_path)))), 'every row in status recording points to an existing file (nothing orphaned)');
-    const a2vVid = list('conv-a2v', 'video').filter((f) => f.endsWith('.mkv'));
+    const a2vVid = list('conv-a2v', 'video').filter((f) => /\.(mkv|mp4)$/.test(f));
     const v2aAud = list('conv-v2a', 'audio').filter((f) => /\.(aac|mp3)$/.test(f));
     info(`new video files for a2v: ${a2vVid}; new audio files for v2a: ${v2aAud}`);
     check(a2vVid.length > 0, 'audio->video: video recorded after the conversion');
