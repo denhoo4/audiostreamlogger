@@ -32,7 +32,7 @@ const {
 } = require('./exec-args');
 const { execFileAsync, runPooled, streamAacPeaks } = require('./async-exec');
 const { extractFileDateTime, parseRecordingParts, isIgnoredEntry } = require('../filename-utils');
-const { upsertRecordingMetaBatch, splitStamp } = require('../recordings-db');
+const { upsertRecordingMetaBatch, splitStamp, streamFolderExists } = require('../recordings-db');
 const { AUDIO_DIR } = require('./paths');
 const { runMerges, currentHourStamp } = require('./merge-parts');
 const { trimToHour } = require('./trim-hour');
@@ -258,6 +258,11 @@ async function runPeakfileGenerator(db, options = {}) {
             if (pending.length === 0) return;
             const batch = pending;
             pending = [];
+            // Stream deleted mid-job: drop the buffered rows instead of resurrecting them.
+            if (!streamFolderExists(db, folder)) {
+                log.push(`Stream ${folder} was deleted during the run; dropped ${batch.length} metadata row(s).`);
+                return;
+            }
             try {
                 upsertRecordingMetaBatch(db, batch);
                 counters.metaFilled += batch.length;

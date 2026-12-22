@@ -257,10 +257,54 @@ describe("App video streams", () => {
     await waitFor(() => expect(screen.getByRole("radio", { name: "Video" })).toBeEnabled());
     expect(videoCalls.length).toBeGreaterThan(1);
   });
+  it("opens in video by default after Load when the hour is final, without a click", async () => {
+    renderWithMantine(<App />);
+    await loadHour("09");
+    await waitFor(() => expect(screen.getByRole("radio", { name: "Video" })).toBeChecked());
+    expect(screen.getByTestId("video-player").getAttribute("src")).toContain("2026-10-23-09.mkv");
+    expect(wsState.muted).toBe(true);
+    expect(wsLoads.length).toBe(1); // the waveform audio is still loaded
+    expect(vid.paused).toBe(true); // no autoplay
+    expect(document.getElementById("createStartButton")).toBeNull();
+  });
+  it("stays in audio for a non-final (or live) hour and keeps the Video option disabled", async () => {
+    videoInfo = { available: true, final: false, url: "/video/3fm_video/x.ts" };
+    renderWithMantine(<App />);
+    await loadHour("09");
+    await waitFor(() => expect(videoCalls.length).toBe(1));
+    expect(screen.getByRole("radio", { name: "Audio" })).toBeChecked();
+    expect(screen.getByRole("radio", { name: "Video" })).toBeDisabled();
+    expect(wsState.muted).toBe(false);
+  });
+  it("does not auto-switch when the re-poll finalises a hour that is already loaded", async () => {
+    videoInfo = { available: true, final: false, url: "/video/3fm_video/x.ts" };
+    const polls: Array<() => void> = [];
+    const realSetInterval = globalThis.setInterval;
+    vi.spyOn(globalThis, "setInterval").mockImplementation(((fn: () => void, ms?: number) => {
+      if (ms === 30000) {
+        polls.push(fn);
+        return 0 as unknown as ReturnType<typeof setInterval>;
+      }
+      return realSetInterval(fn, ms);
+    }) as typeof setInterval);
+    renderWithMantine(<App />);
+    await loadHour("09");
+    await waitFor(() => expect(polls.length).toBeGreaterThan(0));
+    videoInfo = FINAL;
+    await act(async () => {
+      polls.forEach((fn) => fn());
+    });
+    await waitFor(() => expect(screen.getByRole("radio", { name: "Video" })).toBeEnabled());
+    expect(screen.getByRole("radio", { name: "Audio" })).toBeChecked();
+  });
   it("switches Audio -> Video at the same position and carries play state, speed and volume", async () => {
     renderWithMantine(<App />);
     await loadHour("09");
-    await waitFor(() => expect(screen.getByRole("radio", { name: "Video" })).toBeEnabled());
+    await waitFor(() => expect(screen.getByRole("radio", { name: "Video" })).toBeChecked());
+    await act(async () => {
+      fireEvent.click(screen.getByRole("radio", { name: "Audio" }));
+    });
+    await waitFor(() => expect(screen.getByRole("radio", { name: "Audio" })).toBeChecked());
     Object.assign(wsState, { time: 100, rate: 1.5, volume: 0.4, playing: true });
     await act(async () => {
       fireEvent.click(screen.getByRole("radio", { name: "Video" }));
@@ -276,14 +320,38 @@ describe("App video streams", () => {
     // selection tools are hidden in the video view
     expect(document.getElementById("createStartButton")).toBeNull();
   });
-
+  it("defaults to video again on the next Load after the user chose Audio", async () => {
+    renderWithMantine(<App />);
+    await loadHour("09");
+    await waitFor(() => expect(screen.getByRole("radio", { name: "Video" })).toBeChecked());
+    await act(async () => {
+      fireEvent.click(screen.getByRole("radio", { name: "Audio" }));
+    });
+    await waitFor(() => expect(screen.getByRole("radio", { name: "Audio" })).toBeChecked());
+    await act(async () => {
+      fireEvent.click(document.getElementById("load") as HTMLButtonElement);
+    });
+    await waitFor(() => expect(screen.getByRole("radio", { name: "Video" })).toBeChecked());
+  });
+  it("does not switch on a stale final info of the previous hour while the new info is pending", async () => {
+    renderWithMantine(<App />);
+    await loadHour("09");
+    await waitFor(() => expect(screen.getByRole("radio", { name: "Video" })).toBeChecked());
+    await act(async () => {
+      fireEvent.click(screen.getByRole("radio", { name: "Audio" }));
+    });
+    await waitFor(() => expect(screen.getByRole("radio", { name: "Audio" })).toBeChecked());
+    videoInfo = { available: true, final: false, url: "/video/3fm_video/x.ts" };
+    fireEvent.change(document.getElementById("hourSelector") as HTMLSelectElement, { target: { value: "10" } });
+    await act(async () => {
+      fireEvent.click(document.getElementById("load") as HTMLButtonElement);
+    });
+    await waitFor(() => expect(screen.getByRole("radio", { name: "Video" })).toBeDisabled());
+    expect(screen.getByRole("radio", { name: "Audio" })).toBeChecked();
+  });
   it("switches Video -> Audio and carries the state back", async () => {
     renderWithMantine(<App />);
     await loadHour("09");
-    await waitFor(() => expect(screen.getByRole("radio", { name: "Video" })).toBeEnabled());
-    await act(async () => {
-      fireEvent.click(screen.getByRole("radio", { name: "Video" }));
-    });
     await waitFor(() => expect(screen.getByRole("radio", { name: "Video" })).toBeChecked());
     Object.assign(vid, { time: 500.08, rate: 2, volume: 0.7, paused: false });
     await act(async () => {
@@ -302,10 +370,6 @@ describe("App video streams", () => {
   it("keeps the video mode when another hour is loaded and points the video at the new file", async () => {
     renderWithMantine(<App />);
     await loadHour("09");
-    await waitFor(() => expect(screen.getByRole("radio", { name: "Video" })).toBeEnabled());
-    await act(async () => {
-      fireEvent.click(screen.getByRole("radio", { name: "Video" }));
-    });
     await waitFor(() => expect(screen.getByRole("radio", { name: "Video" })).toBeChecked());
     videoInfo = { ...FINAL, url: "/video/3fm_video/3fm_video-2026-10-23-10.mkv", file: "3fm_video-2026-10-23-10.mkv" };
     fireEvent.change(document.getElementById("hourSelector") as HTMLSelectElement, { target: { value: "10" } });

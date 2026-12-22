@@ -22,7 +22,7 @@ const path = require('path');
 const { execFileAsync } = require('./async-exec');
 const { ffprobeStreamInfoArgs, ffprobeAacFrameCountArgs } = require('./exec-args');
 const { parseRecordingParts, isIgnoredEntry } = require('../filename-utils');
-const { updateRecordingAfterMerge } = require('../recordings-db');
+const { updateRecordingAfterMerge, streamFolderExists } = require('../recordings-db');
 const { resolveEncoding, outputOptionsFor, CODECS, SAMPLE_RATE, OPUS_SAMPLE_RATE } = require('./merge-encoding');
 
 const { parseWindow, isHourClosed, treatHoursClosed } = require('../hour-window');
@@ -394,10 +394,18 @@ async function runMerges({ db, audioDir, streamFolders, streamsByFolder, now, lo
     const plans = planMerges(collectEntries(audioDir, streamFolders, log), now, streamsByFolder, overlapSeconds);
     const mergedLabels = [];
     for (const plan of plans) {
+        if (!streamFolderExists(db, plan.folder)) {
+            log.push(`Merge: stream ${plan.folder} no longer exists, skipping ${plan.stamp}.`);
+            continue;
+        }
         const result = await mergeHour(plan, { audioDir, probeDurationSeconds, log, hourSeconds });
         if (!result.ok) {
             log.push(`Merge failed for ${plan.folder} ${plan.stamp} (parts kept): ${result.error}`);
             counters.failed += 1;
+            continue;
+        }
+        if (!streamFolderExists(db, plan.folder)) {
+            log.push(`Merge: stream ${plan.folder} was deleted during the merge, not writing a row.`);
             continue;
         }
         try {

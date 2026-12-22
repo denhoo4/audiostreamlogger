@@ -745,7 +745,10 @@ function buildOpenApiDocument() {
         method: 'delete',
         path: '/api/streams/{id}',
         tags: ['streams'],
-        summary: 'Delete a stream',
+        summary: 'Delete a stream (also while it is recording)',
+        description:
+            'Removes the rows and the on-disk folder(s). A running recording is stopped by ' +
+            'the recorder within seconds and the current hour is lost (wasRecording=true).',
         security: authed,
         request: {
             params: z.object({ id: z.coerce.number().int().openapi({ example: 1 }) }),
@@ -753,7 +756,14 @@ function buildOpenApiDocument() {
         responses: {
             200: {
                 description: 'deleted',
-                content: json(z.object({ ok: z.literal(true) })),
+                content: json(
+                    z.object({
+                        ok: z.literal(true),
+                        folder: z.string(),
+                        fsError: z.string().nullable(),
+                        wasRecording: z.boolean(),
+                    })
+                ),
             },
             ...validationErr,
             ...authErr,

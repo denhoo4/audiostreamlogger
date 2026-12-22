@@ -29,6 +29,8 @@ const { isValidFolder, isContainedPath } = require('../lib/folder-utils');
 const { parseRecordingFilename } = require('../lib/recording-name');
 const { amsterdamSlot } = require('../lib/amsterdam-slot');
 
+/** Delay of the second removal pass after a stream delete (see deleteStreamWithFolder). */
+const DELETE_SWEEP_MS = 20000;
 /** A rename was asked for a new folder that fails validation / collides. */
 class RenameValidationError extends Error {
     constructor(message, field = 'folder') {
@@ -108,14 +110,23 @@ function isRecordingNow(db, folder, now = new Date()) {
  * count + summed byte size under audio/<folder>/. Advisory only — the real gate
  * is the typed-folder confirmation in the UI; this just tells the admin how much
  * they are about to destroy. A missing folder reports zeros (nothing on disk).
- * Returns { folder, fileCount, totalBytes }.
+ * Returns { folder, fileCount, totalBytes, recordingNow }; recordingNow tells the
+ * UI that deleting stops a running recording and discards the current hour.
  */
-function deletionImpact(folder, { fs = realFs, kind = 'audio' } = {}) {
+function deletionImpact(folder, { fs = realFs, kind = 'audio', db = dbHandle, now = new Date() } = {}) {
     let fileCount = 0;
+    let recordingNow = false;
     let totalBytes = 0;
     // A video stream owns video/<folder> AND audio/<folder>-audio.
     for (const dir of dirsFor(folder, kind)) {
         const folderPath = safeFolderPath(dir.folder, dir.base);
+        try {
+            if (isRecordingNow(db, dir.folder, now)) {
+                recordingNow = true;
+            }
+        } catch {
+            // Advisory only: a DB hiccup must not break the impact snapshot.
+        }
         let entries;
         try {
             entries = fs.readdirSync(folderPath, { withFileTypes: true });
@@ -137,7 +148,7 @@ function deletionImpact(folder, { fs = realFs, kind = 'audio' } = {}) {
             }
         }
     }
-    return { folder, fileCount, totalBytes };
+    return { folder, fileCount, totalBytes, recordingNow };
 }
 
 /**
@@ -159,11 +170,20 @@ function deletionImpact(folder, { fs = realFs, kind = 'audio' } = {}) {
  *   the orphaned dir later. We do NOT roll back the row deletion (that would
  *   reopen the resurrection window).
  *
- * Refuses with StreamRecordingNowError (-> 409) when the stream is recording the
- * current hour-slot right now (see isRecordingNow). Returns
- * { removed:true, folder, fsError:null|string }, or null when the id is unknown.
+ * A stream that is recording right now CAN be deleted. The recorder's reaper
+ * (src/recorder/reap-removed.js) notices the vanished streams row within ~5 s and
+ * stops the ffmpeg child; until then ffmpeg writes into unlinked inodes, which is
+ * harmless. A delayed sweep (DELETE_SWEEP_MS) removes the dirs once more, unless
+ * a stream with the same folder exists again, to cover a recorder start that was
+ * already in flight. The sweep timer is lost on api restart by design.
+ *
+ * Returns { removed:true, folder, fsError:null|string, wasRecording:boolean }, or
+ * null when the id is unknown.
  */
-function deleteStreamWithFolder(id, { fs = realFs, db = dbHandle, now = new Date() } = {}) {
+function deleteStreamWithFolder(
+    id,
+    { fs = realFs, db = dbHandle, now = new Date(), sweepDelayMs = DELETE_SWEEP_MS, schedule = setTimeout } = {}
+) {
     const stream = db
                 .prepare('SELECT id, folder, kind FROM streams WHERE id = ?')
         .get(id);
@@ -178,9 +198,7 @@ function deleteStreamWithFolder(id, { fs = realFs, db = dbHandle, now = new Date
         ...d,
         path: safeFolderPath(d.folder, d.base),
     }));
-    if (dirs.some((d) => isRecordingNow(db, d.folder, now))) {
-        throw new StreamRecordingNowError();
-    }
+    const wasRecording = dirs.some((d) => isRecordingNow(db, d.folder, now));
 
     // STEP 1 — rows first, transactionally. recordings rows key on stream_folder
     // (not a FK), so they are deleted explicitly alongside the streams row.
@@ -212,7 +230,31 @@ function deleteStreamWithFolder(id, { fs = realFs, db = dbHandle, now = new Date
         }
     }
 
-    return { removed: true, folder, fsError };
+    if (sweepDelayMs !== null) {
+        const timer = schedule(() => sweepDeleted(dirs, { fs, db }), sweepDelayMs);
+        if (timer && typeof timer.unref === 'function') {
+            timer.unref();
+        }
+    }
+    return { removed: true, folder, fsError, wasRecording };
+}
+/**
+ * Second removal pass after a delete: drops a dir the recorder may have
+ * recreated from an in-flight start. A dir is only removed when no stream with
+ * that folder exists (a re-created stream with the same folder keeps its dir).
+ */
+function sweepDeleted(dirs, { fs = realFs, db = dbHandle } = {}) {
+    for (const d of dirs) {
+        try {
+            const exists = db.prepare('SELECT 1 FROM streams WHERE folder = ?').get(d.folder);
+            if (exists === undefined) {
+                fs.rmSync(d.path, { recursive: true, force: true });
+            }
+        } catch (err) {
+            // eslint-disable-next-line no-console
+            console.error(`delete sweep failed for ${d.path}: ${err.message}`);
+        }
+    }
 }
 
 /**
@@ -398,6 +440,8 @@ function renameStreamFolder(oldFolder, newFolder, { kind = 'audio', ...ctx } = {
 module.exports = {
     deletionImpact,
     deleteStreamWithFolder,
+    sweepDeleted,
+    DELETE_SWEEP_MS,
     renameStreamFolder,
     rebuildFilePath,
     isRecordingNow,

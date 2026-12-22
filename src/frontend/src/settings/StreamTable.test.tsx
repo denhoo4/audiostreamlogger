@@ -929,19 +929,48 @@ describe("StreamTable", () => {
     expect(alert).toHaveTextContent("boom");
   });
 
-  it("surfaces a 409 'recording right now' when the delete is refused", async () => {
+  it("warns that a running recording is stopped, and deletes a stream that is recording", async () => {
+    getStreams.mockResolvedValue(ROWS);
+    getDeletionImpact.mockResolvedValue({
+      folder: "radio_one",
+      fileCount: 1,
+      totalBytes: 10,
+      recordingNow: true,
+    });
+    deleteStream.mockResolvedValue(undefined);
+    renderWithMantine(<StreamTable />);
+    await screen.findByText("Radio One");
+    fireEvent.click(screen.getByRole("button", { name: "Delete Radio One" }));
+    await screen.findByText(/1 file\(s\)/);
+    const dialog = await screen.findByRole("dialog");
+    expect(
+      within(dialog).getByText(/running recording is stopped and the current hour is lost/),
+    ).toBeInTheDocument();
+    expect(
+      within(dialog).getByText(/Radio One is recording right now\./),
+    ).toBeInTheDocument();
+    fireEvent.change(
+      screen.getByRole("textbox", {
+        name: "Type folder name to confirm delete",
+      }),
+      { target: { value: "radio_one" } },
+    );
+    fireEvent.click(
+      within(dialog).getByRole("button", { name: "Confirm delete" }),
+    );
+    await waitFor(() => expect(deleteStream).toHaveBeenCalledWith(1));
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+  });
+  it("surfaces a failed delete inline", async () => {
     getStreams.mockResolvedValue(ROWS);
     getDeletionImpact.mockResolvedValue({
       folder: "radio_one",
       fileCount: 1,
       totalBytes: 10,
     });
-    deleteStream.mockRejectedValue(
-      new MockApiError("stream is recording right now, try again next hour", 409),
-    );
+    deleteStream.mockRejectedValue(new MockApiError("disk exploded", 500));
     renderWithMantine(<StreamTable />);
     await screen.findByText("Radio One");
-
     fireEvent.click(screen.getByRole("button", { name: "Delete Radio One" }));
     await screen.findByText(/1 file\(s\)/);
     fireEvent.change(
@@ -954,7 +983,7 @@ describe("StreamTable", () => {
     fireEvent.click(
       within(dialog).getByRole("button", { name: "Confirm delete" }),
     );
-
-    expect(await screen.findByText(/recording right now/)).toBeInTheDocument();
+    expect(await screen.findByText(/disk exploded/)).toBeInTheDocument();
+    expect(screen.queryByText(/Radio One is recording right now\./)).toBeNull();
   });
 });

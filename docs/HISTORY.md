@@ -153,8 +153,8 @@ wishes. Grouped by theme:
   the files and re-points the rows. The rename is **stamp-anchored** (parse the
   filename, rebuild the canonical path) rather than a blind SQL `REPLACE` — a blind
   replace would have corrupted the date stamp for numeric folder names like
-  `100nl`, `z100`, and `m2o`. Both operations refuse (409) when a stream is
-  recording in the current Amsterdam slot, using a concrete current-slot predicate
+  `100nl`, `z100`, and `m2o`. Both operations refused (409) when a stream was
+  recording in the current Amsterdam slot (delete no longer refuses, see 2026-10-23), using a concrete current-slot predicate
   so a purely historical row never blocks.
 
 **Analysis & health**
@@ -458,3 +458,19 @@ retention. The work ran in phases on a local branch (production deploys on push)
   shorter because cuts are on keyframes (accepted by the user); `.mkv` instead of
   `.mp4`; `av_offset_ms` measured on the audio stream of the final file.
 - Isolated-stack tooling (`scripts/e2e-video*.{sh,mjs}`, `docker-compose.videotest.yml`).
+
+## Delete a running stream, video default (2026-10-23, branch `fix/delete-running-video-default`, not pushed)
+- **Why the 409 existed.** The recorder never stopped an ffmpeg whose stream was
+  removed, so deleting a recording stream would have left the process running to the
+  end of the hour. The api refused instead of fixing that.
+- **What replaced it.** The recorder got a 5 s reaper keyed on the `streams` row (the
+  only channel between the two containers), a start guard against deleted streams and
+  a fail-safe read. The api deletes rows first, then dirs, then sweeps once more after
+  20 s. The worker re-checks the stream before it writes. Rename keeps its 409.
+- **Rejected.** A new "enabled/deleted" DB column (a second state to keep consistent),
+  the api waiting for the recorder (cross-container call, blocks the request), and
+  deleting the files first (the recorder would recreate the dir).
+- **Player default.** After Load a video stream opens in video when the hour is final,
+  because audio first and a click was the complaint. Live and unfinished hours stay in
+  audio. Only a Load click arms this, so the 30 s re-poll never pulls a user out of
+  audio they are listening to.

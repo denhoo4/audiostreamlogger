@@ -214,3 +214,27 @@ test('schema without kind column and missing video folder are tolerated', async 
     old.exec('CREATE TABLE streams (id INTEGER PRIMARY KEY, folder TEXT)');
     assert.match(await runVideoFinalize(old, { videoDir, audioDir }), /nothing to do/);
 });
+test('a stream deleted mid-run: no row, no derived audio dir, no error', async () => {
+    putNext();
+    put(`tv-${STAMP}.mkv`);
+    const inner = makeExec({ [`tv-${STAMP}.mkv`]: P() });
+    const exec = async (bin, args) => {
+        const out = await inner(bin, args);
+        if (bin === 'ffmpeg') {
+            // the api deletes the stream (rows + dirs) while ffmpeg is running
+            db.prepare('DELETE FROM streams').run();
+            fs.rmSync(path.join(videoDir, 'tv'), { recursive: true, force: true });
+        }
+        return out;
+    };
+    await run(exec);
+    assert.strictEqual(db.prepare('SELECT COUNT(*) n FROM recordings').get().n, 0);
+    assert.ok(!fs.existsSync(path.join(audioDir, 'tv-audio')));
+    assert.ok(!fs.existsSync(path.join(videoDir, 'tv')));
+});
+test('repairDerivedAudio-path: a video stream without folder never creates the audio dir', async () => {
+    fs.rmSync(path.join(videoDir, 'tv'), { recursive: true, force: true });
+    await run(makeExec({}));
+    assert.ok(!fs.existsSync(path.join(audioDir, 'tv-audio')));
+    assert.strictEqual(db.prepare('SELECT COUNT(*) n FROM recordings').get().n, 0);
+});

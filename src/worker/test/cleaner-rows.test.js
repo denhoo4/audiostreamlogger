@@ -148,3 +148,11 @@ test('a non-recording filename is unlinked without touching recordings', () => {
     assert.strictEqual(fs.existsSync(p), false);
     assert.match(summary, /0 recordings row\(s\) removed/);
 });
+test('cleaner does not throw when a stream folder vanished or a file disappears', () => {
+    fs.rmSync(path.join(audioDir, 'radio1'), { recursive: true, force: true });
+    try {
+        assert.doesNotThrow(() => cleaner.runCleaner(db));
+    } finally {
+        fs.mkdirSync(path.join(audioDir, 'radio1'), { recursive: true });
+    }
+});

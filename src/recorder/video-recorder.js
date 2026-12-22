@@ -54,6 +54,7 @@ function createVideoRecorder({
     resolveStreamUrl,
     detectVideo,
     cleanupEmptyAttempt,
+    isStreamKnown = () => true,
     sleep = (ms) => new Promise((r) => setTimeout(r, ms)),
     now = () => new Date(),
     log,
@@ -215,6 +216,10 @@ function createVideoRecorder({
             }
             const videoName = segmentOutputName(folder, stamp, partNumber - 1, videoExt);
             const audioName = audioOpts ? segmentOutputName(audioFolder, stamp, partNumber - 1, audioExt) : null;
+            // The stream may have been deleted while we were probing/resolving.
+            if (!isStreamKnown(folder)) {
+                return;
+            }
             fs.mkdirSync(vDir, { recursive: true });
             const videoPath = path.join(vDir, videoName);
             let audioPath = null;
@@ -262,12 +267,14 @@ function createVideoRecorder({
                     const videoCheck = detected.audioCodec ? {} : { runFfprobe: probeVideoStream };
                     const vres = await cleanupEmptyAttempt(videoPath, videoCheck);
                     if (!vres.kept) {
-                        log.error(`recorder: ${item.name} (folder ${folder}) attempt left no usable video (${vres.reason}); removed.`);
+                        const gone = entry.intentionalStop && vres.reason === 'missing';
+                        (gone ? log.info : log.error)(`recorder: ${item.name} (folder ${folder}) attempt left no usable video (${vres.reason}); removed.`);
                     }
                     if (audioPath) {
                         const ares = await cleanupEmptyAttempt(audioPath);
                         if (!ares.kept) {
-                            log.error(`recorder: ${item.name} (folder ${audioFolder}) attempt left no usable audio (${ares.reason}); removed.`);
+                            const gone = entry.intentionalStop && ares.reason === 'missing';
+                            (gone ? log.info : log.error)(`recorder: ${item.name} (folder ${audioFolder}) attempt left no usable audio (${ares.reason}); removed.`);
                         }
                     }
                     syncRowIn(videoBase, folder, stamp);
@@ -322,7 +329,8 @@ function createVideoRecorder({
         }
     }
 
-    return { startIfIdle, backoff };
+    const forget = (folder) => backoff.delete(folder);
+    return { startIfIdle, backoff, forget };
 }
 
 // ffprobe runner for the empty-attempt check of a video file without audio.

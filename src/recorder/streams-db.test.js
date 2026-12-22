@@ -12,7 +12,7 @@ const TMP_DIR = fs.mkdtempSync(path.join(os.tmpdir(), 'recorder-db-'));
 const TMP_DB = path.join(TMP_DIR, 'app.db');
 process.env.DB_PATH = TMP_DB;
 
-const { readStreams, readRecorderMinute } = require('./streams-db');
+const { readStreams, readStreamsResult, readRecorderMinute } = require('./streams-db');
 
 // Build a temp DB with a minimal `streams` table carrying the FEAT-001 quality
 // columns and seed the given rows. Used by the readStreams() coverage below.
@@ -167,4 +167,15 @@ test('readStreams: old schema without video columns falls back to the legacy lis
     assert.strictEqual(streams.length, 1);
     assert.strictEqual(streams[0].folder, 'radio1');
     assert.strictEqual(streams[0].kind, undefined);
+});
+test('readStreamsResult: ok with rows, ok:false for a missing DB while readStreams stays []', () => {
+    buildStreamsDb([{ country: 'nl', name: 'Radio 1', folder: 'radio1', url: 'http://a', codec: 'mp3' }]);
+    const okRes = readStreamsResult();
+    assert.strictEqual(okRes.ok, true);
+    assert.strictEqual(okRes.streams.length, 1);
+    fs.rmSync(TMP_DB, { force: true });
+    const bad = readStreamsResult();
+    assert.strictEqual(bad.ok, false);
+    assert.deepStrictEqual(bad.streams, []);
+    assert.deepStrictEqual(readStreams(), []);
 });

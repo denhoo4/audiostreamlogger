@@ -16,7 +16,7 @@ the tests see [docs/TESTING.md](docs/TESTING.md).
 
 | Service | Role |
 | --- | --- |
-| `recorder` | Records every stream with ffmpeg. At the hourly tick (minute `recorder_minute`, default `:00`) it starts one ffmpeg per stream that records until the end of the hour into `<folder>-<YYYY-MM-DD-HH>.<ext>`. A 60 s supervision loop starts any stream that is not running; when the hour's primary file already exists the restart goes into `<folder>-<stamp>.part2.<ext>`, `.part3`, ... which the worker merges back into one hour file. An attempt that captures no audio leaves no file. |
+| `recorder` | Records every stream with ffmpeg. At the hourly tick (minute `recorder_minute`, default `:00`) it starts one ffmpeg per stream that records until the end of the hour into `<folder>-<YYYY-MM-DD-HH>.<ext>`. A 60 s supervision loop starts any stream that is not running; a stream deleted in Settings has its running ffmpeg stopped within about 5 s; when the hour's primary file already exists the restart goes into `<folder>-<stamp>.part2.<ext>`, `.part3`, ... which the worker merges back into one hour file. An attempt that captures no audio leaves no file. |
 | `worker` | Runs one job at a time: **cleaner** (prune old recordings), **peakfilegenerator** (merges the parts of past hours, then generates waveforms), **reconcile** (sync disk ↔ DB). |
 | `api` | Express backend; owns the SQLite database, admin and player auth, the admin screen's endpoints, the job scheduler, the Telegram monitor, and OpenAPI docs. Internal only (not published). |
 | `frontend` | React + Vite SPA served by nginx, which also serves `/audio` (behind an `auth_request` check) and proxies the api (same-origin, no CORS). |
@@ -102,6 +102,9 @@ depth). The folder name is derived from the display name for new streams. Use th
 can, detects the source codec and suggests a matching setting. Optionally give
 the stream its own retention in hours (empty = the global retention). The
 recorder picks the stream up within a minute.
+A stream can be deleted while it is recording: the recording in progress is stopped
+and the current hour is lost (the dialog warns about it; renaming a running stream
+is still refused).
 
 Tips:
 
@@ -150,7 +153,8 @@ master playlist with several variants the recorder maps the best video and the a
 of that same variant. The video is stored as it arrives (stream copy, no re-encoding) in
 `./video/<folder>/`, with its original metadata. Each video stream also gets an
 audio version (the audio track of the same recording, listed as `<folder>-audio`)
-that plays in the normal player with a waveform. In the player a switch changes
+that plays in the normal player with a waveform. In the player a video stream opens in the video view after Load when the hour is
+finalised (live and unfinished hours open in audio), and a switch changes
 between audio and video at the same position, and `Download video` saves the file.
 Retention follows the global setting or the stream's own value; the audio version
 follows its video stream. The video hour is processed by the `videofinalize` job

@@ -38,11 +38,14 @@ export function useMediaSwitch(
   audio: SwitchableAudio,
   info: VideoHourInfo | null,
   enabled: boolean,
+  loadSeq = 0,
 ) {
   const videoRef = useRef<HTMLVideoElement>(null);
   const [mode, setMode] = useState<MediaMode>("audio");
   const [busy, setBusy] = useState(false);
   const modeRef = useRef<MediaMode>("audio");
+  // True from a Load click until the video info of THAT load has arrived.
+  const pendingAutoRef = useRef(false);
   const infoRef = useRef(info);
   infoRef.current = info;
   const audioRef = useRef(audio);
@@ -115,6 +118,20 @@ export function useMediaSwitch(
 
   // Not a video stream, or the new hour has no finished video: fall back to audio.
   const canVideo = enabled && canSwitchToVideo(info);
+  // Each Load click re-arms the default: show the video as soon as the info of
+  // this load says the hour is final. Later info changes (the 30 s re-poll that
+  // enables the Video button, live polls) never switch by themselves.
+  useEffect(() => {
+    pendingAutoRef.current = true;
+  }, [loadSeq]);
+  useEffect(() => {
+    if (!pendingAutoRef.current || info === null) return;
+    pendingAutoRef.current = false;
+    if (canVideo && modeRef.current === "audio") {
+      setBusy(true);
+      void toVideo().finally(() => setBusy(false));
+    }
+  }, [info, canVideo, loadSeq, toVideo]);
   useEffect(() => {
     if (!canVideo && modeRef.current === "video") {
       videoRef.current?.pause();
