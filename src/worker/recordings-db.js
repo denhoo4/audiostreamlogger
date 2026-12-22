@@ -278,7 +278,21 @@ function updateVideoRecording(
     return true;
 }
 
+/**
+ * Does a streams row with this folder still exist? Jobs call this before writing
+ * rows or dirs for a folder, so a stream deleted mid-job is not resurrected.
+ * Fails open (true) on a schema error so old/partial DBs keep working.
+ */
+function streamFolderExists(db, folder) {
+    try {
+        return db.prepare('SELECT 1 FROM streams WHERE folder = ?').get(folder) !== undefined;
+    } catch {
+        return true;
+    }
+}
+
 module.exports = {
+    streamFolderExists,
     updateVideoRecording,
     upsertRecordingMeta,
     upsertRecordingMetaBatch,

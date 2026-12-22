@@ -30,7 +30,7 @@ const {
     ffmpegConcatArgs,
 } = require('./exec-args');
 const { parseRecordingParts, isIgnoredEntry, VIDEO_EXTS } = require('../filename-utils');
-const { updateVideoRecording, splitStamp } = require('../recordings-db');
+const { updateVideoRecording, splitStamp, streamFolderExists } = require('../recordings-db');
 const { withBusyRetry } = require('../db');
 const { AUDIO_DIR, VIDEO_DIR } = require('./paths');
 const { parseWindow, isHourClosed, shouldKeepFull, nextStamp } = require('../hour-window');
@@ -246,6 +246,10 @@ async function finalizeHour(ctx, folder, stamp, files, names) {
     const info = await probeVideo(exec, finalPath);
     const offset = await measureAvOffsetMs(exec, finalPath);
     const sizeBytes = fs.statSync(finalPath).size;
+    // Stream deleted while ffmpeg/ffprobe ran: do not insert a row for it.
+    if (!streamFolderExists(ctx.db, folder)) {
+        return null;
+    }
     updateVideoRecording(ctx.db, {
         folder,
         stamp,
@@ -290,6 +294,10 @@ async function repairDerivedAudio(ctx, derivedFolder, stamp, finalFile, info) {
     }
     const ext = AUDIO_COMPANION_EXT[probed.audio[0]];
     if (!ext) {
+        return;
+    }
+    // The stream may have been deleted while we were probing: never recreate its dir.
+    if (!fs.existsSync(folderPath)) {
         return;
     }
     fs.mkdirSync(dir, { recursive: true });
@@ -397,6 +405,10 @@ async function runVideoFinalize(db, options = {}) {
         for (const stamp of [...byStamp.keys()].sort()) {
             if (!isHourClosed(stamp, ctx.now, ctx.overlapSeconds)) {
                 continue;
+            }
+            if (!streamFolderExists(db, folder)) {
+                log.push(`Stream ${folder} was deleted during the run; skipping the rest of its hours.`);
+                break;
             }
             const files = byStamp.get(stamp).sort((a, b) => a.part - b.part || (a.ext === '.ts' ? -1 : 1));
             try {
