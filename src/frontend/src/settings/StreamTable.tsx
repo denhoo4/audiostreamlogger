@@ -587,8 +587,8 @@ export default function StreamTable() {
   }
 
   /**
-   * Fire the DELETE once the typed folder name matches. Surfaces a 409
-   * ('recording right now') or any other backend error inline without closing
+   * Fire the DELETE once the typed folder name matches. Surfaces any
+   * backend error inline without closing
    * the panel so the admin can retry.
    */
   async function handleDeleteConfirm() {
@@ -1149,7 +1149,16 @@ export default function StreamTable() {
             <Alert color="red" role="alert">
               This permanently deletes the <b>{deleteTarget.name}</b> stream, its
               recordings rows and its on-disk folder{" "}
-              <code>{deleteTarget.folder}</code>. This cannot be undone.
+              <code>{deleteTarget.folder}</code>. This cannot be undone. If this
+              stream is recording right now, the running recording is stopped
+              and the current hour is lost.
+              {deleteImpact?.recordingNow && (
+                <>
+                  <br />
+                  <b>{deleteTarget.name} is recording right now.</b> Deleting it
+                  stops the recording and discards the current hour.
+                </>
+              )}
             </Alert>
             <Text>
               {deleteImpact

@@ -192,7 +192,9 @@ export default function App() {
     ? (selectedStream?.audio_folder ?? `${selectedFolder}-audio`)
     : selectedFolder;
   const [videoInfo, setVideoInfo] = useState<VideoHourInfo | null>(null);
-  const media = useMediaSwitch(ws, videoInfo, isVideo);
+  // Incremented by the Load button only: re-arms the "open in video" default.
+  const [loadSeq, setLoadSeq] = useState(0);
+  const media = useMediaSwitch(ws, videoInfo, isVideo, loadSeq);
   const videoMode = media.mode === "video";
 
   // File extension for the selected stream's recordings == its codec
@@ -436,6 +438,11 @@ export default function App() {
     // The loaded folder is the audio folder (the derived one for video streams).
     sel.folder = audioFolder;
     setLoaded(sel);
+    if (isVideo) {
+      // Drop the previous hour's info so it cannot trigger the video default.
+      setVideoInfo(null);
+      setLoadSeq((n) => n + 1);
+    }
     await reload(sel);
   }, [date, hour, selectedFolder, audioFolder, isVideo, selectedCodec, reload]);
 

@@ -833,6 +833,8 @@ export interface DeletionImpact {
   folder: string;
   fileCount: number;
   totalBytes: number;
+  /** True when the stream is recording the current hour right now. */
+  recordingNow?: boolean;
 }
 
 /** GET /api/streams/:id/deletion-impact -> advisory file/byte snapshot. */
@@ -849,9 +851,10 @@ export async function getDeletionImpact(id: number): Promise<DeletionImpact> {
 
 /**
  * DELETE /api/streams/:id -> remove a stream, its recordings rows AND its
- * on-disk folder (TODO item 25, destructive + irreversible). The backend
- * returns 409 when the stream is recording the current hour-slot right now;
- * that surfaces as an ApiError the caller shows inline.
+ * on-disk folder (TODO item 25, destructive + irreversible). A stream that is
+ * recording right now can be deleted too: the recorder stops it within seconds
+ * and the current hour is lost. Failures surface as an ApiError the caller
+ * shows inline.
  */
 export async function deleteStream(id: number): Promise<void> {
   const res = await fetch(`${window.location.origin}/api/streams/${id}`, {
