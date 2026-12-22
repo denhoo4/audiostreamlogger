@@ -153,7 +153,8 @@ describe("StreamTable video streams", () => {
     renderWithMantine(<StreamTable />);
     await screen.findByText("3FM Video");
     fireEvent.click(screen.getByRole("button", { name: "Edit 3FM Video" }));
-    expect(screen.queryByLabelText("Kind")).not.toBeInTheDocument();
+    expect(screen.getByLabelText("Kind")).toHaveValue("video");
+    expect(screen.queryByTestId("conversion-note")).not.toBeInTheDocument();
     expect(screen.getByLabelText("Page URL")).toHaveValue("https://www.npo3fm.nl/live");
     fireEvent.change(screen.getByLabelText("Retention (hours)"), { target: { value: "48" } });
     fireEvent.click(screen.getByRole("button", { name: "Save 3FM Video" }));
@@ -162,5 +163,95 @@ describe("StreamTable video streams", () => {
     expect(id).toBe(10);
     expect(body).toMatchObject({ folder: "3fm_video", kind: "video", source_type: "npo", retention_hours: 48 });
     expect(body).not.toHaveProperty("codec");
+  });
+  describe("converting an existing stream", () => {
+    const AUDIO_ROW: StreamRecord = {
+      ...base,
+      id: 20,
+      name: "Radio 538",
+      folder: "radio_538",
+      url: "https://radio538.example/index.m3u8",
+      codec: "mp3",
+      bitrate_kbps: 160,
+      kind: "audio",
+      derived_from: null,
+      sort_order: 2,
+    };
+    it("audio -> video: shows the note, hides quality selectors and saves kind video without codec fields", async () => {
+      getStreams.mockResolvedValue([AUDIO_ROW]);
+      updateStream.mockResolvedValue({
+        ...AUDIO_ROW,
+        kind: "video",
+        conversion: { from: "audio", to: "video", effective: "next_hour" },
+      });
+      renderWithMantine(<StreamTable />);
+      await screen.findByText("Radio 538");
+      fireEvent.click(screen.getByRole("button", { name: "Edit Radio 538" }));
+      expect(screen.getByLabelText("Kind")).toHaveValue("audio");
+      expect(screen.queryByTestId("conversion-note")).not.toBeInTheDocument();
+      fireEvent.change(screen.getByLabelText("Kind"), { target: { value: "video" } });
+      expect(screen.getByTestId("conversion-note")).toHaveTextContent(/Checks that the source has video when you save/);
+      expect(screen.getByTestId("conversion-note")).toHaveTextContent(/Past recordings are kept/);
+      expect(screen.queryByLabelText("Codec")).not.toBeInTheDocument();
+      fireEvent.click(screen.getByRole("button", { name: "Save Radio 538" }));
+      await waitFor(() => expect(updateStream).toHaveBeenCalledTimes(1));
+      const [id, body] = updateStream.mock.calls[0] as [number, Record<string, unknown>];
+      expect(id).toBe(20);
+      expect(body).toMatchObject({ folder: "radio_538", kind: "video", source_type: "hls", url: AUDIO_ROW.url });
+      expect(body).not.toHaveProperty("codec");
+      expect(body).not.toHaveProperty("bitrate_kbps");
+      expect(await screen.findByText(/Saved\. Recording as Video \+ Audio from the next hour/)).toBeInTheDocument();
+    });
+    it("audio -> video refused: the API message is shown and the editor stays open", async () => {
+      getStreams.mockResolvedValue([AUDIO_ROW]);
+      const { ApiError } = await import("../api");
+      updateStream.mockRejectedValue(new ApiError("source has no video stream: reachable audio stream", 422, "kind"));
+      renderWithMantine(<StreamTable />);
+      await screen.findByText("Radio 538");
+      fireEvent.click(screen.getByRole("button", { name: "Edit Radio 538" }));
+      fireEvent.change(screen.getByLabelText("Kind"), { target: { value: "video" } });
+      fireEvent.click(screen.getByRole("button", { name: "Save Radio 538" }));
+      expect(await screen.findByRole("alert")).toHaveTextContent("source has no video stream: reachable audio stream");
+      expect(screen.getByLabelText("Kind")).toHaveValue("video");
+    });
+    it("video -> audio: codec selectors come back with mp3 @ 160 and the payload carries kind audio", async () => {
+      getStreams.mockResolvedValue([{ ...VIDEO_ROW, source_type: "hls", resolver_config: null }, DERIVED_ROW]);
+      updateStream.mockResolvedValue({
+        ...AUDIO_ROW,
+        id: 10,
+        conversion: { from: "video", to: "audio", effective: "next_hour" },
+      });
+      renderWithMantine(<StreamTable />);
+      await screen.findByText("3FM Video");
+      fireEvent.click(screen.getByRole("button", { name: "Edit 3FM Video" }));
+      fireEvent.change(screen.getByLabelText("Kind"), { target: { value: "audio" } });
+      expect(screen.getByTestId("conversion-note")).toHaveTextContent(/only audio is recorded/);
+      expect(screen.getByLabelText("Codec")).toHaveValue("mp3");
+      expect(screen.getByLabelText("Bitrate (kbps)")).toHaveValue("160");
+      expect(screen.queryByLabelText("Source type")).not.toBeInTheDocument();
+      fireEvent.click(screen.getByRole("button", { name: "Save 3FM Video" }));
+      await waitFor(() => expect(updateStream).toHaveBeenCalledTimes(1));
+      const [id, body] = updateStream.mock.calls[0] as [number, Record<string, unknown>];
+      expect(id).toBe(10);
+      expect(body).toMatchObject({ folder: "3fm_video", kind: "audio", codec: "mp3", bitrate_kbps: 160 });
+      expect(await screen.findByText(/Saved\. Recording as Audio from the next hour/)).toBeInTheDocument();
+    });
+    it("switching the type back restores the stored values and removes the conversion note", async () => {
+      getStreams.mockResolvedValue([AUDIO_ROW]);
+      updateStream.mockResolvedValue(AUDIO_ROW);
+      renderWithMantine(<StreamTable />);
+      await screen.findByText("Radio 538");
+      fireEvent.click(screen.getByRole("button", { name: "Edit Radio 538" }));
+      fireEvent.change(screen.getByLabelText("Kind"), { target: { value: "video" } });
+      fireEvent.change(screen.getByLabelText("Kind"), { target: { value: "audio" } });
+      expect(screen.queryByTestId("conversion-note")).not.toBeInTheDocument();
+      expect(screen.getByLabelText("Codec")).toHaveValue("mp3");
+      fireEvent.click(screen.getByRole("button", { name: "Save Radio 538" }));
+      await waitFor(() => expect(updateStream).toHaveBeenCalledTimes(1));
+      const body = updateStream.mock.calls[0][1] as Record<string, unknown>;
+      expect(body.kind).toBeUndefined();
+      expect(body).toMatchObject({ codec: "mp3", bitrate_kbps: 160 });
+      expect(screen.queryByText(/Saved\. Recording as/)).not.toBeInTheDocument();
+    });
   });
 });

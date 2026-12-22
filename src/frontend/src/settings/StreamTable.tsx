@@ -458,9 +458,28 @@ export default function StreamTable() {
     }
   }
 
-  /** Switch a NEW row between audio and video, resetting the kind-specific fields. */
+  /**
+   * Switch a row between audio and video, resetting the kind-specific fields.
+   * On an EXISTING row this is a conversion (saved as a mutation): switching
+   * back to the stored kind restores the stored values.
+   */
   function handleKindChange(kind: "audio" | "video") {
     clearTest();
+    const original =
+      editing && typeof editing.id === "number"
+        ? streams.find((r) => r.id === editing.id)
+        : undefined;
+    if (original && (original.kind === "video") === (kind === "video")) {
+      patchDraft({
+        kind: original.kind === "video" ? "video" : undefined,
+        source_type: original.kind === "video" ? (original.source_type ?? "hls") : undefined,
+        resolver_config: original.kind === "video" ? (original.resolver_config ?? null) : undefined,
+        codec: original.codec,
+        bitrate_kbps: original.bitrate_kbps,
+        bit_depth: original.bit_depth,
+      });
+      return;
+    }
     if (kind === "video") {
       patchDraft({
         kind: "video",
@@ -541,14 +560,22 @@ export default function StreamTable() {
         }
       } else {
         const original = streams.find((s) => s.id === editing.id);
-        await updateStream(
-          editing.id,
-          toPayload(
-            withResolver(editing.draft),
-            // Keep the STORED folder verbatim; never re-derive on a name edit.
-            original ? original.folder : editing.draft.folder,
-          ),
+        const payload = toPayload(
+          withResolver(editing.draft),
+          // Keep the STORED folder verbatim; never re-derive on a name edit.
+          original ? original.folder : editing.draft.folder,
         );
+        // An absent kind means "unchanged" to the API: converting a video row to
+        // audio must say so explicitly.
+        if (original?.kind === "video" && payload.kind !== "video") {
+          payload.kind = "audio";
+        }
+        const saved = await updateStream(editing.id, payload);
+        if (saved.conversion) {
+          setFolderNotice(
+            `Saved. Recording as ${typeLabel(saved.conversion.to)} from the next hour. Past recordings are kept.`,
+          );
+        }
       }
       cancelEdit();
       await refresh();
@@ -640,6 +667,13 @@ export default function StreamTable() {
         ? (existingRow.probe_json.bitrate_kbps as number)
         : null);
     const detected = isVideo ? describeVideoProbe(testResult?.video) : null;
+    // An existing row whose Type was changed in the editor is saved as a conversion.
+    const conversion =
+      existingRow && (existingRow.kind === "video") !== isVideo
+        ? isVideo
+          ? ("to_video" as const)
+          : ("to_audio" as const)
+        : null;
     return (
       <>
         {/* No star control while editing (placeholder kept first for alignment). */}
@@ -750,23 +784,28 @@ export default function StreamTable() {
           </Stack>
         </Table.Td>
         <Table.Td>
-            {isNew && (
-              <NativeSelect
-                aria-label="Kind"
-                value={isVideo ? "video" : "audio"}
-                onChange={(e) =>
-                  handleKindChange(e.currentTarget.value as "audio" | "video")
-                }
-                data={[
-                  { value: "audio", label: "Audio" },
-                  { value: "video", label: "Video" },
-                ]}
-              />
-            )}
-          {!isNew && typeLabel(draft.kind)}
+          <NativeSelect
+            aria-label="Kind"
+            value={isVideo ? "video" : "audio"}
+            onChange={(e) =>
+              handleKindChange(e.currentTarget.value as "audio" | "video")
+            }
+            data={[
+              { value: "audio", label: "Audio" },
+              { value: "video", label: "Video + Audio" },
+            ]}
+          />
         </Table.Td>
         <Table.Td>
           <Stack gap="xs">
+            {conversion && (
+              <Text size="xs" c="orange" role="note" data-testid="conversion-note">
+                {conversion === "to_video"
+                  ? "Converts to Video + Audio from the next hour. Checks that the source has video when you save. "
+                  : "Converts to Audio from the next hour; only audio is recorded from then on. "}
+                Past recordings are kept.
+              </Text>
+            )}
             {isVideo && (
               <Text size="xs" c="dimmed">
                 Stream copy: stored in the source format
