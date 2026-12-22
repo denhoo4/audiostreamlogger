@@ -189,7 +189,7 @@ test('deletionImpact reports file count + total bytes; zeros for a missing folde
     assert.ok(impact.totalBytes >= 150);
 
     const none = lifecycle.deletionImpact('ghost');
-    assert.deepStrictEqual(none, { folder: 'ghost', fileCount: 0, totalBytes: 0 });
+    assert.deepStrictEqual(none, { folder: 'ghost', fileCount: 0, totalBytes: 0, recordingNow: false });
 });
 
 /* ------------------------------------------------------------------ *
@@ -232,24 +232,49 @@ test('DELETE is NOT blocked by a purely HISTORICAL recording row (tautology fixe
     assert.strictEqual(db.prepare('SELECT COUNT(*) c FROM streams').get().c, 0);
 });
 
-test('DELETE IS blocked (409) when a current-slot row has status=recording', () => {
+test('DELETE succeeds while a current-slot row has status=recording', () => {
     const id = insertStream('radio1');
+    writeRecordingFile('radio1', '2026-10-23', '09');
     const now = new Date();
     const slot = amsterdamSlot(now);
     insertRecordingRow('radio1', slot.date, slot.hour, 'recording');
-
-    assert.throws(
-        () => lifecycle.deleteStreamWithFolder(id, { db, now }),
-        lifecycle.StreamRecordingNowError
-    );
-    // Nothing was removed.
-    assert.strictEqual(db.prepare('SELECT COUNT(*) c FROM streams').get().c, 1);
+    const res = lifecycle.deleteStreamWithFolder(id, { db, now, sweepDelayMs: null });
+    assert.strictEqual(res.removed, true);
+    assert.strictEqual(res.wasRecording, true);
+    assert.strictEqual(db.prepare('SELECT COUNT(*) c FROM streams').get().c, 0);
     assert.strictEqual(
         db.prepare("SELECT COUNT(*) c FROM recordings WHERE stream_folder='radio1'").get().c,
-        1
+        0
     );
+    assert.strictEqual(fs.existsSync(path.join(audioDir, 'radio1')), false);
 });
-
+test('deletionImpact reports recordingNow for a current-slot recording row', () => {
+    const now = new Date();
+    const slot = amsterdamSlot(now);
+    assert.strictEqual(lifecycle.deletionImpact('radio1', { db, now }).recordingNow, false);
+    insertRecordingRow('radio1', slot.date, slot.hour, 'recording');
+    assert.strictEqual(lifecycle.deletionImpact('radio1', { db, now }).recordingNow, true);
+});
+test('delayed sweep removes a recreated dir but keeps it when the stream exists again', () => {
+    const id = insertStream('radio1');
+    let scheduled = null;
+    const schedule = (fn, ms) => {
+        scheduled = { fn, ms };
+        return { unref() {} };
+    };
+    lifecycle.deleteStreamWithFolder(id, { db, schedule, sweepDelayMs: 5 });
+    assert.strictEqual(scheduled.ms, 5);
+    // Recorder start that was in flight recreates the dir.
+    fs.mkdirSync(path.join(audioDir, 'radio1'), { recursive: true });
+    scheduled.fn();
+    assert.strictEqual(fs.existsSync(path.join(audioDir, 'radio1')), false);
+    // Same folder re-created as a stream: the sweep must leave its dir alone.
+    const id2 = insertStream('radio1');
+    assert.ok(id2);
+    fs.mkdirSync(path.join(audioDir, 'radio1'), { recursive: true });
+    scheduled.fn();
+    assert.strictEqual(fs.existsSync(path.join(audioDir, 'radio1')), true);
+});
 test('DELETE NOT blocked when current-slot row is complete (not recording)', () => {
     const id = insertStream('radio1');
     const now = new Date();

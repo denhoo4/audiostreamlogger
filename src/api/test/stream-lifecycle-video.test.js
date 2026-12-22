@@ -55,7 +55,7 @@ beforeEach(() => {
 });
 test('deletionImpact counts both directories of a video stream', () => {
     const impact = lifecycle.deletionImpact('vis', { kind: 'video' });
-    assert.deepStrictEqual(impact, { folder: 'vis', fileCount: 4, totalBytes: 100 + 50 + 10 + 2 });
+    assert.deepStrictEqual(impact, { folder: 'vis', fileCount: 4, totalBytes: 100 + 50 + 10 + 2, recordingNow: false });
     assert.strictEqual(lifecycle.deletionImpact('vis').fileCount, 0, 'audio view of the same name sees no files');
 });
 test('delete removes both dirs, both rows sets and the derived stream', () => {
@@ -66,12 +66,16 @@ test('delete removes both dirs, both rows sets and the derived stream', () => {
     assert.strictEqual(db.prepare('SELECT COUNT(*) n FROM streams').get().n, 0);
     assert.strictEqual(db.prepare('SELECT COUNT(*) n FROM recordings').get().n, 0);
 });
-test('delete is refused while the derived audio folder records the current hour', () => {
+test('delete succeeds while the derived audio folder records the current hour', () => {
     const slot = amsterdamSlot(new Date());
     db.prepare("INSERT OR REPLACE INTO recordings (stream_folder,date,hour,file_path,status) VALUES ('vis-audio',?,?,'/x.aac','recording')").run(slot.date, slot.hour);
-    assert.throws(() => lifecycle.deleteStreamWithFolder(video.id), lifecycle.StreamRecordingNowError);
-    assert.strictEqual(db.prepare('SELECT COUNT(*) n FROM streams').get().n, 2);
-    assert.ok(fs.existsSync(path.join(videoDir, 'vis')));
+    assert.strictEqual(lifecycle.deletionImpact('vis', { kind: 'video' }).recordingNow, true);
+    const res = lifecycle.deleteStreamWithFolder(video.id, { sweepDelayMs: null });
+    assert.strictEqual(res.wasRecording, true);
+    assert.ok(!fs.existsSync(path.join(videoDir, 'vis')));
+    assert.ok(!fs.existsSync(path.join(audioDir, 'vis-audio')));
+    assert.strictEqual(db.prepare('SELECT COUNT(*) n FROM streams').get().n, 0);
+    assert.strictEqual(db.prepare('SELECT COUNT(*) n FROM recordings').get().n, 0);
 });
 test('rename moves video and audio folders, files and rows', () => {
     const res = lifecycle.renameStreamFolder('vis', 'vis2', { kind: 'video' });

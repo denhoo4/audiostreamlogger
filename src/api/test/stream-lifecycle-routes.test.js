@@ -160,15 +160,19 @@ test('DELETE removes the stream + its folder (200 ok)', async () => {
     );
 });
 
-test('DELETE returns 409 when recording the current hour-slot', async () => {
+test('DELETE returns 200 with wasRecording when recording the current hour-slot', async () => {
     const created = (await reqJson('POST', '/api/streams', GOOD)).body;
     const slot = amsterdamSlot(new Date());
     insertRecording('radio_one', slot.date, slot.hour, 'recording');
 
+    const impact = await reqJson('GET', `/api/streams/${created.id}/deletion-impact`);
+    assert.strictEqual(impact.body.recordingNow, true);
+
     const del = await reqJson('DELETE', `/api/streams/${created.id}`);
-    assert.strictEqual(del.status, 409);
-    // The stream is NOT removed.
-    assert.strictEqual(db.prepare('SELECT COUNT(*) c FROM streams').get().c, 1);
+    assert.strictEqual(del.status, 200);
+    assert.strictEqual(del.body.wasRecording, true);
+    assert.strictEqual(db.prepare('SELECT COUNT(*) c FROM streams').get().c, 0);
+    assert.strictEqual(db.prepare('SELECT COUNT(*) c FROM recordings').get().c, 0);
 });
 
 test('DELETE unknown id returns 404', async () => {

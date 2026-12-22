@@ -402,8 +402,9 @@ router.put('/streams/:id', requireAuth, (req, res) => {
 // deleteStreamWithFolder removes the rows (recordings + streams) TRANSACTIONALLY
 // FIRST, then rm's the folder — the row-first ordering closes the window where
 // the live recorder could resurrect the folder (see the service for the full
-// rationale). It refuses with 409 when the stream is recording the current hour
-// right now. An fs.rm failure AFTER the rows are gone is reported (fsError) but
+// rationale). A stream that is recording right now can be deleted: the recorder
+// stops its ffmpeg within seconds once the streams row is gone (wasRecording
+// reports it). An fs.rm failure AFTER the rows are gone is reported (fsError) but
 // is not an error: the stream is already logically deleted.
 router.delete('/streams/:id', requireAuth, (req, res) => {
     const id = Number(req.params.id);
@@ -421,11 +422,8 @@ router.delete('/streams/:id', requireAuth, (req, res) => {
         if (!result) {
             return res.status(404).json({ error: 'stream not found' });
         }
-        return res.json({ ok: true, folder: result.folder, fsError: result.fsError });
+        return res.json({ ok: true, folder: result.folder, fsError: result.fsError, wasRecording: result.wasRecording });
     } catch (err) {
-        if (err instanceof StreamRecordingNowError) {
-            return res.status(409).json({ error: err.message });
-        }
         if (err instanceof UnsafeFolderError) {
             return res.status(400).json({ error: err.message, field: 'folder' });
         }
