@@ -284,6 +284,26 @@ function migrateRecordingsVideoColumns(db) {
 }
 
 /**
+ * Guarded in-place migration for `recordings.media_type` ('audio' | 'video'):
+ * the per-hour media type, needed because a stream converted between audio and
+ * video has hours of both kinds under one stream_folder. Adds the nullable
+ * column and backfills existing rows from the file extension; idempotent (the
+ * backfill only touches NULL rows).
+ */
+function migrateRecordingsMediaType(db) {
+    const cols = db.prepare('PRAGMA table_info(recordings)').all();
+    if (!cols.some((c) => c.name === 'media_type')) {
+        db.exec('ALTER TABLE recordings ADD COLUMN media_type TEXT');
+    }
+    db.exec(
+        `UPDATE recordings SET media_type = CASE
+            WHEN lower(file_path) LIKE '%.mkv' OR lower(file_path) LIKE '%.mp4' OR lower(file_path) LIKE '%.ts' THEN 'video'
+            ELSE 'audio' END
+         WHERE media_type IS NULL`
+    );
+}
+
+/**
  * Guarded table-rebuild migration: DBs created before the 'reconcile' job type
  * existed (and later 'videofinalize') carry a `type CHECK` without it on `jobs` and `schedules`, and
  * `CREATE TABLE IF NOT EXISTS` never updates it (so seedJobConfig's
@@ -463,6 +483,7 @@ function applySchema(db) {
     db.exec(RECORDINGS_TABLE);
     migrateRecordingsGapFlag(db);
     migrateRecordingsVideoColumns(db);
+    migrateRecordingsMediaType(db);
     db.exec(RECORDINGS_FOLDER_DATE_INDEX);
     db.exec(RECORDINGS_DATE_INDEX);
     db.exec(NOTIFICATION_INCIDENTS_TABLE);
@@ -476,6 +497,7 @@ module.exports = {
     migrateStreamsRetention,
     migrateVideoColumns,
     migrateRecordingsVideoColumns,
+    migrateRecordingsMediaType,
     migrateRecordingsGapFlag,
     migrateJobTypeCheck,
     migrateAppUsers,

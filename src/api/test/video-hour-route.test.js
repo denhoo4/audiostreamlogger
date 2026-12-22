@@ -12,13 +12,16 @@ const { DatabaseSync } = require('node:sqlite');
 const { applySchema } = require('../db/schema');
 let root;
 let videoDir;
+let audioDir;
 let db;
 let server;
 let base;
 before(async () => {
     root = fs.mkdtempSync(path.join(os.tmpdir(), 'asl-videohour-'));
     videoDir = path.join(root, 'video');
+    audioDir = path.join(root, 'audio');
     process.env.VIDEO_DIR = videoDir;
+    process.env.AUDIO_DIR = audioDir;
     db = new DatabaseSync(path.join(root, 'app.db'));
     const dbModulePath = require.resolve('../db');
     require.cache[dbModulePath] = { id: dbModulePath, filename: dbModulePath, loaded: true, exports: db };
@@ -35,9 +38,11 @@ after(async () => {
     db.close();
     fs.rmSync(root, { recursive: true, force: true });
     delete process.env.VIDEO_DIR;
+    delete process.env.AUDIO_DIR;
 });
 beforeEach(() => {
     db.exec('DELETE FROM streams; DELETE FROM recordings;');
+    fs.rmSync(audioDir, { recursive: true, force: true });
     fs.rmSync(videoDir, { recursive: true, force: true });
     fs.mkdirSync(path.join(videoDir, 'vis'), { recursive: true });
     db.exec("INSERT INTO streams (country,name,folder,url,kind) VALUES ('NL','Vis','vis','https://x/l','video'),('NL','Radio','radio','https://x/a','audio')");
@@ -61,7 +66,7 @@ test('final mkv hour: available, final, details from the row, size from disk', a
     assert.deepStrictEqual(body, {
         available: true, final: true, url: '/video/vis/vis-2026-10-23-14.mkv', file: 'vis-2026-10-23-14.mkv',
         ext: 'mkv', container: 'matroska', duration_seconds: 3601.5, size_bytes: 1234, width: 1920, height: 1080,
-        video_codec: 'h264', av_offset_ms: 0, status: 'complete',
+        video_codec: 'h264', av_offset_ms: 0, status: 'complete', audio: null,
     });
 });
 test('a .ts file, a recording hour, and unmerged parts are available but not final', async () => {
@@ -83,7 +88,7 @@ test('row names a .ts that was remuxed to .mkv: the final file is found', async 
     assert.deepStrictEqual([body.available, body.file, body.final], [true, 'vis-2026-10-23-14.mkv', true]);
 });
 test('no row, no file, audio folder or unknown folder: available=false', async () => {
-    assert.deepStrictEqual((await get(Q)).body, { available: false, final: false });
+    assert.deepStrictEqual((await get(Q)).body, { available: false, final: false, audio: null });
     addRow('vis-2026-10-23-14.mkv'); // row but no file on disk
     assert.strictEqual((await get(Q)).body.available, false);
     assert.strictEqual((await get('folder=radio&date=2026-10-23&hour=14')).body.available, false);
@@ -109,4 +114,45 @@ test('a hostile file_path in the row cannot escape the video folder', async () =
     fs.writeFileSync(path.join(root, 'secret.mkv'), 'x');
     db.prepare("INSERT INTO recordings (stream_folder,date,hour,file_path,status) VALUES ('vis','2026-10-23','14',?, 'complete')").run('../../secret.mkv');
     assert.strictEqual((await get(Q)).body.available, false);
+});
+
+// --- mixed history of a stream converted between audio and video ------------
+const put = (file, content = 'x') => {
+    fs.mkdirSync(path.dirname(file), { recursive: true });
+    fs.writeFileSync(file, content);
+};
+test('video stream: the audio of the hour comes from the companion folder', async () => {
+    put(path.join(videoDir, 'vis', 'vis-2026-10-23-14.mkv'));
+    put(path.join(audioDir, 'vis-audio', 'vis-audio-2026-10-23-14.aac'));
+    addRow('vis-2026-10-23-14.mkv');
+    const { body } = await get(Q);
+    assert.strictEqual(body.available, true);
+    assert.deepStrictEqual(body.audio, { folder: 'vis-audio', ext: 'aac' });
+});
+test('video stream, old audio-only hour (from before the conversion): no video, audio from the plain folder', async () => {
+    put(path.join(audioDir, 'vis', 'vis-2026-10-23-14.mp3'));
+    db.prepare("INSERT INTO recordings (stream_folder,date,hour,file_path,status,media_type) VALUES ('vis','2026-10-23','14',?, 'complete','audio')")
+        .run(path.join(audioDir, 'vis', 'vis-2026-10-23-14.mp3'));
+    const { body } = await get(Q);
+    assert.deepStrictEqual(body, { available: false, final: false, audio: { folder: 'vis', ext: 'mp3' } });
+});
+test('audio stream with an old video hour: video offered, audio from the dormant companion', async () => {
+    db.exec("INSERT INTO streams (country,name,folder,url,kind,derived_from) SELECT 'NL','Radio (audio)','radio-audio','https://x/a','audio',id FROM streams WHERE folder = 'radio'");
+    put(path.join(videoDir, 'radio', 'radio-2026-10-23-14.mkv'));
+    put(path.join(audioDir, 'radio-audio', 'radio-audio-2026-10-23-14.aac'));
+    db.prepare("INSERT INTO recordings (stream_folder,date,hour,file_path,status,media_type) VALUES ('radio','2026-10-23','14',?, 'complete','video')")
+        .run(path.join(videoDir, 'radio', 'radio-2026-10-23-14.mkv'));
+    const { body } = await get('folder=radio&date=2026-10-23&hour=14');
+    assert.strictEqual(body.available, true);
+    assert.strictEqual(body.url, '/video/radio/radio-2026-10-23-14.mkv');
+    assert.deepStrictEqual(body.audio, { folder: 'radio-audio', ext: 'aac' });
+});
+test('audio stream, plain audio hour (no video row): not available, audio in its own folder', async () => {
+    put(path.join(audioDir, 'radio', 'radio-2026-10-23-14.mp3'));
+    db.prepare("INSERT INTO recordings (stream_folder,date,hour,file_path,status,media_type) VALUES ('radio','2026-10-23','14','radio-2026-10-23-14.mp3','complete','audio')").run();
+    assert.deepStrictEqual((await get('folder=radio&date=2026-10-23&hour=14')).body, { available: false, final: false, audio: { folder: 'radio', ext: 'mp3' } });
+});
+test('a derived companion folder is never answered as a stream', async () => {
+    db.exec("INSERT INTO streams (country,name,folder,url,kind,derived_from) SELECT 'NL','Vis (audio)','vis-audio','https://x/l','audio',id FROM streams WHERE folder = 'vis'");
+    assert.deepStrictEqual((await get('folder=vis-audio&date=2026-10-23&hour=14')).body, { available: false, final: false });
 });

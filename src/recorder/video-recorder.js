@@ -12,7 +12,7 @@
 const fs = require('fs');
 const path = require('path');
 const { isValidFolder, isContainedPath } = require('./folder-utils');
-const { decideStart, scanHour, isStaleEntry } = require('./supervise');
+const { decideStart, scanHour, isStaleEntry, otherKindHasHour } = require('./supervise');
 const { segmentOutputName, videoStartBackoffMs, nextVideoFailures } = require('./backoff-helpers');
 const { videoOutputOptions, audioCompanionOptions, chooseContainerAndExt } = require('./video-options');
 const { secondsUntilNextHour, currentHourStamp } = require('./time-helpers');
@@ -55,12 +55,27 @@ function createVideoRecorder({
     detectVideo,
     cleanupEmptyAttempt,
     isStreamKnown = () => true,
+    // Restart after a clean hour: recorder.js re-reads the stream row so a changed
+    // kind/url applies. The default keeps the captured item (tests, old behaviour).
+    restart = (folder, item) => startIfIdle(item),
     sleep = (ms) => new Promise((r) => setTimeout(r, ms)),
     now = () => new Date(),
     log,
 }) {
     // Per folder: consecutive failed starts and the earliest next start.
     const backoff = new Map();
+    // folder -> stamp already logged by the hour guard (one info line per hour).
+    const guardLogged = new Map();
+    function hourBelongsToAudio(folder, stamp) {
+        if (!otherKindHasHour(audioBase, folder, stamp)) {
+            return false;
+        }
+        if (guardLogged.get(folder) !== stamp) {
+            guardLogged.set(folder, stamp);
+            log.info(`recorder: folder ${folder} already has an audio recording for ${stamp} (stream was converted); video starts at the next hour.`);
+        }
+        return true;
+    }
 
     function syncRowIn(base, folder, stamp) {
         const dir = path.join(base, folder);
@@ -148,6 +163,10 @@ function createVideoRecorder({
         if (bo && Date.now() < bo.notBefore) {
             return;
         }
+        // Converted stream: never write into an hour the audio kind already owns.
+        if (hourBelongsToAudio(folder, currentHourStamp(now()))) {
+            return;
+        }
 
         // Mark running synchronously, before the first await.
         const entry = { command: null, intentionalStop: false, stamp: currentHourStamp(now()) };
@@ -177,6 +196,9 @@ function createVideoRecorder({
             const stamp = currentHourStamp(t);
             const secondsLeft = secondsUntilNextHour(t);
             entry.stamp = stamp;
+            if (hourBelongsToAudio(folder, stamp)) {
+                return;
+            }
             const { videoExt, audioExt } = chooseContainerAndExt(detected);
             const audioOpts = audioCompanionOptions(detected);
             if (!audioOpts) {
@@ -228,13 +250,13 @@ function createVideoRecorder({
                 audioPath = path.join(aDir, audioName);
             }
 
-            const folders = [{ folder, ext: videoExt }];
+            const folders = [{ folder, ext: videoExt, mediaType: 'video' }];
             if (audioName) {
-                folders.push({ folder: audioFolder, ext: audioExt });
+                folders.push({ folder: audioFolder, ext: audioExt, mediaType: 'audio' });
             }
             for (const f of folders) {
                 if (partNumber === 1) {
-                    dbWrite('start', (db) => recordingsDb.upsertRecordingStart(db, { folder: f.folder, stamp, ext: f.ext }));
+                    dbWrite('start', (db) => recordingsDb.upsertRecordingStart(db, { folder: f.folder, stamp, ext: f.ext, mediaType: f.mediaType }));
                 } else {
                     dbWrite('segment', (db) => recordingsDb.markSegment(db, { folder: f.folder, stamp, attempt: partNumber - 1 }));
                 }
@@ -306,7 +328,7 @@ function createVideoRecorder({
                 }
                 // VIDEO_TEST_SECS runs once: no immediate restart.
                 if (!testSecs && runMs >= IMMEDIATE_RESTART_MIN_RUN_MS) {
-                    startIfIdle(item).catch((err) => log.error(`recorder: restart for ${folder} failed:`, err));
+                    Promise.resolve(restart(folder, item)).catch((err) => log.error(`recorder: restart for ${folder} failed:`, err));
                 }
             };
             command

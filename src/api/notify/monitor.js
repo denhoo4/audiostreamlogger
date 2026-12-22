@@ -63,18 +63,30 @@ function collectState(deps, cfg) {
     const nowMs = deps.now();
     const hourStartMs = Math.floor(nowMs / HOUR_MS) * HOUR_MS; // UTC-hour aligned; Amsterdam offsets are whole hours
     const cur = slotParts(hourStartMs);
-    const streams = db
-        .prepare('SELECT folder, name, created_at FROM streams ORDER BY sort_order, id')
-        .all()
-        .map((r) => ({
-            folder: r.folder,
-            name: r.name,
-            createdAtMs: Date.parse(`${String(r.created_at).replace(' ', 'T')}Z`) || null,
-        }));
+    // One entry per user-visible stream. The derived audio companion of a video
+    // stream is not a stream of its own: its folder is where the video stream's
+    // audio is written, so it supplies the activity of the video stream. A dormant
+    // companion (the stream was converted back to audio) is never listed, so it
+    // cannot raise a false stream_down.
+    const rows = db
+        .prepare(
+            `SELECT s.folder, s.name, s.created_at,
+                    CASE WHEN s.kind = 'video'
+                         THEN COALESCE((SELECT d.folder FROM streams d WHERE d.derived_from = s.id LIMIT 1), s.folder || '-audio')
+                         ELSE s.folder END AS activity_folder
+               FROM streams s WHERE s.derived_from IS NULL ORDER BY s.sort_order, s.id`
+        )
+        .all();
+    const streams = rows.map((r) => ({
+        folder: r.folder,
+        name: r.name,
+        activityFolder: r.activity_folder,
+        createdAtMs: Date.parse(`${String(r.created_at).replace(' ', 'T')}Z`) || null,
+    }));
 
     const lastActivityMs = {};
     for (const st of streams) {
-        const files = filesForStamp(deps, st.folder, `${cur.date}-${cur.hour}`);
+        const files = filesForStamp(deps, st.activityFolder, `${cur.date}-${cur.hour}`);
         lastActivityMs[st.folder] = files.length ? Math.max(...files.map((f) => f.mtimeMs)) : null;
     }
 
@@ -88,7 +100,7 @@ function collectState(deps, cfg) {
             .all(p.date, p.hour);
         const present = new Set(rows.map((r) => r.stream_folder));
         for (const st of streams) {
-            if (!present.has(st.folder) && filesForStamp(deps, st.folder, `${p.date}-${p.hour}`).length) {
+            if (present.has(st.activityFolder) || filesForStamp(deps, st.activityFolder, `${p.date}-${p.hour}`).length) {
                 present.add(st.folder);
             }
         }

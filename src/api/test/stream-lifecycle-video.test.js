@@ -56,7 +56,7 @@ beforeEach(() => {
 test('deletionImpact counts both directories of a video stream', () => {
     const impact = lifecycle.deletionImpact('vis', { kind: 'video' });
     assert.deepStrictEqual(impact, { folder: 'vis', fileCount: 4, totalBytes: 100 + 50 + 10 + 2, recordingNow: false });
-    assert.strictEqual(lifecycle.deletionImpact('vis').fileCount, 0, 'audio view of the same name sees no files');
+    assert.strictEqual(lifecycle.deletionImpact('vis').fileCount, 4, 'the footprint follows the rows, not the kind argument');
 });
 test('delete removes both dirs, both rows sets and the derived stream', () => {
     const res = lifecycle.deleteStreamWithFolder(video.id);

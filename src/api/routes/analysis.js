@@ -191,7 +191,11 @@ router.get('/storage-estimate', requireAuth, (req, res) => {
 
                 const all = listStreams();
         const byId = new Map(all.map((s) => [s.id, s]));
-        const streams = all.map((s) => ({
+        // A dormant audio companion (its video stream was converted back to
+        // audio) records nothing any more, so it is not projected.
+        const streams = all
+            .filter((s) => s.derived_from == null || byId.get(s.derived_from)?.kind === 'video')
+            .map((s) => ({
             folder: s.folder,
             name: s.name,
             kind: s.kind,

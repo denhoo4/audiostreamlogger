@@ -157,3 +157,30 @@ test('events switched off are not reported', async () => {
     files.alpha[1].mtimeMs = T0;
     assert.strictEqual(await runOnce(deps(T0 + 20 * MIN)), 0);
 });
+
+test('a video stream is judged by its companion audio folder, a dormant companion raises nothing', async () => {
+    db.exec('DELETE FROM streams');
+    db.prepare("INSERT INTO streams (id,country,name,folder,url,kind,created_at) VALUES (1,'NL','Vid','vid','http://x','video','2026-01-01 00:00:00')").run();
+    db.prepare("INSERT INTO streams (id,country,name,folder,url,kind,derived_from,created_at) VALUES (2,'NL','Vid (audio)','vid-audio','http://x','audio',1,'2026-01-01 00:00:00')").run();
+    // A converted-back stream: audio now, its companion is dormant and has no fresh files.
+    db.prepare("INSERT INTO streams (id,country,name,folder,url,kind,created_at) VALUES (3,'NL','Conv','conv','http://x','audio','2026-01-01 00:00:00')").run();
+    db.prepare("INSERT INTO streams (id,country,name,folder,url,kind,derived_from,created_at) VALUES (4,'NL','Conv (audio)','conv-audio','http://x','audio',3,'2026-01-01 00:00:00')").run();
+    files = {
+        'vid-audio': [
+            { name: 'vid-audio-2026-10-23-11.aac', mtimeMs: T0 - 1 },
+            { name: 'vid-audio-2026-10-23-12.aac', mtimeMs: T0 + 19 * MIN },
+        ],
+        conv: [
+            { name: 'conv-2026-10-23-11.aac', mtimeMs: T0 - 1 },
+            { name: 'conv-2026-10-23-12.aac', mtimeMs: T0 + 19 * MIN },
+        ],
+        'conv-audio': [{ name: 'conv-audio-2026-10-23-11.aac', mtimeMs: T0 - 1 }],
+    };
+    assert.strictEqual(await runOnce(deps(T0 + 20 * MIN)), 0);
+    assert.strictEqual(sent.length, 0, 'no stream_down for the video row or the dormant companion');
+    // The video stream really stops: ONE alert, named after the stream (not "(audio)").
+    files['vid-audio'][1].mtimeMs = T0 + 5 * MIN;
+    assert.strictEqual(await runOnce(deps(T0 + 20 * MIN)), 1);
+    assert.match(sent[0].text, /Vid ligt al/);
+    assert.ok(!/\(audio\)/.test(sent[0].text));
+});

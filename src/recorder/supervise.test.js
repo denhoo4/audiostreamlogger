@@ -80,3 +80,30 @@ test('entry ownership guard: old handler leaves the new entry in place', () => {
     }
     assert.strictEqual(running.get('f'), newEntry);
 });
+const { otherKindHasHour, freshItem } = require('./supervise');
+test('otherKindHasHour: primary and .partN of the same stamp count, sidecars and other hours do not', () => {
+    const base = fs.mkdtempSync(path.join(os.tmpdir(), 'otherkind-'));
+    try {
+        const dir = path.join(base, 'f');
+        fs.mkdirSync(dir);
+        assert.strictEqual(otherKindHasHour(base, 'f', '2026-10-23-14'), false);
+        fs.writeFileSync(path.join(dir, 'f-2026-10-23-14.json'), '{}');
+        fs.writeFileSync(path.join(dir, 'f-2026-10-23-13.mp3'), 'x');
+        assert.strictEqual(otherKindHasHour(base, 'f', '2026-10-23-14'), false);
+        fs.writeFileSync(path.join(dir, 'f-2026-10-23-14.mp3'), 'x');
+        assert.strictEqual(otherKindHasHour(base, 'f', '2026-10-23-14'), true);
+        assert.strictEqual(otherKindHasHour(base, 'f', '2026-10-23-15'), false);
+        fs.writeFileSync(path.join(dir, 'f-2026-10-23-15.part2.mkv'), 'x');
+        assert.strictEqual(otherKindHasHour(base, 'f', '2026-10-23-15'), true);
+        assert.strictEqual(otherKindHasHour(base, 'missing', '2026-10-23-14'), false);
+    } finally {
+        fs.rmSync(base, { recursive: true, force: true });
+    }
+});
+test('freshItem: current row wins, gone stream -> null, failed read keeps the captured item', () => {
+    const captured = { folder: 'f', kind: 'audio' };
+    const fresh = { folder: 'f', kind: 'video' };
+    assert.strictEqual(freshItem({ ok: true, streams: [fresh] }, 'f', captured), fresh);
+    assert.strictEqual(freshItem({ ok: true, streams: [] }, 'f', captured), null);
+    assert.strictEqual(freshItem({ ok: false, streams: [] }, 'f', captured), captured);
+});

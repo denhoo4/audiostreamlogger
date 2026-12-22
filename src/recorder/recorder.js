@@ -10,7 +10,7 @@ const { isValidFolder, isContainedPath } = require('./folder-utils');
 const recordingsDb = require('./recordings-db');
 const { resolveEncoding, outputOptionsFor, copyOutputOptions } = require('./encoding');
 const { detectSource, isCopyEligible } = require('./detect-source');
-const { decideStart, scanHour, isStaleEntry } = require('./supervise');
+const { decideStart, scanHour, isStaleEntry, otherKindHasHour, freshItem } = require('./supervise');
 const { cleanupEmptyAttempt } = require('./cleanup-attempt');
 const { bootCleanupAll } = require('./boot-cleanup');
 const { parseRecordMinutes, overlapSeconds, isTailExpired } = require('./record-window');
@@ -183,6 +183,7 @@ const videoRecorder = createVideoRecorder({
     detectVideo,
     cleanupEmptyAttempt,
     isStreamKnown: (folder) => isStreamKnown(folder),
+    restart: (folder, item) => restartFolder(folder, item),
     log,
 });
 // A folder counts as known when it is in the streams table. A failed DB read
@@ -206,6 +207,26 @@ function reapRemovedTick() {
     } catch (err) {
         log.error('recorder: error while reaping removed streams:', err);
     }
+}
+// Restart after a clean hour with the CURRENT stream row (a changed kind/url
+// applies at the rollover); falls back to the captured item when the DB read
+// fails and does nothing when the stream is gone. startIfIdle dispatches on the
+// fresh kind.
+function restartFolder(folder, captured) {
+    const fresh = freshItem(readStreamsResult(), folder, captured);
+    return fresh ? startIfIdle(fresh) : undefined;
+}
+// folder -> stamp already logged by the hour guard (one info line per hour).
+const guardLogged = new Map();
+function hourBelongsToVideo(folder, stamp, name) {
+    if (!otherKindHasHour(VIDEO_BASE, folder, stamp)) {
+        return false;
+    }
+    if (guardLogged.get(folder) !== stamp) {
+        guardLogged.set(folder, stamp);
+        log.info(`recorder: ${name} (folder ${folder}) already has a video recording for ${stamp} (stream was converted); audio starts at the next hour.`);
+    }
+    return true;
 }
 // Start one recording for `item` if none is running and the hour has time left.
 // Shared by the hourly cron tick and the 60s loop.
@@ -244,6 +265,11 @@ async function startIfIdle(item) {
             tails.set(folder, existing);
         }
     }
+    // Converted stream: never write into an hour the video kind already owns.
+    if (hourBelongsToVideo(folder, currentHourStamp(new Date()), item.name)) {
+        return;
+    }
+    videoRecorder.forget(folder);
     // Mark running synchronously, before the first await.
     const entry = { command: null, intentionalStop: false, stamp: currentHourStamp(new Date()) };
     running.set(folder, entry);
@@ -263,6 +289,9 @@ async function startIfIdle(item) {
         const stamp = currentHourStamp(now);
         const secondsLeft = secondsUntilNextHour(now);
         entry.stamp = stamp;
+        if (hourBelongsToVideo(folder, stamp, item.name)) {
+            return;
+        }
         const enc = resolveEncoding(item);
         const dir = path.join(AUDIO_BASE, folder);
         const found = scanHour(dir, folder, stamp);
@@ -285,7 +314,7 @@ async function startIfIdle(item) {
         fs.mkdirSync(dir, { recursive: true });
         const outPath = path.join(dir, decision.outputName);
         if (decision.partNumber === 1) {
-            dbWrite('start', (db) => recordingsDb.upsertRecordingStart(db, { folder, stamp, ext: enc.ext }));
+            dbWrite('start', (db) => recordingsDb.upsertRecordingStart(db, { folder, stamp, ext: enc.ext, mediaType: 'audio' }));
         } else {
             dbWrite('segment', (db) => recordingsDb.markSegment(db, { folder, stamp, attempt: decision.partNumber - 1 }));
         }
@@ -325,7 +354,7 @@ async function startIfIdle(item) {
                 return;
             }
             if (Date.now() - startedAt >= IMMEDIATE_RESTART_MIN_RUN_MS) {
-                startIfIdle(item).catch((err) => log.error(`recorder: restart for ${folder} failed:`, err));
+                Promise.resolve(restartFolder(folder, item)).catch((err) => log.error(`recorder: restart for ${folder} failed:`, err));
             }
         };
         command

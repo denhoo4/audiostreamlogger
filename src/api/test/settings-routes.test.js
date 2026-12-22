@@ -90,7 +90,7 @@ function getJson(pathname) {
     }));
 }
 
-test('GET /api/settings is public and returns only {country,name,folder,url,codec,kind,audio_folder}', async () => {
+test('GET /api/settings is public and returns only {country,name,folder,url,codec,kind,audio_folder,has_video_history}', async () => {
     const res = await getJson('/api/settings');
     assert.strictEqual(res.status, 200);
     assert.ok(Array.isArray(res.body));
@@ -99,12 +99,13 @@ test('GET /api/settings is public and returns only {country,name,folder,url,code
     for (const s of res.body) {
         assert.deepStrictEqual(
             Object.keys(s).sort(),
-            ['audio_folder', 'codec', 'country', 'folder', 'kind', 'name', 'url']
+            ['audio_folder', 'codec', 'country', 'folder', 'has_video_history', 'kind', 'name', 'url']
         );
         // The player derives the file extension from codec (codec === ext).
         assert.strictEqual(s.codec, 'mp3');
         assert.strictEqual(s.kind, 'audio');
         assert.strictEqual(s.audio_folder, s.folder);
+        assert.strictEqual(s.has_video_history, false);
         // No admin-only fields leak to the public projection.
         assert.ok(!('id' in s));
         assert.ok(!('created_at' in s));
@@ -114,6 +115,23 @@ test('GET /api/settings is public and returns only {country,name,folder,url,code
     }
 });
 
+test('has_video_history is true for a stream with a video hour in its history, also when it is audio now', async () => {
+    const ins = db.prepare("INSERT INTO recordings (stream_folder,date,hour,file_path,status,media_type) VALUES (?,?,?,?, 'complete', ?)");
+    ins.run('nl_one', '2026-10-22', '10', 'nl_one-2026-10-22-10.mkv', 'video');
+    ins.run('be_two', '2026-10-22', '10', 'be_two-2026-10-22-10.mp3', 'audio');
+    // A row from before the media_type migration (NULL): derived from the extension.
+    ins.run('be_two', '2026-10-22', '11', 'be_two-2026-10-22-11.ts', null);
+    try {
+        const res = await getJson('/api/settings');
+        const byFolder = Object.fromEntries(res.body.map((s) => [s.folder, s.has_video_history]));
+        assert.deepStrictEqual(byFolder, { nl_one: true, be_two: true });
+        db.exec("DELETE FROM recordings WHERE hour = '11'");
+        const res2 = await getJson('/api/settings');
+        assert.strictEqual(res2.body.find((s) => s.folder === 'be_two').has_video_history, false);
+    } finally {
+        db.exec('DELETE FROM recordings');
+    }
+});
 test('GET /api/settings2 is public and returns the nested browse tree', async () => {
     const res = await getJson('/api/settings2');
     assert.strictEqual(res.status, 200);

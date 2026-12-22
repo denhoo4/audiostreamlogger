@@ -99,7 +99,9 @@ const StreamInput = z
                 description:
                     "Stream kind, default 'audio'. A video stream is " +
                     'recorded as delivered (no codec fields) and gets a ' +
-                    'derived audio stream. Cannot change after creation.',
+                    'derived audio stream. May be changed on update (conversion): audio -> ' +
+                    'video is refused (422) when the source has no video, past ' +
+                    'recordings are kept and new hours follow the new kind.',
             }),
         source_type: z
             .enum(['hls', 'npo'])
@@ -192,7 +194,15 @@ const Stream = StreamInput.extend({
     derived: z
         .object({ id: z.number().int(), folder: z.string() })
         .optional()
-        .openapi({ description: 'Only in the response of creating a video stream.' }),
+        .openapi({ description: 'In the response of creating a video stream or converting audio -> video.' }),
+    conversion: z
+        .object({
+            from: z.enum(['audio', 'video']),
+            to: z.enum(['audio', 'video']),
+            effective: z.literal('next_hour'),
+        })
+        .optional()
+        .openapi({ description: 'Only in the response of a PUT that changed the kind.' }),
     created_at: z.string(),
     updated_at: z.string(),
 }).openapi('Stream');
@@ -214,6 +224,11 @@ const SettingsEntry = z
             description:
                 'Folder holding the audio files: the stream folder for audio, ' +
                 'the derived <folder>-audio folder for a video stream.',
+        }),
+        has_video_history: z.boolean().openapi({
+            description:
+                'True for a video stream and for an audio stream that has video hours ' +
+                'from before a conversion (the player then asks /api/video/hour first).',
         }),
     })
     .openapi('SettingsEntry');
@@ -552,6 +567,15 @@ function buildOpenApiDocument() {
                         video_codec: z.string().nullable().optional(),
                         av_offset_ms: z.number().nullable().optional(),
                         status: z.string().optional(),
+                        audio: z
+                            .object({ folder: z.string(), ext: z.string() })
+                            .nullable()
+                            .optional()
+                            .openapi({
+                                description:
+                                    'The audio file of the hour: companion folder <folder>-audio or the plain audio/<folder> ' +
+                                    '(old hours of a converted stream); null when none exists.',
+                            }),
                     })
                 ),
             },
@@ -723,19 +747,27 @@ function buildOpenApiDocument() {
         method: 'put',
         path: '/api/streams/{id}',
         tags: ['streams'],
-        summary: 'Update a stream',
+        summary: 'Update a stream (optionally converting it between audio and video)',
+        description:
+            'A changed `kind` converts the stream: the folder slug and every recording stay, new hours ' +
+            'follow the new kind from the next hour. audio -> video first probes the URL like the Test ' +
+            'button and answers 422 when the source has no video stream.',
         security: authed,
         request: {
             params: z.object({ id: z.coerce.number().int().openapi({ example: 1 }) }),
             body: { content: json(StreamInput) },
         },
         responses: {
-            200: { description: 'updated', content: json(Stream) },
+            200: { description: 'updated (with `conversion` when the kind changed)', content: json(Stream) },
             ...validationErr,
             ...authErr,
             404: { description: 'stream not found', content: json(ErrorResponse) },
             409: {
-                description: 'folder already in use',
+                description: 'folder (or <folder>-audio) already in use, derived stream, or recording right now',
+                content: json(ErrorResponse),
+            },
+            422: {
+                description: 'audio -> video refused: the source has no video stream',
                 content: json(ErrorResponse),
             },
             ...serverErr,

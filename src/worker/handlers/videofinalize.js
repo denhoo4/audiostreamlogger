@@ -345,7 +345,20 @@ async function runVideoFinalize(db, options = {}) {
 
     let streams;
     try {
-        streams = db.prepare("SELECT id, folder FROM streams WHERE kind = 'video'").all();
+        // Video streams plus streams converted back to audio that still hold video
+        // hours (recordings.media_type = 'video'); the older schema only knows kind.
+        try {
+            streams = db
+                .prepare(
+                    `SELECT id, folder FROM streams s
+                      WHERE s.derived_from IS NULL
+                        AND (s.kind = 'video'
+                             OR EXISTS (SELECT 1 FROM recordings r WHERE r.stream_folder = s.folder AND r.media_type = 'video'))`
+                )
+                .all();
+        } catch {
+            streams = db.prepare("SELECT id, folder FROM streams WHERE kind = 'video'").all();
+        }
     } catch {
         return 'videofinalize: schema has no video streams yet, nothing to do.';
     }

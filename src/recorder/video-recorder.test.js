@@ -281,3 +281,55 @@ test('a stream removed while running: the dying ffmpeg writes no row and does no
     assert.ok(!fs.existsSync(path.join(t.videoBase, '3fm')));
     assert.ok(!fs.existsSync(path.join(t.audioBase, '3fm-audio')));
 });
+test('clean hour end restarts through the injected restart(folder, item), not the captured item', async () => {
+    const calls = [];
+    let clock = new Date(2026, 9, 23, 14, 10, 0);
+    const t = setup({ now: () => clock, restart: (folder, item) => calls.push([folder, item.kind]) });
+    await t.rec.startIfIdle(ITEM);
+    const realNow = Date.now;
+    Date.now = () => realNow() + 2 * 60 * 1000; // ran longer than the 60 s immediate-restart threshold
+    try {
+        t.cmds[0].emit('end');
+        await tick(); await tick();
+    } finally {
+        Date.now = realNow;
+    }
+    assert.deepStrictEqual(calls, [['3fm', 'video']]);
+});
+test('hour guard: video start is skipped while audio/<folder> holds the current hour, allowed next hour', async () => {
+    let clock = new Date(2026, 9, 23, 14, 10, 0);
+    const t = setup({ now: () => clock });
+    const dir = path.join(t.audioBase, '3fm');
+    fs.mkdirSync(dir, { recursive: true });
+    fs.writeFileSync(path.join(dir, '3fm-2026-10-23-14.mp3'), 'x');
+    await t.rec.startIfIdle(ITEM);
+    assert.strictEqual(t.cmds.length, 0, 'no ffmpeg while the audio kind owns the hour');
+    assert.strictEqual(t.running.size, 0);
+    assert.strictEqual(t.db.length, 0);
+    assert.ok(t.logs.some((l) => l.includes('converted')));
+    await t.rec.startIfIdle(ITEM);
+    assert.strictEqual(t.logs.filter((l) => l.includes('converted')).length, 1, 'logged once per hour');
+    clock = new Date(2026, 9, 23, 15, 0, 5);
+    await t.rec.startIfIdle(ITEM);
+    assert.strictEqual(t.cmds.length, 1);
+    assert.ok(t.cmds[0].calls.some((c) => c[0] === 'output' && c[1].endsWith('3fm-2026-10-23-15.mkv')));
+});
+test('hour guard: the video recording itself and the companion folder never trigger it', async () => {
+    const t = setup();
+    fs.mkdirSync(path.join(t.audioBase, '3fm-audio'), { recursive: true });
+    fs.writeFileSync(path.join(t.audioBase, '3fm-audio', '3fm-audio-2026-10-23-14.aac'), 'x');
+    await t.rec.startIfIdle(ITEM);
+    assert.strictEqual(t.cmds.length, 1);
+    assert.ok(t.cmds[0].calls.some((c) => c[0] === 'output' && /3fm-audio-2026-10-23-14\.part2\.aac$/.test(c[1])));
+});
+test('video start records media type video for the primary file and audio for the companion', async () => {
+    const seen = [];
+    const t = setup({
+        recordingsDb: {
+            upsertRecordingStart: (_d, a) => seen.push([a.folder, a.mediaType]),
+            markSegment() {}, markComplete() {}, deleteRecordingRow() {}, setVideoInfo() {},
+        },
+    });
+    await t.rec.startIfIdle(ITEM);
+    assert.deepStrictEqual(seen, [['3fm', 'video'], ['3fm-audio', 'audio']]);
+});

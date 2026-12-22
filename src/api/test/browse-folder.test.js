@@ -16,6 +16,8 @@ let tmpDir;
 let folderPath;
 let db;
 let folderContent;
+let mergeLogs;
+let historyFolders;
 
 before(() => {
     tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'asl-browse-'));
@@ -35,7 +37,7 @@ before(() => {
         exports: db,
     };
     applySchema(db);
-    ({ folderContent } = require('../services/browse'));
+    ({ folderContent, mergeLogs, historyFolders } = require('../services/browse'));
 });
 
 after(() => {
@@ -96,4 +98,21 @@ test('buildSettings2 shows a video stream once (derived audio row hidden)', asyn
     const names = JSON.stringify(tree);
     assert.ok(names.includes('Visual'));
     assert.ok(!names.includes('Visual (audio)'));
+});
+
+test('mergeLogs unions the hours of two folders per day without duplicates', () => {
+    const a = { 2026: { 10: { 22: ['09', '10'] } } };
+    const b = { 2026: { 10: { 22: ['10', '11'], 23: ['01'] }, 11: { '01': ['00'] } } };
+    const merged = mergeLogs(a, b);
+    assert.deepStrictEqual(merged[2026][10][22].sort(), ['09', '10', '11']);
+    assert.deepStrictEqual(merged[2026][10][23], ['01']);
+    assert.deepStrictEqual(merged[2026][11], { '01': ['00'] });
+    assert.deepStrictEqual(mergeLogs({}, {}), {});
+});
+test('historyFolders: a video stream scans its companion then legacy audio/<f>, an audio stream its own folder then the dormant companion', () => {
+    const derived = new Map([[7, 'conv-audio']]);
+    assert.deepStrictEqual(historyFolders({ id: 7, folder: 'conv', kind: 'video' }, derived), ['conv-audio', 'conv']);
+    assert.deepStrictEqual(historyFolders({ id: 7, folder: 'conv', kind: 'audio' }, derived), ['conv', 'conv-audio']);
+    assert.deepStrictEqual(historyFolders({ id: 8, folder: 'plain', kind: 'audio' }, derived), ['plain']);
+    assert.deepStrictEqual(historyFolders({ id: 9, folder: 'v', kind: 'video' }, derived), ['v-audio', 'v']);
 });
