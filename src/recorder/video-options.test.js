@@ -37,7 +37,7 @@ test('chooseContainer: subtitle stream -> mkv unless the explicit map drops it',
 });
 test('audioCompanionOptions: aac is copied as adts', () => {
     assert.deepStrictEqual(audioCompanionOptions({ audioCodec: 'aac' }), [
-        '-vn', '-c:a', 'copy', '-map_metadata', '0', '-fflags', '+bitexact', '-f', 'adts',
+        '-vn', '-c:a', 'copy', '-map_metadata', '0', '-fflags', '+bitexact', '-flush_packets', '1', '-f', 'adts',
     ]);
 });
 
@@ -65,7 +65,7 @@ const master538 = require('./test-fixtures/ffprobe-538-hls-master.json');
 test('multi-variant master: video and companion map the video and the audio of the same variant', () => {
     const d = parseVideoDoc(master538);
     assert.deepStrictEqual(videoOutputOptions(d), ['-c', 'copy', '-map_metadata', '0', '-fflags', '+bitexact', '-map', '0:16', '-map', '0:17', '-bsf:a', 'aac_adtstoasc', ...MP4_FLAGS]);
-    assert.deepStrictEqual(audioCompanionOptions(d), ['-vn', '-c:a', 'copy', '-map_metadata', '0', '-fflags', '+bitexact', '-map', '0:17', '-f', 'adts']);
+    assert.deepStrictEqual(audioCompanionOptions(d), ['-vn', '-c:a', 'copy', '-map_metadata', '0', '-fflags', '+bitexact', '-map', '0:17', '-flush_packets', '1', '-f', 'adts']);
 });
 test('single-program source keeps ffmpeg default selection (no -map)', () => {
     const d = { audioCodec: 'aac', programCount: 1, videoIndex: 0, audioIndex: 1 };

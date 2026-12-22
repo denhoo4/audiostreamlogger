@@ -68,6 +68,10 @@ function audioCompanionOptions(detected) {
     if (useExplicitMap(detected) && Number.isInteger(detected.audioIndex)) {
         opts.push('-map', `0:${detected.audioIndex}`);
     }
+    // Same as the MP4 video output: write every packet at once, so a killed ffmpeg
+    // leaves the companion as long as the video (else the unflushed tail is lost and
+    // the merged hour runs seconds ahead of the video after the kill point).
+    opts.push('-flush_packets', '1');
     if (ext === 'aac') {
         opts.push('-f', 'adts');
     }

@@ -81,7 +81,7 @@ test('video start: ONE ffmpeg, two outputs, exact options and -t per output', as
         ['outputOptions', ['-c', 'copy', '-map_metadata', '0', '-fflags', '+bitexact', '-bsf:a', 'aac_adtstoasc', '-movflags', '+frag_keyframe+empty_moov+delay_moov+default_base_moof', '-flush_packets', '1', '-f', 'mp4']],
         ['duration', 50 * 60 + 180],
         ['output', a],
-        ['outputOptions', ['-vn', '-c:a', 'copy', '-map_metadata', '0', '-fflags', '+bitexact', '-f', 'adts']],
+        ['outputOptions', ['-vn', '-c:a', 'copy', '-map_metadata', '0', '-fflags', '+bitexact', '-flush_packets', '1', '-f', 'adts']],
         ['duration', 50 * 60 + 180],
     ]);
     assert.ok(!JSON.stringify(c.calls).includes('-map"'), 'no -map');
@@ -237,7 +237,7 @@ test('real fluent-ffmpeg places -t after each output', async () => {
     }
     const s = args.join(' ');
     assert.match(s, /-c copy -map_metadata 0 -fflags \+bitexact -bsf:a aac_adtstoasc -movflags \+frag_keyframe\+empty_moov\+delay_moov\+default_base_moof -flush_packets 1 -f mp4 -t 3180 \S+\.mp4/);
-    assert.match(s, /-vn -c:a copy -map_metadata 0 -fflags \+bitexact -f adts -t 3180 \S+\.aac/);
+    assert.match(s, /-vn -c:a copy -map_metadata 0 -fflags \+bitexact -flush_packets 1 -f adts -t 3180 \S+\.aac/);
 });
 test('stream deleted while resolving: no dir, no row, no ffmpeg', async () => {
     const t = setup({ isStreamKnown: () => false });
