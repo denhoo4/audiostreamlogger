@@ -153,6 +153,7 @@ with a small permissive router (`App.test.tsx`, `SettingsPage.test.tsx`) or mock
 the `../api` client module directly (`RecordingsAnalysis.test.tsx`,
 `StreamTable.test.tsx`), whichever keeps the test focused.
 
+Streams delete/video default: `StreamTable.test.tsx` (warning text, delete while recording), `App.video.test.tsx` (video is the default after Load, both switch directions, live hour stays audio). Recorder: `reap-removed.test.js`, `video-recorder.test.js` (removed streams). Worker: `stream-exists.test.js`, `videofinalize.test.js`.
 Login wall: `src/auth/auth.test.tsx` (bootstrap error + Retry, no player on
 failure, login page per config/status/errors/`next`, gate states, no loop on
 repeated 401 events, `userFetch` debounce, user menu and change password),

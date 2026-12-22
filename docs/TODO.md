@@ -8,7 +8,7 @@ see [HISTORY.md](HISTORY.md); for how the system fits together see
 [ARCHITECTURE.md](ARCHITECTURE.md); for working style and preferences see
 [HANDOVER.md](HANDOVER.md).
 
-Last updated: 2026-10-23 (Video button enables itself after an hour is finalised; 63-minute recording trimmed to 60 minutes, chores worked
+Last updated: 2026-10-23 (running streams can be deleted, video view is the default after Load; Video button enables itself after an hour is finalised; 63-minute recording trimmed to 60 minutes, chores worked
 off: stale `recording` rows, INFO log for the previous-hour kill, frontend README,
 Dependabot comment; video logger implemented on a local branch and verified end
 to end in the isolated stack with the real NPO 3FM stream).
@@ -195,6 +195,14 @@ content type would only make the Test misleading. Workaround: use the HLS varian
       [VIDEO-LOGGER-PROPOSAL.md](VIDEO-LOGGER-PROPOSAL.md); spike:
       [VIDEO-LOGGER-SPIKE.md](VIDEO-LOGGER-SPIKE.md).
 ## Recently done
+- 2026-10-23 (branch `fix/delete-running-video-default`, not pushed): a stream that is
+  recording can be deleted (the recorder stops its ffmpeg within about 5 s, the
+  running hour is lost, the dialog warns about it), and a video stream opens in the
+  video view after Load when the hour is final. Known residual risks: the api's
+  delayed cleanup sweep (20 s) is lost when the api restarts in that window; the
+  worker re-checks that the stream still exists before a write, so one file
+  operation can still slip through, and the next reconcile removes such a row; an
+  orphan folder without a stream row is re-indexed by reconcile.
 
 - 2026-10-23: every hour is recorded as 63 minutes (`RECORD_MINUTES`) and trimmed to
   60 (`KEEP_MINUTES`) by the peakfilegenerator job; see HISTORY. Chores: stale

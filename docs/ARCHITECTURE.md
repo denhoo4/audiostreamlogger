@@ -44,6 +44,13 @@ Records every configured stream with ffmpeg. The model is deliberately simple:
   loop restarts it. A previous-hour ffmpeg that is still alive after its overlap
   window (hung source, or an HLS source whose `-t` counts media time, such as
   StuBru) is logged at INFO, SIGTERMed (SIGKILL after 5 s) and replaced.
+- **Removed streams.** The api and recorder share only the SQLite file, so the
+  `streams` row is the stop signal. A reaper (`reap-removed.js`, every 5 s and before
+  each supervision pass) compares `running`/`tails` with the streams table and stops
+  the ffmpeg of every folder that is gone (SIGTERM, `intentionalStop` blocks a
+  restart). It acts only on a successful read (`readStreamsResult().ok`); a failed
+  read never kills recordings. Right before creating a dir or a `recordings` row a
+  start re-checks that its stream still exists (fails open on a read error).
 - It writes a `recordings` row per hour-slot (`recording` on the first start,
   `partial` once a part is started, size/`complete` when an attempt ends; the row
   is dropped again when an hour ends without any file) and shuts down cleanly on
@@ -162,6 +169,13 @@ The Express service and **owner of the database**. It:
 - handles **frontend-user** login for the player (see "Frontend login wall"
   below): local accounts, Google and Microsoft OIDC, an allow-list with pending
   approval, and the nginx `auth_request` check;
+- deletes streams (`DELETE /api/streams/:id`, also while recording): rows and streams
+  row in one transaction first, then the folders (video streams: `video/<folder>`,
+  `audio/<folder>-audio`), then a 20 s delayed sweep removes a dir a start in flight
+  recreated, unless a stream with that folder exists again (the timer is lost on an
+  api restart). Rename still answers 409 while the stream records. The worker checks
+  that the stream exists before writing rows or dirs in videofinalize, merge and
+  peakfilegenerator;
 - serves the stream list (`GET /api/settings`) and the recordings browse tree
   (`GET /api/settings2`), behind `requireUser` (open while the login switch is
   off), plus stream CRUD behind `requireAuth`;
@@ -288,7 +302,11 @@ one product: same containers, same SQLite database, same UI.
 - **nginx.** `/video/` is served from the read-only `./video` mount with Range
   support and the same `auth_request` as `/audio/`.
 - **Player.** A Mantine switch (Audio / Video) sits above the waveform; the Video
-  option is enabled when `GET /api/video/hour` says the hour is final. Switching
+  option is enabled when `GET /api/video/hour` says the hour is final. A Load click
+  re-arms a default: once the video info of that load says final, the player
+  switches to video itself (paused at 0, the waveform audio stays loaded and muted).
+  Only Load does this; the 30 s re-poll that finalises an already loaded hour just
+  enables the option. Switching
   sets the other media to the matching position, rate and volume and keeps
   playing if it was playing. `Download video` links to the file under `/video/`.
 - **Known limits.** The next hour is not started late if the stream is down at the
