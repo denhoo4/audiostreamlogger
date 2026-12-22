@@ -228,8 +228,11 @@ in production.
   `<folder>-<stamp>.partN.<ext>`, and the worker merges the parts into the single
   file (hourly, before the waveform is made, capped at 3600 s). An hour is
   therefore about 60 minutes minus a few start-up seconds; a gap is not padded.
-- `./video/<folder>/<folder>-YYYY-MM-DD-HH.mkv` — video recordings (only with video
-  streams, see above); `.partN` files are merged by the worker.
+- `./video/<folder>/<folder>-YYYY-MM-DD-HH.mp4` — video recordings (only with video
+  streams, see above). The recorder writes fragmented MP4 so a killed ffmpeg still
+  leaves a readable file; the worker turns finished hours into faststart MP4 and
+  merges `.partN` files. Falls back to `.mkv` when the codecs cannot be muxed into
+  MP4. Old `.mkv` hours stay as they are (never converted); history may mix both.
 - `./data/app.db` — the one SQLite database. Bind-mounted, so it survives rebuilds.
   Only `data/.gitkeep` is tracked in git.
 
