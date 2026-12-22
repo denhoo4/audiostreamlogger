@@ -49,7 +49,7 @@ function resolveQuality({ codec, bitrate_kbps, bit_depth }) {
 
 // Single column list for every streams SELECT (admin view incl. video fields).
 const STREAM_COLUMNS =
-    'id, country, name, folder, url, codec, bitrate_kbps, bit_depth, retention_hours, sort_order, kind, source_type, resolver_config, derived_from, video_container, probe_json, created_at, updated_at';
+    'id, country, name, folder, url, codec, bitrate_kbps, bit_depth, retention_hours, sort_order, kind, source_type, resolver_config, resolver_state, derived_from, video_container, probe_json, created_at, updated_at';
 // Suffix of the derived audio stream's folder / name for a video stream.
 const AUDIO_FOLDER_SUFFIX = '-audio';
 const AUDIO_NAME_SUFFIX = ' (audio)';
@@ -71,6 +71,8 @@ function toStream(row) {
     return {
         ...row,
         resolver_config: parseJson(row.resolver_config),
+        // Read-only: written by the recorder, never accepted from clients.
+        resolver_state: parseJson(row.resolver_state),
         probe_json: parseJson(row.probe_json),
     };
 }

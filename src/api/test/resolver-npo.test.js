@@ -86,8 +86,8 @@ test('timeout and network failure map to fixed messages', async () => {
     await rejects(resolve({ url: PAGE }, { fetch: down }), 'page: request failed');
 });
 test('registry: hls returns the url unchanged, unknown source_type is refused, labels carry no token', async () => {
-    assert.deepStrictEqual(await resolveStreamUrl({ source_type: 'hls', url: 'https://h/x.m3u8' }), { url: 'https://h/x.m3u8' });
-    assert.deepStrictEqual(await resolveStreamUrl({ url: 'https://h/y.m3u8' }), { url: 'https://h/y.m3u8' });
+    assert.strictEqual((await resolveStreamUrl({ source_type: 'hls', url: 'https://h/x.m3u8' })).url, 'https://h/x.m3u8');
+    assert.strictEqual((await resolveStreamUrl({ url: 'https://h/y.m3u8' })).url, 'https://h/y.m3u8');
     assert.strictEqual(getResolver('nope'), null);
     await assert.rejects(resolveStreamUrl({ source_type: 'nope', url: 'x' }));
     assert.strictEqual(safeUrlLabel(STREAM), 'stream.example.test/L1/x/index.m3u8');

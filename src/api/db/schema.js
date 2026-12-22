@@ -263,6 +263,17 @@ function migrateVideoColumns(db) {
 }
 
 /**
+ * Guarded in-place migration for `streams.resolver_state` (JSON text): the
+ * per-stream resolver strategy/mode/verification state and failure counter.
+ * Written only by the recorder; additive, nullable, no backfill.
+ */
+function migrateStreamsResolverState(db) {
+    const cols = db.prepare('PRAGMA table_info(streams)').all();
+    if (!cols.some((c) => c.name === 'resolver_state')) {
+        db.exec('ALTER TABLE streams ADD COLUMN resolver_state TEXT');
+    }
+}
+/**
  * Guarded in-place migration for the per-hour video facts on `recordings`
  * (width, height, video_codec, av_offset_ms). All nullable, no backfill.
  */
@@ -472,6 +483,7 @@ function applySchema(db) {
     migrateStreamsQuality(db);
     migrateStreamsRetention(db);
     migrateVideoColumns(db);
+    migrateStreamsResolverState(db);
     db.exec(USERS_TABLE);
     db.exec(JOBS_TABLE);
     db.exec(SCHEDULES_TABLE);
@@ -496,6 +508,7 @@ module.exports = {
     migrateStreamsQuality,
     migrateStreamsRetention,
     migrateVideoColumns,
+    migrateStreamsResolverState,
     migrateRecordingsVideoColumns,
     migrateRecordingsMediaType,
     migrateRecordingsGapFlag,

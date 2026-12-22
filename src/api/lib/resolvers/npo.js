@@ -9,6 +9,7 @@
  * KEEP IN SYNC with src/recorder/resolvers/npo.js (separate Docker contexts,
  * a parity test compares the two files).
  */
+const { safeFetch } = require('./ssrf');
 const PLAY_URL_RE = /https:\/\/play-api\.nporadio\.nl\/play\/[A-Za-z0-9._-]*/;
 const STREAM_LINK_URL = 'https://prod.npoplayer.nl/stream-link';
 const TIMEOUT_MS = 30000;
@@ -30,7 +31,10 @@ async function request(fetchFn, url, init, timeoutMs, what) {
     try {
         res = await fetchFn(url, { ...init, signal: AbortSignal.timeout(timeoutMs) });
     } catch (err) {
-        const timedOut = err && (err.name === 'TimeoutError' || err.name === 'AbortError');
+        if (err && err.name === 'SsrfBlockedError') {
+            throw new ResolveError(`${what}: blocked: ${err.message}`);
+        }
+        const timedOut = err && (err.name === 'TimeoutError' || err.name === 'AbortError' || /timed out/.test(err.message || ''));
         throw new ResolveError(timedOut ? `${what}: timed out` : `${what}: request failed`);
     }
     if (!res.ok) {
@@ -50,7 +54,7 @@ async function readJson(res, what) {
  * @param {{fetch?:Function, timeoutMs?:number}} [deps]
  * @returns {Promise<{url:string}>}
  */
-async function resolve(item, { fetch: fetchFn = globalThis.fetch, timeoutMs = TIMEOUT_MS } = {}) {
+async function resolve(item, { fetch: fetchFn = (u, i) => safeFetch(u, i), timeoutMs = TIMEOUT_MS } = {}) {
     // A direct HLS playlist URL is not a page: nothing to resolve, use it as is.
     if (isDirectPlaylist(item.url)) {
         return { url: item.url };
