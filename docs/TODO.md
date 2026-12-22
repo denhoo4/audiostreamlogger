@@ -8,7 +8,7 @@ see [HISTORY.md](HISTORY.md); for how the system fits together see
 [ARCHITECTURE.md](ARCHITECTURE.md); for working style and preferences see
 [HANDOVER.md](HANDOVER.md).
 
-Last updated: 2026-10-23 (63-minute recording trimmed to 60 minutes, chores worked
+Last updated: 2026-10-23 (Video button enables itself after an hour is finalised; 63-minute recording trimmed to 60 minutes, chores worked
 off: stale `recording` rows, INFO log for the previous-hour kill, frontend README,
 Dependabot comment; video logger implemented on a local branch and verified end
 to end in the isolated stack with the real NPO 3FM stream).
@@ -186,7 +186,8 @@ content type would only make the Test misleading. Workaround: use the HLS varian
       `.agents/tasks/video-logger-2026-10-23/e2e-report.md`). Open: no late-start
       fallback when the stream is down at the hour boundary, a merged derived audio
       hour with several parts is capped at `KEEP_MINUTES`, the Video option needs a
-      new Load after the hour is finalised, `./video` is created root-owned on first
+      new Load after the hour is finalised (fixed on `main`: the player now re-checks every 30 s until the
+      hour is final), `./video` is created root-owned on first
       `up`, a non-zero `av_offset_ms` is only covered by unit tests (3FM gives 0),
       the Matroska muxer adds `encoder=Lavf` and `DURATION` tags, nginx serves
       `.mkv`/`.aac` as `application/octet-stream`, 6 `notify-monitor` test
