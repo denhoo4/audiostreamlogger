@@ -26,7 +26,14 @@ function parseVideoDoc(doc) {
     }
     const video = videos.reduce((best, s) =>
         (s.width || 0) * (s.height || 0) > (best.width || 0) * (best.height || 0) ? s : best);
-    const audio = streams.find((s) => s && s.codec_type === 'audio') || null;
+    // On an HLS master playlist every variant is a program with its own audio:
+    // take the audio of the chosen video's program, else the first audio stream.
+    const programs = doc && Array.isArray(doc.programs) ? doc.programs : [];
+    const program = programs.find((p) => p && Array.isArray(p.streams) && p.streams.some((s) => s && s.index === video.index));
+    const sameProgramAudio = program
+        ? streams.find((s) => s && s.codec_type === 'audio' && program.streams.some((ps) => ps && ps.index === s.index))
+        : null;
+    const audio = sameProgramAudio || streams.find((s) => s && s.codec_type === 'audio') || null;
     const audioCodec = audio ? audio.codec_name || null : null;
     const bps = bitrateOf(video) && bitrateOf(audio) ? bitrateOf(video) + bitrateOf(audio) : bitrateOf(video);
     return {
@@ -34,10 +41,14 @@ function parseVideoDoc(doc) {
         width: video.width || null,
         height: video.height || null,
         audioCodec,
+        videoIndex: Number.isInteger(video.index) ? video.index : null,
+        audioIndex: audio && Number.isInteger(audio.index) ? audio.index : null,
+        programCount: programs.length,
         audioExt: audioCodec && AUDIO_EXT[audioCodec] ? AUDIO_EXT[audioCodec] : null,
         bitrate_kbps: bps ? Math.round(bps / 1000) : null,
         otherStreams: streams
-            .filter((s) => s && s.codec_type !== 'video' && s.codec_type !== 'audio')
+            .filter((s) => s && (!program || program.streams.some((ps) => ps && ps.index === s.index)))
+            .filter((s) => s.codec_type !== 'video' && s.codec_type !== 'audio')
             .map((s) => ({ type: s.codec_type || 'unknown', codec: s.codec_name || null })),
         formatName: doc.format && typeof doc.format.format_name === 'string' ? doc.format.format_name : null,
     };
@@ -51,7 +62,7 @@ function defaultRunFfprobe(url) {
         }
         execFile(
             'ffprobe',
-            ['-v', 'error', '-show_streams', '-show_format', '-of', 'json', url],
+            ['-v', 'error', '-show_streams', '-show_format', '-show_programs', '-of', 'json', url],
             { timeout: PROBE_TIMEOUT_MS, maxBuffer: 8 * 1024 * 1024 },
             (err, stdout) => resolve(err ? null : String(stdout)),
         );

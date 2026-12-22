@@ -145,7 +145,9 @@ unhealthy recorder, admin password). Full detail lives in
 ## Video streams (local branch, not yet released)
 Besides audio, a stream can be a **video** stream: an HLS URL (`Direct HLS`) or an
 NPO radio page (`NPO radio page`, resolved to a fresh stream URL for each
-recording). The video is stored as it arrives (stream copy, no re-encoding) in
+recording; a direct `.m3u8` URL is used as is even if this type is chosen). On an HLS
+master playlist with several variants the recorder maps the best video and the audio
+of that same variant. The video is stored as it arrives (stream copy, no re-encoding) in
 `./video/<folder>/`, with its original metadata. Each video stream also gets an
 audio version (the audio track of the same recording, listed as `<folder>-audio`)
 that plays in the normal player with a waveform. In the player a switch changes

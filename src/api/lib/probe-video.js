@@ -42,9 +42,17 @@ function parseVideoProbe(doc) {
     const video = videos.reduce((best, s) =>
         (s.width || 0) * (s.height || 0) > (best.width || 0) * (best.height || 0) ? s : best
     );
-    const audio = streams.find((s) => s && s.codec_type === 'audio') || null;
+    // HLS master playlist: each variant is a program with its own audio. Use the
+    // audio of the chosen video's program (what the recorder maps), else the first.
+    const programs = doc && Array.isArray(doc.programs) ? doc.programs : [];
+    const program = programs.find((p) => p && Array.isArray(p.streams) && p.streams.some((s) => s && s.index === video.index));
+    const sameProgramAudio = program
+        ? streams.find((s) => s && s.codec_type === 'audio' && program.streams.some((ps) => ps && ps.index === s.index))
+        : null;
+    const audio = sameProgramAudio || streams.find((s) => s && s.codec_type === 'audio') || null;
+    const inProgram = (s) => !program || program.streams.some((ps) => ps && ps.index === s.index);
     const otherStreams = streams
-        .filter((s) => s && s.codec_type !== 'video' && s.codec_type !== 'audio')
+        .filter((s) => s && inProgram(s) && s.codec_type !== 'video' && s.codec_type !== 'audio')
         .map((s) => ({ type: s.codec_type || 'unknown', codec: s.codec_name || null }));
     const videoCodec = video.codec_name || null;
     const audioCodec = audio ? audio.codec_name || null : null;
@@ -96,7 +104,7 @@ function runVideoProbe(url, deadline) {
         }
         execFile(
             'ffprobe',
-            ['-v', 'error', '-show_streams', '-show_format', '-of', 'json', url],
+            ['-v', 'error', '-show_streams', '-show_format', '-show_programs', '-of', 'json', url],
             { timeout: Math.max(1, remaining), maxBuffer: 8 * 1024 * 1024 },
             (err, stdout) => {
                 if (err) {

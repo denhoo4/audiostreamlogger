@@ -45,3 +45,13 @@ test('detectVideo: accepts raw JSON or parsed doc, never rejects', async () => {
     assert.strictEqual(await detectVideo('https://x/y', { runFfprobe: async () => 'not json' }), null);
     assert.strictEqual(await detectVideo('https://x/y', { runFfprobe: async () => { throw new Error('boom'); } }), null);
 });
+const master538 = JSON.parse(fs.readFileSync(path.join(__dirname, 'test-fixtures/ffprobe-538-hls-master.json'), 'utf8'));
+test('parseVideoDoc: Radio 538 master (5 variants, each with audio + SCTE-35 + ID3) -> 1080p video and the audio of the SAME variant', () => {
+    const d = parseVideoDoc(master538);
+    assert.strictEqual(d.height, 1080);
+    assert.strictEqual(d.videoIndex, 16);
+    assert.strictEqual(d.audioIndex, 17);
+    assert.strictEqual(d.programCount, 5);
+    assert.strictEqual(d.audioExt, 'aac');
+    assert.deepStrictEqual(d.otherStreams, [{ type: 'data', codec: 'scte_35' }, { type: 'data', codec: 'timed_id3' }]);
+});

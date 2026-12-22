@@ -247,6 +247,11 @@ one product: same containers, same SQLite database, same UI.
   every attempt) and an optional `resolver_config` (`profileName`, `drmType`). It has
   no codec, bitrate or bit depth: the source is stream-copied and the probe result
   is stored in `probe_json` (shown read-only in Settings).
+- **Multi-variant masters.** `detect-video.js` runs `ffprobe -show_programs`. When the
+  source has more than one program (HLS variants), the recorder adds `-map 0:<video>
+  -map 0:<audio of the same program>` to the video output and `-map 0:<audio>` to the
+  audio companion. A single program keeps ffmpeg's own selection. The `npo` resolver
+  returns a URL ending in `.m3u8` unchanged.
 - **Derived audio stream.** Creating a video stream also creates a hidden audio
   stream `<folder>-audio` (`derived_from` = the video stream id, same URL, no own
   retention). It cannot be edited or deleted on its own (409). The player shows it

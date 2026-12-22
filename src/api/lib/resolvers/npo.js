@@ -12,6 +12,13 @@
 const PLAY_URL_RE = /https:\/\/play-api\.nporadio\.nl\/play\/[A-Za-z0-9._-]*/;
 const STREAM_LINK_URL = 'https://prod.npoplayer.nl/stream-link';
 const TIMEOUT_MS = 30000;
+function isDirectPlaylist(url) {
+    try {
+        return new URL(url).pathname.toLowerCase().endsWith('.m3u8');
+    } catch {
+        return false;
+    }
+}
 class ResolveError extends Error {
     constructor(message) {
         super(message);
@@ -44,6 +51,10 @@ async function readJson(res, what) {
  * @returns {Promise<{url:string}>}
  */
 async function resolve(item, { fetch: fetchFn = globalThis.fetch, timeoutMs = TIMEOUT_MS } = {}) {
+    // A direct HLS playlist URL is not a page: nothing to resolve, use it as is.
+    if (isDirectPlaylist(item.url)) {
+        return { url: item.url };
+    }
     const cfg = item.resolver_config || {};
     const page = await request(
         fetchFn,

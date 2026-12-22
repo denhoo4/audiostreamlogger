@@ -93,3 +93,10 @@ test('registry: hls returns the url unchanged, unknown source_type is refused, l
     assert.strictEqual(safeUrlLabel(STREAM), 'stream.example.test/L1/x/index.m3u8');
     assert.ok(!safeUrlLabel(STREAM).includes('SECRET'));
 });
+test('direct .m3u8 URL (e.g. a Radio 538 visual radio stream) is used as is, nothing is fetched', async () => {
+    const url = 'https://radio538.prd1.talpatvcdn.nl/22e9bbf9616547d7bc162c993009c533/index.m3u8';
+    let calls = 0;
+    const out = await resolve({ url }, { fetch: async () => { calls += 1; throw new Error('must not fetch'); } });
+    assert.deepStrictEqual(out, { url });
+    assert.strictEqual(calls, 0);
+});

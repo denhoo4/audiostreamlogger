@@ -1,0 +1,351 @@
+{
+ "streams": [
+  {
+   "index": 0,
+   "codec_name": "h264",
+   "codec_type": "video",
+   "profile": "Main",
+   "width": 1280,
+   "height": 720,
+   "r_frame_rate": "25/1",
+   "tags": {
+    "variant_bitrate": "5420795"
+   }
+  },
+  {
+   "index": 1,
+   "codec_name": "aac",
+   "codec_type": "audio",
+   "profile": "LC",
+   "r_frame_rate": "0/0",
+   "sample_rate": "48000",
+   "channels": 2,
+   "tags": {
+    "variant_bitrate": "5420795"
+   }
+  },
+  {
+   "index": 2,
+   "codec_name": "scte_35",
+   "codec_type": "data",
+   "r_frame_rate": "0/0",
+   "tags": {
+    "variant_bitrate": "5420795"
+   }
+  },
+  {
+   "index": 3,
+   "codec_name": "timed_id3",
+   "codec_type": "data",
+   "r_frame_rate": "0/0",
+   "tags": {
+    "variant_bitrate": "5420795"
+   }
+  },
+  {
+   "index": 4,
+   "codec_name": "h264",
+   "codec_type": "video",
+   "profile": "Main",
+   "width": 768,
+   "height": 432,
+   "r_frame_rate": "25/1",
+   "tags": {
+    "variant_bitrate": "2780764"
+   }
+  },
+  {
+   "index": 5,
+   "codec_name": "aac",
+   "codec_type": "audio",
+   "profile": "LC",
+   "r_frame_rate": "0/0",
+   "sample_rate": "48000",
+   "channels": 2,
+   "tags": {
+    "variant_bitrate": "2780764"
+   }
+  },
+  {
+   "index": 6,
+   "codec_name": "scte_35",
+   "codec_type": "data",
+   "r_frame_rate": "0/0",
+   "tags": {
+    "variant_bitrate": "2780764"
+   }
+  },
+  {
+   "index": 7,
+   "codec_name": "timed_id3",
+   "codec_type": "data",
+   "r_frame_rate": "0/0",
+   "tags": {
+    "variant_bitrate": "2780764"
+   }
+  },
+  {
+   "index": 8,
+   "codec_name": "h264",
+   "codec_type": "video",
+   "profile": "Main",
+   "width": 640,
+   "height": 360,
+   "r_frame_rate": "25/1",
+   "tags": {
+    "variant_bitrate": "1397501"
+   }
+  },
+  {
+   "index": 9,
+   "codec_name": "aac",
+   "codec_type": "audio",
+   "profile": "LC",
+   "r_frame_rate": "0/0",
+   "sample_rate": "48000",
+   "channels": 2,
+   "tags": {
+    "variant_bitrate": "1397501"
+   }
+  },
+  {
+   "index": 10,
+   "codec_name": "scte_35",
+   "codec_type": "data",
+   "r_frame_rate": "0/0",
+   "tags": {
+    "variant_bitrate": "1397501"
+   }
+  },
+  {
+   "index": 11,
+   "codec_name": "timed_id3",
+   "codec_type": "data",
+   "r_frame_rate": "0/0",
+   "tags": {
+    "variant_bitrate": "1397501"
+   }
+  },
+  {
+   "index": 12,
+   "codec_name": "h264",
+   "codec_type": "video",
+   "profile": "Main",
+   "width": 448,
+   "height": 252,
+   "r_frame_rate": "25/1",
+   "tags": {
+    "variant_bitrate": "727592"
+   }
+  },
+  {
+   "index": 13,
+   "codec_name": "aac",
+   "codec_type": "audio",
+   "profile": "LC",
+   "r_frame_rate": "0/0",
+   "sample_rate": "48000",
+   "channels": 2,
+   "tags": {
+    "variant_bitrate": "727592"
+   }
+  },
+  {
+   "index": 14,
+   "codec_name": "scte_35",
+   "codec_type": "data",
+   "r_frame_rate": "0/0",
+   "tags": {
+    "variant_bitrate": "727592"
+   }
+  },
+  {
+   "index": 15,
+   "codec_name": "timed_id3",
+   "codec_type": "data",
+   "r_frame_rate": "0/0",
+   "tags": {
+    "variant_bitrate": "727592"
+   }
+  },
+  {
+   "index": 16,
+   "codec_name": "h264",
+   "codec_type": "video",
+   "profile": "Main",
+   "width": 1920,
+   "height": 1080,
+   "r_frame_rate": "25/1",
+   "tags": {
+    "variant_bitrate": "10701570"
+   }
+  },
+  {
+   "index": 17,
+   "codec_name": "aac",
+   "codec_type": "audio",
+   "profile": "LC",
+   "r_frame_rate": "0/0",
+   "sample_rate": "48000",
+   "channels": 2,
+   "tags": {
+    "variant_bitrate": "10701570"
+   }
+  },
+  {
+   "index": 18,
+   "codec_name": "scte_35",
+   "codec_type": "data",
+   "r_frame_rate": "0/0",
+   "tags": {
+    "variant_bitrate": "10701570"
+   }
+  },
+  {
+   "index": 19,
+   "codec_name": "timed_id3",
+   "codec_type": "data",
+   "r_frame_rate": "0/0",
+   "tags": {
+    "variant_bitrate": "10701570"
+   }
+  }
+ ],
+ "programs": [
+  {
+   "program_id": 0,
+   "nb_streams": 4,
+   "streams": [
+    {
+     "index": 0,
+     "codec_type": "video",
+     "codec_name": "h264"
+    },
+    {
+     "index": 1,
+     "codec_type": "audio",
+     "codec_name": "aac"
+    },
+    {
+     "index": 2,
+     "codec_type": "data",
+     "codec_name": "scte_35"
+    },
+    {
+     "index": 3,
+     "codec_type": "data",
+     "codec_name": "timed_id3"
+    }
+   ]
+  },
+  {
+   "program_id": 1,
+   "nb_streams": 4,
+   "streams": [
+    {
+     "index": 4,
+     "codec_type": "video",
+     "codec_name": "h264"
+    },
+    {
+     "index": 5,
+     "codec_type": "audio",
+     "codec_name": "aac"
+    },
+    {
+     "index": 6,
+     "codec_type": "data",
+     "codec_name": "scte_35"
+    },
+    {
+     "index": 7,
+     "codec_type": "data",
+     "codec_name": "timed_id3"
+    }
+   ]
+  },
+  {
+   "program_id": 2,
+   "nb_streams": 4,
+   "streams": [
+    {
+     "index": 8,
+     "codec_type": "video",
+     "codec_name": "h264"
+    },
+    {
+     "index": 9,
+     "codec_type": "audio",
+     "codec_name": "aac"
+    },
+    {
+     "index": 10,
+     "codec_type": "data",
+     "codec_name": "scte_35"
+    },
+    {
+     "index": 11,
+     "codec_type": "data",
+     "codec_name": "timed_id3"
+    }
+   ]
+  },
+  {
+   "program_id": 3,
+   "nb_streams": 4,
+   "streams": [
+    {
+     "index": 12,
+     "codec_type": "video",
+     "codec_name": "h264"
+    },
+    {
+     "index": 13,
+     "codec_type": "audio",
+     "codec_name": "aac"
+    },
+    {
+     "index": 14,
+     "codec_type": "data",
+     "codec_name": "scte_35"
+    },
+    {
+     "index": 15,
+     "codec_type": "data",
+     "codec_name": "timed_id3"
+    }
+   ]
+  },
+  {
+   "program_id": 4,
+   "nb_streams": 4,
+   "streams": [
+    {
+     "index": 16,
+     "codec_type": "video",
+     "codec_name": "h264"
+    },
+    {
+     "index": 17,
+     "codec_type": "audio",
+     "codec_name": "aac"
+    },
+    {
+     "index": 18,
+     "codec_type": "data",
+     "codec_name": "scte_35"
+    },
+    {
+     "index": 19,
+     "codec_type": "data",
+     "codec_name": "timed_id3"
+    }
+   ]
+  }
+ ],
+ "format": {
+  "format_name": "hls",
+  "nb_streams": 20,
+  "nb_programs": 5
+ }
+}

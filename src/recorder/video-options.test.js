@@ -33,3 +33,15 @@ test('chooseContainerAndExt: mkv capture, audio extension from the codec', () =>
     assert.strictEqual(chooseContainerAndExt({ audioCodec: 'ac3' }).audioExt, null);
     assert.strictEqual(chooseContainerAndExt(null).videoExt, 'mkv');
 });
+const { parseVideoDoc } = require('./detect-video');
+const master538 = require('./test-fixtures/ffprobe-538-hls-master.json');
+test('multi-variant master: video and companion map the video and the audio of the same variant', () => {
+    const d = parseVideoDoc(master538);
+    assert.deepStrictEqual(videoOutputOptions(d), ['-c', 'copy', '-map_metadata', '0', '-fflags', '+bitexact', '-map', '0:16', '-map', '0:17']);
+    assert.deepStrictEqual(audioCompanionOptions(d), ['-vn', '-c:a', 'copy', '-map_metadata', '0', '-fflags', '+bitexact', '-map', '0:17', '-f', 'adts']);
+});
+test('single-program source keeps ffmpeg default selection (no -map)', () => {
+    const d = { audioCodec: 'aac', programCount: 1, videoIndex: 0, audioIndex: 1 };
+    assert.ok(!videoOutputOptions(d).includes('-map'));
+    assert.ok(!audioCompanionOptions(d).includes('-map'));
+});

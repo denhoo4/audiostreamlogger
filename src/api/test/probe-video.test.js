@@ -90,3 +90,11 @@ test('direct HLS video skips the resolver; DASH is refused with a clear message'
     assert.strictEqual(dash.reachable, false);
     assert.strictEqual(dash.detail, DASH_DETAIL);
 });
+test('Radio 538 master: audio of the chosen 1080p variant, data streams of that variant only', () => {
+    const doc = require(path.join(FIX, 'ffprobe-538-hls-master.json'));
+    const v = parseVideoProbe(doc);
+    assert.strictEqual(v.height, 1080);
+    assert.strictEqual(v.audioCodec, 'aac');
+    assert.strictEqual(v.sampleRate, 48000);
+    assert.deepStrictEqual(v.otherStreams, [{ type: 'data', codec: 'scte_35' }, { type: 'data', codec: 'timed_id3' }]);
+});
