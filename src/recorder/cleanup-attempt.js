@@ -4,7 +4,7 @@
 const fs = require('fs');
 const { execFile } = require('child_process');
 
-const PROBE_TIMEOUT_MS = 5000;
+const PROBE_TIMEOUT_MS = 120000;
 
 // Default probe: ffprobe with ARRAY args (never a shell string). Rejects on a
 // non-zero exit; err.code === 'ENOENT' means ffprobe itself is missing.
