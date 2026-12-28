@@ -20,7 +20,7 @@ npm run build               # tsc -b && vite build
 npm run test -- --run       # Vitest, single run
 ```
 
-The app expects `/api`, `/util` and `/audio` on the same origin, so in production it
+The app expects `/api`, `/auth`, `/util`, `/audio` and `/video` on the same origin, so in production it
 is served by the bundled nginx (`Dockerfile.frontend`), which proxies to the api.
 
 ## More

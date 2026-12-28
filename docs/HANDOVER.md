@@ -9,24 +9,22 @@ system design lives in [ARCHITECTURE.md](ARCHITECTURE.md).
 ## Current state
 
 The modernization roadmap, the frontend UI/UX overhaul, the simple recorder with
-part merge, per-stream retention, the Telegram monitor and the frontend login wall
-(local accounts, Google, Microsoft) are all merged to `origin/main`. Production
-(https://logger.dennisflix.nl, behind Nginx Proxy Manager) pulls from it. The login
-master switch is OFF after a deploy; the user still has to finish the Google and
-Microsoft app setup and switch it on (see [AUTH-SETUP.md](AUTH-SETUP.md)). The docs
-live under `docs/` (this file, `HISTORY.md`, `ARCHITECTURE.md`, `TODO.md`,
-`TESTING.md`, `AUTH-SETUP.md`); only `README.md` stays in the repo root by GitHub
-convention. For what is still open, defer to [TODO.md](TODO.md); don't track it
+part merge, per-stream retention, the Telegram monitor, the frontend login wall
+(local accounts, Google, Microsoft) and the video logger (MP4, kind conversion, URL
+resolver) are all merged to `origin/main` and run in production
+(https://logger.dennisflix.nl, behind Nginx Proxy Manager). The login master switch is
+ON there. The docs live under `docs/`; only `README.md` stays in the repo root by
+GitHub convention. For what is still open, defer to [TODO.md](TODO.md); don't track it
 here.
 
-## Video logger branch
-`feature/video-logger` is a local branch that is **not pushed**: pushing deploys to
-production. Run the isolated stack (`scripts/e2e-video.sh`, see
-[TESTING.md](TESTING.md)) before anything else; it uses the compose project
-`asl-videotest` and `/tmp/asl-videotest` only. Do not touch the real `./audio`,
-`./data`, `.env`, port 9703 or the `audiostreamlogger-*` image tags during tests.
-The first `docker compose up` on a host without `./video` makes that directory
-root-owned; the recorder and worker run as root, but check it before production.
+## Video logger
+
+Test video changes in the isolated stack (`scripts/e2e-video.sh`, see
+[TESTING.md](TESTING.md)); it uses the compose project `asl-videotest` and
+`/tmp/asl-videotest` only. Do not touch the real `./audio`, `./video`, `./data`, `.env`,
+port 9703 or the image tags of a running stack during tests. The first
+`docker compose up` on a host without `./video` makes that directory root-owned; the
+recorder and worker run as root, so that works.
 
 ## Language
 
@@ -64,12 +62,13 @@ root-owned; the recorder and worker run as root, but check it before production.
   docker run --rm -v "$PWD/src/api":/app -w /app node:26-bookworm sh -c "npm ci && npm test"
   ```
 
-- **The user's own stack runs from the repo root on host port 9703** (the local
-  test stack, with its own `./audio` and `./data`; production is a separate remote
-  server, never touched from here). Never bind 9703, never restart or rebuild that
-  stack unasked, and never touch repo-root `./audio` or `./data`. Smoke tests use
-  a throwaway temp dir, an alternate port, and `-p <project>`, and tear down with
-  `docker compose down` (no `-v`).
+- **There are two checkouts with a stack on host port 9703**: the user's local test
+  stack and the production server, each with its own `./audio`, `./video` and `./data`.
+  Find out which one you are on first (production has `TRUST_PROXY_HOPS=2` in `.env`).
+  On either, never bind 9703, never restart or rebuild the stack unasked, and never
+  touch repo-root `./audio`, `./video` or `./data`. Smoke tests use a throwaway temp
+  dir, an alternate port, and `-p <project>`, and tear down with `docker compose down`
+  (no `-v`).
 - `.env` is gitignored; `.env.example` is the committed template. The running stack
   needs a real `SESSION_SECRET` or it falls back to a dev secret with a warning.
   Never print or paste `.env` contents or client secrets; refer to key names.
@@ -86,18 +85,19 @@ root-owned; the recorder and worker run as root, but check it before production.
   (`docker compose up -d --build`), not a single service. A stale image once
   rendered an "undefined" Stream Health panel.
 
-## Deploy: selective restart cronjob
+## Deploy: selective restart
 
-The user runs a cronjob (every 10 minutes, **in the user's crontab — outside this
-repo**) that pulls new versions of the logger and recreates the stack. A blind
-`docker compose up -d --build` on every pull recreates **every** service, including
-the recorder, which means each unrelated frontend/api/worker deploy needlessly
-bounces the capture process and punches a hole in the current hour.
+State on 2026-12-28: the production server has an update script (**outside this repo**)
+that pulls `main` and, on a new commit, runs a plain `docker compose up -d --build`. It
+used to run every 10 minutes, but has not run since 2026-12-17; later deploys were done
+by hand. So a push to `main` does not deploy by itself right now. Check this before you
+rely on it either way.
 
-To avoid that, the cronjob should only recreate services whose source actually
-changed, and bounce the recorder **only** when recorder source changed. The snippet
-below is the one the user keeps in their crontab; it is **not** applied
-automatically by this repo:
+A blind `docker compose up -d --build` can recreate every service, including the
+recorder, and then punches a hole in the current hour. Better is to recreate only the
+services whose source changed, and bounce the recorder **only** when recorder source
+changed. This is the recommended snippet; it is **not** applied by this repo, nor by the
+current script:
 
 ```sh
 # Run from the repo checkout after `git pull`. Compare the pulled range
@@ -125,7 +125,7 @@ Why this matters:
   the streams, so a recreate loses only the **brief down-window**: the next capture
   goes into a `.partN` and the worker merges it back into one file for the hour
   (the gap itself is not padded).
-- Keep this snippet in the crontab, not in the repo. The repo documents the intent;
+- Keep the script on the server, not in the repo. The repo documents the intent;
   the host owns the schedule.
 
 ## Notifications
@@ -139,7 +139,8 @@ itself does not read these two variables). Convention: send a short message at
 the bot token (write-only, shown masked), the chat id, switch it on and use the
 test button. Create the bot with @BotFather and get the chat id by messaging the bot
 once. Events: stream down >10 min (+ recovery), missing hour, disk >85%, failed
-worker job, stale recorder heartbeat. The monitor runs in the api and keeps its
+worker job, stale recorder heartbeat, source failing (3 failed starts in a row, +
+recovery). The monitor runs in the api and keeps its
 incident state in `notification_incidents`.
 
 **Never call `getUpdates` (or set a webhook) with this token.** The app is
@@ -154,7 +155,7 @@ Dependabot opens weekly PRs (`.github/dependabot.yml`). The working practice:
 apply the bumps locally on a branch with **pinned versions**, run the Docker test
 and build commands from [TESTING.md](TESTING.md) (and rebuild the images), merge
 to `main` and push; Dependabot then closes its own PRs. Major bumps (Mantine 9,
-TypeScript 7, wavesurfer 8, jsdom 31, jest-dom 7) were done this way. Check
+TypeScript 7, wavesurfer 8, jsdom 31, jest-dom 8) were done this way. Check
 `gh pr list` for what is still open.
 
 ## Frontend login wall
@@ -179,9 +180,9 @@ wall"). Things to know when touching it:
 - **Secrets**: provider client secrets and the Telegram token live in
   `app_config`, are write-only in the API and left out of the JSON export and the
   scrubbed `/api/backup/db` download; re-enter them after restoring a backup.
-- **nginx notes** (`src/frontend/nginx.conf`): `/audio/` uses `auth_request
+- **nginx notes** (`src/frontend/nginx.conf`): `/audio/` and `/video/` use `auth_request
   /_auth_check` -> api `GET /internal/auth/check` (204/401; api down => 500, so
-  audio fails closed even with the switch off). `location /internal/ { return
+  recordings fail closed even with the switch off). `location /internal/ { return
   404; }` must stay, otherwise the SPA fallback answers `/internal/*` with 200.
   Every `proxy_pass` uses `$api_upstream` with `resolver 127.0.0.11` so an api
   recreate is picked up without restarting the frontend; never add a literal
@@ -245,7 +246,6 @@ conversation in Dutch.
 
 ## What's next
 
-See [TODO.md](TODO.md): production verification of the login rollout and the
-Google/Microsoft app setup (user), per-user starred/long-term saved hours (needs a
-design pass), the StuBru ~57 min hours and stale `recording` rows follow-ups, new
-streams to add, and the queued tech debt.
+See [TODO.md](TODO.md): the dependency updates (nginx first), the recorder and worker
+robustness fixes (1b), the last login checks (user), video clip export, per-user
+starred/long-term saved hours (needs a design pass), and the queued tech debt.

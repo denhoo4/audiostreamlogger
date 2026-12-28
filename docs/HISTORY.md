@@ -154,7 +154,7 @@ wishes. Grouped by theme:
   filename, rebuild the canonical path) rather than a blind SQL `REPLACE` — a blind
   replace would have corrupted the date stamp for numeric folder names like
   `100nl`, `z100`, and `m2o`. Both operations refused (409) when a stream was
-  recording in the current Amsterdam slot (delete no longer refuses, see 2026-10-23), using a concrete current-slot predicate
+  recording in the current Amsterdam slot (delete no longer refuses since 2026-12-22), using a concrete current-slot predicate
   so a purely historical row never blocks.
 
 **Analysis & health**
@@ -327,7 +327,7 @@ a periodic `.live/` preview for the current hour, `gap_seconds`/`has_silence`
 columns and a Gaps column in Recordings & health. Four consecutive regressions
 came out of it, each traced to the "open fragment" concept:
 
-1. **Finalise crash-loop in production** (2026-10-23): a floating
+1. **Finalise crash-loop in production** (fixed by 2026-11-07): a floating
    `run.finally(cleanup)` left an unhandled rejection that crashed Node 26; a
    sidecar referenced a fragment missing on disk; failed finalises leaked
    `.finalize.*` temp files; and the boot resume pass blocked the current hour.
@@ -422,7 +422,7 @@ allow-list with pending approval and allowed domains; secrets in `app_config`, n
 in a backup. A security review led to requiring the `exp` claim in the OIDC id_token.
 Setup and rollout: [AUTH-SETUP.md](AUTH-SETUP.md).
 
-## 63-minute recording, trimmed to 60 (2026-10-23)
+## 63-minute recording, trimmed to 60 (2026-12-21)
 Decision: every hourly ffmpeg records `RECORD_MINUTES` (default 63) and the
 peakfilegenerator job cuts the finished file back to `KEEP_MINUTES` (default 60).
 Why: with `-t` ending exactly at the hour boundary, the next hour's ffmpeg always
@@ -436,13 +436,12 @@ be probed twice), re-encoding the cut (lossy and slow; only FLAC is re-encoded,
 because it is lossless and stream copy keeps a stale header length), and padding
 short hours (a gap stays a gap). `RECORD_MINUTES=60` is the rollback switch.
 Existing recordings are not touched.
-See [TODO.md](TODO.md) for what remains open after all of this.
 
-## Video logger (2026-10-23, branch `feature/video-logger`, not pushed)
+## Video logger (2026-12-21, released on main 2026-12-22)
 The user asked for video loggers of HLS streams (Radio 2, NPO 3FM) in the same
 application: audio version from the video's own track, one-click switch at the same
 position, download, source format and original metadata kept, global or per-stream
-retention. The work ran in phases on a local branch (production deploys on push):
+retention. The work ran in phases on a local branch first (production deployed on push):
 - Spike with the real 3FM stream: master playlist with four H.264 renditions and
   AAC; ffmpeg without `-map` picks 1080p. Capturing straight to `.mkv` keeps the
   source stream tags that `.ts` drops, so `.mkv` was first the capture and final container
@@ -453,13 +452,13 @@ retention. The work ran in phases on a local branch (production deploys on push)
   part files aligned between both folders.
 - Worker: `videofinalize` job (trim on keyframes, merge parts, `av_offset_ms`,
   audio repair), cleaner and reconcile passes over `./video`.
-- Frontend: Kind and Source type in Settings, Audio/Video switch, video download.
+- Frontend: Kind and Source type in Settings (Source type was removed a day later), Audio/Video switch, video download.
 - Decisions made without a user answer: an hour may be a few seconds longer or
   shorter because cuts are on keyframes (accepted by the user); `.mkv` instead of
   `.mp4` (later reversed); `av_offset_ms` measured on the audio stream of the final file.
 - Isolated-stack tooling (`scripts/e2e-video*.{sh,mjs}`, `docker-compose.videotest.yml`).
 
-## Video as MP4 (2026-10-23, branch `video-mp4`, not pushed)
+## Video as MP4 (2026-12-22)
 The user asked to record only MP4 and drop MKV, for phone playback. Decision, agreed
 with the user: the recorder writes fragmented MP4 so a killed ffmpeg leaves a readable
 file; the worker finalise pass outputs faststart MP4; MKV stays as a fallback when the
@@ -468,7 +467,8 @@ codecs cannot be muxed into MP4. Mixed `.mkv`/`.mp4` history is supported and ex
 (`VARIANT_BITRATE`, audio `COMMENT`, video stream `title`, audio `ENCODER`/`DURATION`)
 and 2-letter `language` codes; see the metadata trade-off in
 [ARCHITECTURE.md](ARCHITECTURE.md). The clip export container (TODO 8b) became MP4.
-## Delete a running stream, video default (2026-10-23, branch `fix/delete-running-video-default`, not pushed)
+
+## Delete a running stream, video default (2026-12-22)
 - **Why the 409 existed.** The recorder never stopped an ffmpeg whose stream was
   removed, so deleting a recording stream would have left the process running to the
   end of the hour. The api refused instead of fixing that.
@@ -483,7 +483,8 @@ and 2-letter `language` codes; see the metadata trade-off in
   because audio first and a click was the complaint. Live and unfinished hours stay in
   audio. Only a Load click arms this, so the 30 s re-poll never pulls a user out of
   audio they are listening to.
-## Type column, kind conversion, generic URL resolver (2026-10-23, branch `feature/streams-convert-resolver`, not pushed)
+
+## Type column, kind conversion, generic URL resolver (2026-12-22)
 The user did not want a source-type distinction in the dashboard (NPO needed a
 special type), wanted to turn a stream from audio into video and back without
 delete and re-add, wanted video rows laid out like audio rows with a Type column,
@@ -509,4 +510,17 @@ is really needed, and otherwise fetch a fresh URL every hour.
   Telegram `source_failing` alert after 3 failures plus a recovery message.
 - **Verification state.** Unit suites and image builds passed; real-network
   checks (NPO 3FM, Radio 538, 538.nl, radio1.hu) and the isolated-stack run are
-  reported in `.agents/tasks/streams-convert-resolver-2026-10-23/`.
+  reported in `.agents/tasks/streams-convert-resolver-2026-10-23/`. That
+  directory is local to the development machine, not in git.
+
+## First production week of video (2026-12-28)
+- **Complete video hours disappeared.** After each attempt the recorder probes the file
+  and removes it when it cannot be decoded. A finished hour (~1.1 GB) on HDD storage
+  took ~24 s to probe, the limit was 5 s, and a timeout counted as "undecodable". The
+  limit is now 120 s (`68c9ff2`). *Lesson: a check that deletes data must tell "bad"
+  apart from "could not check"*; that part is still open in [TODO.md](TODO.md) (1b).
+- **The login wall is on** in production, with Google and Microsoft.
+- **The 63/60 recording solved StuBru's short hours and m2o's `.part2`**: both now give
+  hours of 3600 s.
+
+See [TODO.md](TODO.md) for what remains open after all of this.

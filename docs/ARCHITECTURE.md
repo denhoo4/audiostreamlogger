@@ -1,7 +1,7 @@
 # Architecture
 
 audiostreamlogger is a four-service Docker Compose application that records
-internet audio streams hourly, generates waveform peak files, prunes old
+internet radio streams hourly (audio, and video where available), generates waveform peak files, prunes old
 recordings, and serves a web UI to browse, play, and download them. This
 document describes how the services fit together, where configuration lives, and
 how to run and test the stack. For day-to-day usage see [README.md](../README.md);
@@ -38,7 +38,9 @@ Records every configured stream with ffmpeg. The model is deliberately simple:
   when fewer than 30 s of the hour remain. A clean end after at least 60 s
   restarts the stream immediately, so the hour rollover has no gap.
 - An attempt that captures no audio (missing/empty file, no audio stream) is
-  removed and consumes no part number, so a dead URL leaves nothing behind.
+  removed and consumes no part number, so a dead URL leaves nothing behind. The check
+  is an ffprobe of up to 120 s, because a finished video hour on an HDD takes ~24 s; a
+  failed or timed-out probe also counts as empty (see TODO 1b).
 - Every ffmpeg input has an input stall timeout (`-rw_timeout`, 20 s, which also
   covers HLS playlist/segment fetches) so a silent source ends the process and the
   loop restarts it. A previous-hour ffmpeg that is still alive after its overlap
@@ -115,6 +117,7 @@ across all types:
   their row duration and are not re-probed. A failed trim keeps the original and
   is retried at the next run. Until the trim (about :05) an hour file is ~5% larger
   and needs one temporary extra copy on disk.
+- **videofinalize** — merges, trims and finalises video hours (see *Video logger*).
 - **reconcile** — a two-way disk↔DB sync: inserts missing `recordings` rows, removes
   orphans, and fixes drifted status/segment counts (a folded hour is always
   `complete`). It never restatuses a `recording` row that has a file, and it
@@ -123,9 +126,9 @@ across all types:
   the others, with a Run-now control in the admin Jobs tab.
 
 Default schedules (seeded on first start, editable in the Jobs tab): peakfilegenerator
-hourly at :05, cleaner hourly at :10, reconcile daily at 03:30. The `jobs` and
+hourly at :05, videofinalize hourly at :06, cleaner hourly at :10, reconcile daily at 03:30. The `jobs` and
 `schedules` tables carry a `CHECK` on the job type; `migrateJobTypeCheck`
-(`db/schema.js`) rebuilds them on old databases that predate the `reconcile` type.
+(`db/schema.js`) rebuilds them on old databases that predate the `reconcile` or `videofinalize` type.
 
 Durations and sizes are measured asynchronously (`async-exec.js`, concurrency 2)
 and **only for new or changed rows**: a `recordings` row is ffprobed only when
@@ -217,7 +220,7 @@ the real app.
 ### frontend (`src/frontend/`)
 
 A React + Vite single-page app, built to static assets and served by nginx. The
-same nginx config serves the recorded audio under `/audio` (each request first
+same nginx config serves the recordings under `/audio` and `/video` (each request first
 passes an `auth_request` subrequest to the api) and reverse-proxies `/api`,
 `/util`, and `/auth` to the api service, so the whole app is **same-origin** (no
 CORS). The admin screen lives at `/settings` and is never behind the player's
@@ -252,8 +255,8 @@ configured `app_title`. The player's stream picker groups stations under
 non-selectable country `<optgroup>` headers in the configured country order.
 
 ## Video logger
-Status: implemented on the local branch `feature/video-logger`; the isolated
-end-to-end run is described in [TESTING.md](TESTING.md). Video and audio loggers are
+
+Released on `main` on 2026-12-22. The isolated end-to-end run is described in [TESTING.md](TESTING.md). Video and audio loggers are
 one product: same containers, same SQLite database, same UI.
 - **Stream kind.** `streams.kind` is `audio` (default, all existing rows) or `video`.
   The kind can be changed later (see *Kind conversion*). `source_type` stays for
@@ -281,14 +284,14 @@ one product: same containers, same SQLite database, same UI.
   fall back to **MKV**. History may mix `.mkv` and `.mp4` hours; an existing `.mkv`
   is never converted. MP4 plays on phones, which was the reason for the switch
   (the earlier MKV decision is in [VIDEO-LOGGER-SPIKE.md](VIDEO-LOGGER-SPIKE.md)).
-  **Metadata trade-off** (measured 2026-10-23, ffmpeg 5.1.9, stream copy): MP4 loses
+  **Metadata trade-off** (measured 2026-12-22, ffmpeg 5.1.9, stream copy): MP4 loses
   the stream-level custom tags `VARIANT_BITRATE`, the audio `COMMENT`, the video
   stream `title` and the audio `ENCODER`/`DURATION` tags. A 2-letter audio `language`
   (`nl`) becomes `und`; 3-letter codes (`nld`, `dut`) and the format `title` are kept.
   The MP4 muxer adds `handler_name`, `vendor_id`, `major_brand` and
   `compatible_brands`. Streams, codecs, timestamps and picture are identical.
   `-fflags +bitexact` never drops a source tag; it only removes the muxer-written
-  format `encoder` tag from MP4. Details: `.agents/tasks/video-mp4-2026-10-23/metadata-diff.md`.
+  format `encoder` tag from MP4.
   Peak files (`.json`) are made for the audio companion by the normal
   peakfilegenerator job.
 - **Resolver.** See *URL resolver* below.
@@ -376,8 +379,9 @@ one product: same containers, same SQLite database, same UI.
   DNS answer vetted and the connection pinned to the vetted address (defeats DNS
   rebinding), blocked loopback, private, link-local, metadata and mapped/NAT64 IPv6
   ranges, manual redirects (max 5, each hop re-checked), 2 MB / 15 s / 30 s caps and a
-  content-type filter. `ALLOW_PRIVATE_SOURCE_HOSTS` is read at call time, empty by
-  default, set only in `docker-compose.convtest.yml`. A directly typed `.m3u8` or audio
+  content-type filter. `ALLOW_PRIVATE_SOURCE_HOSTS` (comma-separated hostnames or IPv4 CIDRs) is
+  read at call time; `docker-compose.yml` passes it from `.env`, empty by default, and
+  `docker-compose.convtest.yml` sets it for the fixture servers. A directly typed `.m3u8` or audio
   extension URL is used without a request (documented exemption), and the older audio
   Test request (`probeOnce`) is not guarded (admin only).
 - **Failure handling.** `src/recorder/start-attempt.js` (resolve with 3 tries 10 s
@@ -402,7 +406,7 @@ Two separate identity systems:
 | Tables | `users`, `sessions` | `app_users`, `app_user_identities`, `app_user_sessions`, `app_oidc_flows` |
 | Cookie | `connect.sid` (express-session) | `als_user` (opaque token; only its SHA-256 is stored) |
 | Middleware | `requireAuth` | `requireUser` (`auth/require-user.js`) |
-| Guards | `/settings`, all admin API routes | `GET /api/settings`, `GET /api/settings2`, `POST /util/selection-export`, everything under `/audio/` |
+| Guards | `/settings`, all admin API routes | `GET /api/settings`, `GET /api/settings2`, `GET /api/video/hour`, `POST /util/selection-export`, everything under `/audio/` and `/video/` |
 
 An admin session never opens the player and a user session never opens admin
 routes. The authoritative route table is `src/api/auth/route-classes.js`
@@ -411,7 +415,7 @@ routes. The authoritative route table is `src/api/auth/route-classes.js`
 - **Master switch** `auth_require_login` (default off): while off,
   `requireUser` and the nginx check let everyone through, so an upgrade changes
   nothing until the admin turns it on.
-- **nginx**: `location /audio/` runs `auth_request /_auth_check`, an internal
+- **nginx**: `location /audio/` (and `/video/`) runs `auth_request /_auth_check`, an internal
   location that proxies to `GET /internal/auth/check` (204 allow, 401 deny;
   api down => 500, fail closed). The static file is then served by nginx as
   before, so `Range`/206 and the growing current-hour file are unaffected.
@@ -469,7 +473,7 @@ Setup for Google/Microsoft: [AUTH-SETUP.md](AUTH-SETUP.md).
 ```
 
 The backend services never talk over HTTP; they coordinate through the shared
-`./data/app.db` file and the shared `./audio` volume. `recorder`, `worker`, and
+`./data/app.db` file and the shared `./audio` and `./video` volumes. `recorder`, `worker`, and
 `api` all mount `./data` read-write — the api owns every schema/config write
 while the worker and recorder each open a scoped read-write handle for job status
 and `recordings` rows.
@@ -481,16 +485,18 @@ in the SQLite database at `./data/app.db`:
 
 - `streams` — the stream list (`country` as ISO alpha-2, `name`, `folder`
   (`^[a-z0-9_-]+$`), `url`), each with a per-stream codec (`mp3`/`opus`/`aac`/`flac`)
-  + bitrate/bit-depth, an optional `retention_hours` (NULL = global), and a
-  `sort_order`.
+  + bitrate/bit-depth, an optional `retention_hours` (NULL = global), a `sort_order`,
+  and the video/resolver columns `kind`, `source_type`, `derived_from`, `probe_json` and
+  `resolver_state`.
 - `recordings` — one row per (`stream_folder`, `date`, `hour`): `file_path`,
   `status` (`recording`/`complete`/`partial`/`missing`), `segment_count`,
   `size_bytes`, `duration_seconds`, and the legacy `gap_seconds`/`has_silence`
-  (kept, no longer written). Written by the recorder (start/segment/complete),
+  (kept, no longer written), plus `media_type` and the video metadata
+  (`av_offset_ms`, dimensions, codec). Written by the recorder (start/segment/complete),
   the worker (metadata, merge, cleaner delete, reconcile) and the api's one-time
   startup backfill.
 - `jobs` / `schedules` — the job queue and, per job type (`cleaner`,
-  `peakfilegenerator`, `reconcile`), the enable toggle + hourly/daily/weekly
+  `peakfilegenerator`, `videofinalize`, `reconcile`), the enable toggle + hourly/daily/weekly
   schedule.
 - `app_config` — scalar key/value settings: `recorder_minute` (default 0; no
   Settings field, only changed via the DB or a backup import), the
@@ -528,7 +534,9 @@ Host-level configuration lives in `.env` (copied from `.env.example`): `PORT`
 (published web port, default 9703), `SESSION_SECRET` (cookie signing secret; an
 insecure dev fallback is used with a warning if unset), `COOKIE_SECURE` (admin
 cookie only), and `TRUST_PROXY_HOPS` (reverse proxies in front of the api:
-1 = frontend nginx only, 2 with a TLS proxy in front; see AUTH-SETUP.md).
+1 = frontend nginx only, 2 with a TLS proxy in front; see AUTH-SETUP.md),
+`RECORD_MINUTES`/`KEEP_MINUTES` (defaults 63/60) and `ALLOW_PRIVATE_SOURCE_HOSTS`
+(empty).
 `AUTH_ALLOW_DISCOVERY_OVERRIDE=1` is a test-only switch set solely by
 `docker-compose.e2e.yml`; it is **off by default** and must never be set in
 production. Inside the containers `DB_PATH`, `AUDIO_DIR` and `APP_PORT` have
@@ -540,6 +548,8 @@ working defaults and are normally left alone.
   (timezone `Europe/Amsterdam`), where `<ext>` is the stream's codec
   (`mp3`/`opus`/`aac`/`flac`). Completed hours carry a `.json` peak file for the waveform;
   the current in-progress hour is decoded client-side.
+- `./video` — video hours under `video/<folder>/<folder>-YYYY-MM-DD-HH.mp4` (`.mkv` as
+  fallback and for old hours).
 - `./data/app.db` — the single SQLite database described above.
 
 From the admin screen (all `requireAuth`, `/api/backup/*`): **export** a JSON
@@ -587,7 +597,9 @@ the images install deps with `npm ci` against the committed lockfiles.
   each service, the Docker base images, and the GitHub Actions. **Base-image
   updates arrive as PRs**: `node:26-bookworm` and `nginx:1.29-bookworm` get
   digest/minor bumps, and a major jump (for example `node:26` → `node:27`) also
-  surfaces as a PR to review rather than being applied silently.
+  surfaces as a PR to review rather than being applied silently. A tag that upstream
+  stops publishing goes stale without a PR (`nginx:1.29-bookworm`, see TODO 8), and the
+  `audiowaveform` download in `Dockerfile.worker` is not tracked at all.
 - Workflow for dependency PRs: apply the bumps locally (pinned versions), verify
   with the Docker test/build commands from [TESTING.md](TESTING.md), then push to
   `main` so GitHub closes the Dependabot PRs itself.

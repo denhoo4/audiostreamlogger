@@ -2,80 +2,51 @@
 
 Living document for open and future work. Everything shipped is on `origin/main`
 (the modernization roadmap, the UI/UX overhaul, the simple recorder, per-stream
-retention, Telegram notifications and the frontend login wall). For the story of
+retention, Telegram notifications, the frontend login wall and the video logger). For the story of
 what was built and why, including the resolved regressions and superseded designs,
 see [HISTORY.md](HISTORY.md); for how the system fits together see
 [ARCHITECTURE.md](ARCHITECTURE.md); for working style and preferences see
 [HANDOVER.md](HANDOVER.md).
 
-Last updated: 2026-12-28 (dependency check, see item 8; before that, 2026-10-23: video recorded as MP4 with MKV fallback, phone checklist; generic URL resolver with token handling, SSRF guard, playlist files, backoff and source_failing alert; running streams can be deleted, video view is the default after Load; video streams from a multi-variant HLS master, e.g. Radio 538 visual radio, map video and audio of the same variant; the NPO resolver passes direct .m3u8 URLs through; Video button enables itself after an hour is finalised; 63-minute recording trimmed to 60 minutes, chores worked
-off: stale `recording` rows, INFO log for the previous-hour kill, frontend README,
-Dependabot comment; video logger on main (pushed 2026-10-23 as an interim release) and verified end
-to end in the isolated stack with the real NPO 3FM stream).
+Last updated: 2026-12-28 (documentation pass against the code, the test suites and the
+production database).
 
 ## Open now (most important first)
 
-### 1. Production rollout of the login wall (user)
-The code is deployed, the master switch "Require login for the player" is OFF.
-`TRUST_PROXY_HOPS=2` is set in the production `.env`. The user confirmed that
-production works after the login deploy. Production is
-https://logger.dennisflix.nl behind Nginx Proxy Manager (TLS, forwards HTTP to the
-frontend container). Still to do by the user, in this order
-([AUTH-SETUP.md](AUTH-SETUP.md) section 5):
-- [ ] In NPM: Force SSL ON, **Cache Assets OFF** (the audio is login-gated).
-- [ ] Google: create the OAuth web client and a **new client secret** (the first
-      secret was pasted in a chat; treat it as leaked and delete it), redirect URI
-      `https://logger.dennisflix.nl/auth/app/oidc/google/callback`.
-- [ ] Microsoft: Entra app registration (multitenant + personal accounts), redirect
-      URI `https://logger.dennisflix.nl/auth/app/oidc/microsoft/callback`, optional
-      claims `email` and `xms_edov`.
-- [ ] Settings -> Users & login: set the public base URL, add yourself, enable the
-      providers, test in a private window (also the current hour), then switch the
-      master switch ON.
-- [ ] Walk the manual checklist at the end of AUTH-SETUP.md with the real providers
-      (agents only tested against a mock IdP).
-- [ ] Production check of the 2026-12-14/15 pushes (the user reported "everything
-      works", the individual checks were not seen): every recorder ffmpeg is younger
-      than the current hour and has `-rw_timeout 20000000`
-      (`docker compose exec recorder ps -eo etimes,args | grep ffmpeg`); the worker
-      stays `healthy` during the :05 job; `.partN` files are merged at :05 into one
-      file per hour of at most 3600 s with the waveform afterwards; the Streams
-      table shows hours growing for the streams that stopped on 2026-12-07.
-- [ ] Production check of the 63/60 recording (see Recently done, 2026-10-23): at
-      xx:00-xx:04 each stream has two ffmpeg processes (`docker compose exec recorder
-      ps -eo etimes,args | grep ffmpeg`; the old one has `-t` about 3780 s) and the old
-      one is gone by xx:04; after the :05 job the worker log shows `N trimmed to
-      3600s`, files are at most ~3600 s (`ffprobe`, or `duration_seconds` in the
-      DB) and the waveform matches; disk use per hour is ~5% higher until the trim.
+Item numbers are stable, because other notes refer to them; closed items (2, 3, 5, 6
+and 7) moved to *Recently done*.
 
-### 2. Stale `recording` rows in the `recordings` table
-Found with Z100 (source answered HTTP 502): rows with status `recording` and no
-file or size (production showed Z100 as 261 hours / 0 B; locally 443 rows at the
-time). Current state, verified on the local stack on 2026-12-15: 173 `recording`
-rows, 149 of them for hours up to 2026-12-07 whose file no longer exists (1live 58,
-stubru 54, ...); the other 24 are the current hour. The simple recorder no longer
-creates them: when an attempt leaves no file, `syncRow` calls
-`deleteRecordingRow` (only deletes status `recording`). They survive because
-`reconcile` (`reconcile-planner.js`) never removes or restatuses a row with status
-`recording`, and the cleaner only deletes rows of files it unlinks.
-- [x] Fix: reconcile drops `recording` rows without a file once their hour is past
-      (the guard stays for the current hour). Done 2026-10-23; the stale rows
-      disappear at the next 03:30 reconcile (or a manual Run now).
-- [x] A persistently failing source is retried with a backoff of 1, 2, 5 and 10
-      minutes for audio and video (done 2026-10-23, `start-attempt.js`); one Telegram
-      alert after 3 failed attempts in a row plus a recovery message.
+### 1. Login wall: last checks (user)
+The login wall is live in production: the public base URL is set, Google and Microsoft
+are both enabled and in use, and "Require login for the player" is ON. Not confirmed yet:
+- [ ] The first Google client secret was pasted in a chat: check that it was replaced
+      by a new one and deleted in Google Cloud.
+- [ ] Nginx Proxy Manager: Force SSL ON and **Cache Assets OFF** (audio and video are
+      login-gated).
+- [ ] Walk the manual checklist at the end of [AUTH-SETUP.md](AUTH-SETUP.md) with the
+      real providers (approval flow, blocked user, refused tenant, sign out).
 
-### 3. StuBru (HLS) hours are ~57 min, not late
-(With the 63-minute recording the "killed it" line is INFO now and the extra 3 minutes
-give StuBru more material to cut from; re-measure its hour length after deploy.)
-Re-measured 2026-12-15: StuBru now starts at +8 s, but every hour is 3408-3412 s
-long (all other streams 3598-3600 s), so the recording is ~190 s SHORT of media. The
-source is HLS with a discontinuity in its playlist (consistent with ad insertion; not
-proven). ffmpeg's `-t` counts media time, so the process is still running at the next
-hour and the previous-hour kill ends it (this is why the "killed it" line appears,
-see item 6). Needs a look at what happens at the discontinuity (dropped audio vs a
-timestamp jump) before choosing a fix. The earlier "probe is slow" theory is
-superseded. Same family: HLS sources deliver back-filled media at connect (see 5).
+### 1b. Recorder and worker robustness (found 2026-12-28)
+- [ ] **A probe error still deletes a recording.** `cleanupEmptyAttempt`
+      (`src/recorder/cleanup-attempt.js`) removes the file on every ffprobe failure
+      except a missing ffprobe binary, so also on a timeout. With the old 5 s limit
+      complete MP4 hours (~1.1 GB on an HDD, ~24 s to probe) were lost; commit
+      `68c9ff2` raised it to 120 s. Better: treat a timeout as "cannot judge, keep the
+      file", and add a regression test for it.
+- [ ] **Deleting a stream during the waveform job fails that job.** The folder list is
+      read once; when a folder disappears before its turn, `readdirSync` in
+      `peakfilegenerator.js` throws ENOENT and the remaining folders wait for the next
+      hourly run (seen in production on 2026-12-28). Fix: skip a folder that is gone.
+- [ ] **22 streams reconnect at the same moment.** On 2026-12-28 at 02:26, 06:03 and
+      16:08 the same number of streams (22) started a `.part2` within seconds, without a
+      recorder restart; the job log shows the same pattern in hours 16 and 22 of
+      2026-12-27. The merged hours still end at 3600 s, but may miss or repeat a few
+      seconds. Cause unknown; first suspect is the network or internet connection of
+      the server, because unrelated providers drop together.
+- [ ] **Deploy script.** The server's update script does a plain
+      `docker compose up -d --build` instead of the selective snippet in
+      [HANDOVER.md](HANDOVER.md), and it has not run since 2026-12-17. Decide whether
+      automatic deploys should come back, and if so with the selective version.
 
 ### 4. Per-user starred / long-term saved hours (open part of the login feature)
 Needs the login wall (done) and its own design pass; do not start without one.
@@ -86,39 +57,6 @@ Needs the login wall (done) and its own design pass; do not start without one.
   and the `recordings` row, what the user sees when the stream is deleted).
 - Decided for the login feature and still valid: frontend users are separate from
   the admin; email sending and self-registration are not part of it.
-
-### 5. m2o gets a ~30 s `.part2` at the end of most hours
-Expected to be solved by the 63-minute recording (ffmpeg reaches `-t` inside the
-overlap window and the next hour is already running); verify in production, then
-delete this item. Its HLS source delivers ~30 s of back-filled media at connect, so ffmpeg reaches `-t`
-about 30 s before the wall-clock hour ends, the 60 s loop then starts a short part2,
-and the worker merges and caps it every hour (log: `capped 3630s to 3600s`). Harmless
-(the file is shifted ~30 s) but one extra merge per hour; the fix would be a larger
-remaining-time floor for starting a part (`MIN_REMAINING_SECONDS` in `supervise.js`
-is 30 s).
-
-### 6. (done 2026-10-23) "Previous-hour ffmpeg killed" is no longer logged as ERROR
-See Recently done.
-
-### 7. New streams to add (researched 2026-12-15, not yet added)
-- **Beijing Music Radio 97.4 FM** (country CN): best candidate is the official BRTV HLS
-  `https://brtv-radiolive.rbc.cn/alive/fm974.m3u8` (AAC-LC 48 kHz stereo, decoded at
-  -11 dB; one earlier request took >40 s, so watch for slow starts and for geo-blocking
-  of non-Chinese IPs). Alternatives via Qingting FM: MP3 64 kbps
-  `https://lhttp.qtfm.cn/live/332/64k.mp3` (slow start, ~29 s) and HLS
-  `https://ls-hw.qtfm.cn/live/332/64k.m3u8` (HE-AAC 44.1 kHz).
-- **Radio Mirchi 98.3 FM** (country IN): the verified working stream is
-  `https://playerservices.streamtheworld.com/api/livestream-redirect/NJS_HIN_ESTAAC.aac`
-  (HE-AAC 44.1 kHz ~64 kbps, icy-url radiomirchi.com, genre "Best Of"). It looks like
-  the national Hindi feed, NOT a city-specific 98.3 FM simulcast, and Mirchi uses 98.3 in
-  several cities (Delhi, Mumbai, Kolkata, Bangalore, Chennai, ...). Waiting for the user
-  to say which city/feed is wanted.
-- **Z100 New York** (resolved URL, currently not in the local DB):
-  `https://stream.revma.ihrhls.com/zc1469` (iHeart id 1469; the old
-  `cloud.revma.ihrhls.com/zc1469?rj-org=...` URL is a stale redirect target, HTTP 502).
-  Verified HE-AACv2 48 kHz ~48 kbps, a 20 s copy recording decodes, the Test says
-  reachable.
-- After adding: use the Test button, let one hour record, and check the hour length.
 
 ### 8. Dependency updates (checked 2026-12-28, to do in the test environment)
 Checked with `npm outdated`, `npm audit` (0 vulnerabilities in all four services),
@@ -148,7 +86,7 @@ Held back: `audiowaveform` stays at 1.10.2; 1.10.3 still has no .deb asset (re-c
 2026-12-28). Dependabot does not track this download. The replacement of the
 deprecated `fluent-ffmpeg` is under tech debt (12).
 
-### 8b. Video clip export (planned, decided 2026-10-23)
+### 8b. Video clip export (planned, decided 2026-12-22)
 Download a snippet (for example 1:51 to 4:30) from the video version, like the audio
 `POST /api/selection-export` does today (`src/api/routes/util.js`, `selection-export`).
 Decisions:
@@ -189,7 +127,7 @@ Decisions:
       5. Download the video hour.
       HEVC streams may not play in the browser, but the download works.
 - [ ] **Audio companion can run up to one GOP ahead after a recorder crash.** Found in the
-      isolated MP4 e2e (2026-10-23): when the recording ffmpeg is killed, the fragmented MP4
+      isolated MP4 e2e (2026-12-22): when the recording ffmpeg is killed, the fragmented MP4
       loses its open fragment (at most one GOP, about 2 s) while the `.aac` companion (now
       written with `-flush_packets 1`; before it lost up to its whole write buffer, measured
       18 s on a low-bitrate test stream) keeps every packet. After the merge the companion
@@ -206,7 +144,7 @@ content type would only make the Test misleading. Workaround: use the HLS varian
 `.../audio/simulcast/hls/nonuk/pc_hd_abr_v2/aks/bbc_radio_one.m3u8` (HE-AAC 48 kHz;
 60 s of audio in 49 s wall-clock; Test suggests aac/96; not tested for a full hour).
 - [x] The Test answers "DASH is not supported, use the HLS (.m3u8) variant" for
-      `.mpd` / `application/dash+xml` (done 2026-10-23).
+      `.mpd` / `application/dash+xml` (done 2026-12-22).
 
 ### 11. Login follow-ups (not built, by design)
 - [ ] Optional 5 s nginx auth cache (`proxy_cache` keyed on `als_user`) if seek bursts
@@ -228,12 +166,11 @@ content type would only make the Test misleading. Workaround: use the HLS varian
 - [ ] `fluent-ffmpeg` 2.1.3 (api and recorder) is deprecated on npm and no longer
       supported. Not urgent; replace it with direct ffmpeg/ffprobe `spawn` calls.
 - [ ] `recorder_minute` has no Settings field (only the DB or a backup import).
-- [x] `src/frontend/README.md` rewritten (done 2026-10-23).
-- [x] `.github/dependabot.yml` comment now names `nginx:1.29-bookworm` (done 2026-10-23).
+- [ ] `src/api/test/notify-monitor.test.js` only passes with `TZ=UTC`: in
+      `Europe/Amsterdam` 9 of its 10 tests fail (fixed UTC timestamps).
 - [ ] Restarting the worker mid-job fails that job ("worker restarted mid-job"); the
       next scheduled run catches up (shutdown waits up to 10 s first).
-
-- [ ] Resolver follow-ups (branch `feature/streams-convert-resolver`): the audio
+- [ ] Resolver follow-ups: the audio
       Test request `probeOnce` is not SSRF-guarded (admin only); a directly typed
       `.m3u8` or audio-extension URL skips the guard by design; the audio sniff fails
       open (the typed URL is used when it cannot be read); a directly typed tokenised
@@ -245,33 +182,36 @@ content type would only make the Test misleading. Workaround: use the HLS varian
       the current hour and its ffmpeg dies, the new kind waits one more hour); a
       `source_type=npo` stream cannot be converted video to audio until it is
       re-saved with a plain URL; real ffmpeg recordings across a conversion and the
-      old-schema migration were only unit-tested in F2.
-- [ ] Video logger (branch `feature/video-logger`, local only, not pushed).
-      Done: spike with the real 3FM stream, data model and API, recorder, worker
-      `videofinalize`, frontend switch and download, isolated-stack tooling
-      (`scripts/e2e-video.sh`, `docker-compose.videotest.yml`) and docs. Verified
-      end to end on 2026-10-23 in the isolated stack: migration of a pre-video DB,
-      real 3FM recording with a `.part2`, merge and trim, ffprobe and packet
-      alignment, nginx Range/401, H.264 playback and the audio/video switch in
-      Chromium, audio regression (report:
-      `.agents/tasks/video-logger-2026-10-23/e2e-report.md`). Open: no late-start
-      fallback when the stream is down at the hour boundary, a merged derived audio
-      hour with several parts is capped at `KEEP_MINUTES`, (the Video option
-      needs a new Load after the hour is finalised: fixed, the player re-checks every
-      30 s), `./video` is created root-owned on first
-      `up`, a non-zero `av_offset_ms` is only covered by unit tests (3FM gives 0),
-      the Matroska muxer adds `encoder=Lavf` and `DURATION` tags, nginx serves
-      `.mkv`/`.aac` as `application/octet-stream`, 6 `notify-monitor` test
-      failures that also exist on `main`. Proposal:
-      [VIDEO-LOGGER-PROPOSAL.md](VIDEO-LOGGER-PROPOSAL.md); spike:
-      [VIDEO-LOGGER-SPIKE.md](VIDEO-LOGGER-SPIKE.md).
+      old-schema migration were only unit-tested.
+- [ ] Video logger, known limits: no late-start fallback when the stream is down at the
+      hour boundary; a merged derived audio hour with several parts is capped at
+      `KEEP_MINUTES`; `./video` is created root-owned on the first `up`; a non-zero
+      `av_offset_ms` is only covered by unit tests (3FM gives 0); nginx serves
+      `.mkv`/`.aac` as `application/octet-stream`.
+
 ## Recently done
-- 2026-10-23 (branch `feature/streams-convert-resolver`, not pushed): Streams
+- 2026-12-28: documentation pass. Closed after checking the production database
+  (hours of 2026-12-26 to 28):
+  - Item 2, stale `recording` rows: none left, only the current hour has them.
+  - Item 3, StuBru hours of ~57 min: now 3600 s; the two shorter ones (~3460 s) fall in
+    hours in which the recorder was recreated. Its `-t` still counts media time, so
+    the "stopped" INFO line at xx:04 is normal.
+  - Item 5, the m2o `.part2`: every hour is 3600 s; m2o only had parts in the two hours
+    in which the recorder was recreated.
+  - Item 6, the previous-hour kill is logged at INFO.
+  - Item 7, new streams: Beijing Music Radio 97.4, Radio Mirchi and Z100 New York are
+    added and record full hours.
+  - The 63/60 recording: hours are 3600 s in production.
+- 2026-12-28: the probe timeout of the empty-attempt check went from 5 s to 120 s
+  (`68c9ff2`), because complete video hours on an HDD were removed; see item 1b.
+- 2026-12-22: video is recorded as fragmented MP4 and finalised to faststart MP4, with
+  MKV as fallback (`82e37ac`); see HISTORY.
+- 2026-12-22 (`4a85a2e`): Streams
   Type column without a companion row, audio/video kind conversion, generic URL
   resolver (direct, NPO, playlist files, page scan, token handling, SSRF guard),
   start backoff and the `source_failing` Telegram alert; closes the DASH message
   (item 10) and the failing-source backoff chores. See HISTORY.
-- 2026-10-23 (branch `fix/cleaner-video`, not pushed): report "the cleaner does not
+- 2026-12-22 (`08f4d25`): report "the cleaner does not
   remove video files" investigated. No bug reproduced: the cleaner already sweeps
   `./video` and the derived `-audio` companion, and no video file was older than its
   retention yet (video recording had started that day). Hardened: the recordings row of
@@ -280,7 +220,7 @@ content type would only make the Test misleading. Workaround: use the HLS varian
   (`audio: N file(s) deleted ...`, `video: ...`). Regression tests added; read-only
   `scripts/cleaner-dryrun.sh` shows what the cleaner would remove. Still open: stale
   dotfiles (`.inprogress`) are never aged out, by design.
-- 2026-10-23 (branch `fix/delete-running-video-default`, not pushed): a stream that is
+- 2026-12-22 (`4f94f28`): a stream that is
   recording can be deleted (the recorder stops its ffmpeg within about 5 s, the
   running hour is lost, the dialog warns about it), and a video stream opens in the
   video view after Load when the hour is final. Known residual risks: the api's
@@ -288,18 +228,14 @@ content type would only make the Test misleading. Workaround: use the HLS varian
   worker re-checks that the stream still exists before a write, so one file
   operation can still slip through, and the next reconcile removes such a row; an
   orphan folder without a stream row is re-indexed by reconcile.
-
-- 2026-10-23: every hour is recorded as 63 minutes (`RECORD_MINUTES`) and trimmed to
+- 2026-12-21: the video logger (`4ad7d73`), verified end to end in the isolated stack
+  with the real 3FM stream and released on main on 2026-12-22.
+- 2026-12-21: every hour is recorded as 63 minutes (`RECORD_MINUTES`) and trimmed to
   60 (`KEEP_MINUTES`) by the peakfilegenerator job; see HISTORY. Chores: stale
   `recording` rows are removed by reconcile, the previous-hour kill is logged at INFO
   (the process now ends by its own `-t`; a leftover is stopped after hour end +
-  overlap + 30 s), frontend README rewritten, Dependabot comment fixed. Skipped on
-  purpose: items needing the user or production (1, 7, 8, 9, 11), a backoff for failing
-  sources (behaviour change), StuBru investigation (3), starred hours (4), the DASH
-  message (10) and the larger tech-debt items in 12 (shared settings module,
-  `file_path` convention, fragment-model leftovers, `recorder_minute` field, worker
-  restart mid-job) because each needs a decision or a design.
-- 2026-12-15: documentation review pass (this change): README and all docs under
+  overlap + 30 s), frontend README rewritten, Dependabot comment fixed.
+- 2026-12-15: documentation review pass: README and all docs under
   `docs/` re-verified against the code, compose files, Dockerfiles, nginx and the
   running stack.
 - 2026-12-15: frontend login wall (local accounts, Google, Microsoft, allow-list with
@@ -336,15 +272,14 @@ Operational notes that still bite in practice:
 - **The live hour shows only the primary file** (part 1) until the worker merges the
   parts of that hour after it has ended.
 - **A source can make the hour shorter than 60 min.** There is no silence padding: a
-  late-started or interrupted hour stays short; HLS sources with discontinuities
-  (StuBru) deviate (item 3). Hours are recorded 63 minutes and trimmed to 60 (the
+  late-started or interrupted hour stays short. Hours are recorded 63 minutes and trimmed to 60 (the
   merge caps at 3600 s too); a file is only cut when longer, never padded. While an
   hour is still inside its 3 minute overlap (xx:00-xx:03) the player treats it as a
   finished hour (no waveform yet, fixed 3600 s) although the file still grows; this
   is transient. `RECORD_MINUTES=60` disables the overlap.
 - **Streams that hang or die.** A silent source ends after the 20 s stall timeout
   (an HLS hang after two attempts, ~40 s) and is restarted by the loop; a dead URL is
-  retried every minute and leaves no file (item 2). Provider server URLs go away: use
+  retried with a backoff of 1, 2, 5 and 10 minutes and leaves no file. Provider server URLs go away: use
   the provider's stable redirect URL (streamtheworld `livestream-redirect`, iHeart
   `stream.revma.ihrhls.com/zc<id>`). DASH `.mpd` is not supported (item 10).
 - **Rebuild the whole stack after a frontend/api change** (`docker compose up -d
@@ -356,13 +291,14 @@ Operational notes that still bite in practice:
   `node --test`.
 - **The host has no Node**: all node/npm/build/test runs happen inside the
   `node:26-bookworm` image and the service images (for ffmpeg/audiowaveform).
-- **The user's local test stack runs on host port 9703** (production is remote and
-  separate): never bind 9703 and never touch repo-root `./audio` or `./data`. Smoke
+- **The user's local test stack runs on host port 9703** (production is a separate
+  server that uses the same port): never bind 9703 and never touch repo-root `./audio` or `./data`. Smoke
   tests use a throwaway temp dir, an alternate port, and `-p <project>`, and tear down
   with `docker compose down` (no `-v`).
 - `.env` is gitignored; `.env.example` is the committed template. The running stack
   needs a real `SESSION_SECRET` or it falls back to an insecure dev secret with a
-  warning. In production `TRUST_PROXY_HOPS=2` is set; `COOKIE_SECURE=true` is expected behind NPM (not verified).
+  warning. Behind a TLS proxy set
+  `TRUST_PROXY_HOPS=2` and `COOKIE_SECURE=true`.
 - **`AUTH_ALLOW_DISCOVERY_OVERRIDE` is test-only** (set by `docker-compose.e2e.yml`);
   never set it in production.
 

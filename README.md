@@ -1,6 +1,6 @@
 # audiostreamlogger
 
-Records internet radio streams every hour, draws their waveforms, tidies up after
+Records internet radio streams (and their video, when they have it) every hour, draws their waveforms, tidies up after
 itself, and serves a web UI to browse, play, and download the lot. It is a
 four-service Docker Compose stack, so your laptop fan does the worrying, not you.
 
@@ -17,9 +17,9 @@ the tests see [docs/TESTING.md](docs/TESTING.md).
 | Service | Role |
 | --- | --- |
 | `recorder` | Records every stream with ffmpeg. At the hourly tick (minute `recorder_minute`, default `:00`) it starts one ffmpeg per stream that records until the end of the hour into `<folder>-<YYYY-MM-DD-HH>.<ext>`. A 60 s supervision loop starts any stream that is not running; a stream deleted in Settings has its running ffmpeg stopped within about 5 s; when the hour's primary file already exists the restart goes into `<folder>-<stamp>.part2.<ext>`, `.part3`, ... which the worker merges back into one hour file. An attempt that captures no audio leaves no file. |
-| `worker` | Runs one job at a time: **cleaner** (prune old recordings), **peakfilegenerator** (merges the parts of past hours, then generates waveforms), **reconcile** (sync disk ↔ DB). |
+| `worker` | Runs one job at a time: **cleaner** (prune old recordings), **peakfilegenerator** (merges the parts of past hours, trims them to 60 minutes, then generates waveforms), **videofinalize** (merges and trims video hours), **reconcile** (sync disk ↔ DB). |
 | `api` | Express backend; owns the SQLite database, admin and player auth, the admin screen's endpoints, the job scheduler, the Telegram monitor, and OpenAPI docs. Internal only (not published). |
-| `frontend` | React + Vite SPA served by nginx, which also serves `/audio` (behind an `auth_request` check) and proxies the api (same-origin, no CORS). |
+| `frontend` | React + Vite SPA served by nginx, which also serves `/audio` and `/video` (behind an `auth_request` check) and proxies the api (same-origin, no CORS). |
 
 All configuration lives in a SQLite database at `./data/app.db`. There is no
 `settings.json` — it went to a better place, which is to say the database.
@@ -80,18 +80,18 @@ nginx 1.29).
    immediately, before someone with better taste in passwords does it for you.
 
 Stop the stack with `docker compose down`. Recordings and the database live in
-bind mounts (`./audio`, `./data`) and stay put.
+bind mounts (`./audio`, `./video`, `./data`) and stay put.
 
 ### Running on a server
 
 The same compose file runs on a server. Put a TLS-terminating reverse proxy in
 front of the `frontend` port, set `COOKIE_SECURE=true`, and set
 `TRUST_PROXY_HOPS=2` when that proxy is one extra hop (for example Nginx Proxy
-Manager). Keep proxy caching of assets off: the audio is login-gated. Disk use
+Manager). Keep proxy caching of assets off: audio and video are login-gated. Disk use
 depends on the number of streams, their codecs and the retention window;
 Settings -> Recordings & health shows a storage estimate. Recreating the
 recorder container cuts the current hour, so redeploy it only when its source
-changed: see the selective-restart cronjob in [docs/HANDOVER.md](docs/HANDOVER.md).
+changed: see the selective-restart snippet in [docs/HANDOVER.md](docs/HANDOVER.md).
 
 ## Adding streams
 
@@ -191,8 +191,8 @@ Telegram notifications for stream down, missing hour, full disk, failed job and
 unhealthy recorder, admin password). Full detail lives in
 [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md).
 
+## Video streams
 
-## Video streams (local branch, not yet released)
 Besides audio, a stream can be a **video** stream: an HLS URL, an NPO radio page or
 any web page that contains an HLS stream (see the table under *Adding streams*; the
 URL is resolved for each recording). On an HLS
@@ -200,21 +200,23 @@ master playlist with several variants the recorder maps the best video and the a
 of that same variant. The video is stored as it arrives (stream copy, no re-encoding) in
 `./video/<folder>/`, with its original metadata. Each video stream also gets an
 audio version (the audio track of the same recording, listed as `<folder>-audio`)
-that plays in the normal player with a waveform. In the player a video stream opens in the video view after Load when the hour is
-finalised (live and unfinished hours open in audio), and a switch changes
-between audio and video at the same position, and `Download video` saves the file.
+that plays in the normal player with a waveform. After Load a video stream opens in
+the video view when the hour is finalised (live and unfinished hours open in audio).
+A switch changes between audio and video at the same position, and `Download video`
+saves the file.
 Retention follows the global setting or the stream's own value; the audio version
 follows its video stream. The video hour is processed by the `videofinalize` job
 (hourly at :06). An hour may be a few seconds longer or shorter than 60 minutes
 because cuts are made on keyframes. Details and limits:
 [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md). The isolated end-to-end run
-(`scripts/e2e-video.sh`) is described in [docs/TESTING.md](docs/TESTING.md); until
-it has been run, treat the stack-level behaviour as unverified.
+(`scripts/e2e-video.sh`) is described in [docs/TESTING.md](docs/TESTING.md).
+
 An existing stream can be converted between **Audio** and **Video + Audio** in the
 Streams tab (Type select in the inline editor). Audio to video first checks that the
 source has video and is refused otherwise. The folder name stays the same, no past
 recording is moved, deleted or re-encoded, and the new kind is recorded from the
 next hour. The player and the recordings browser handle a history with both kinds.
+
 The compose file mounts `./video` for all services. `VIDEO_TEST_SECS` and
 `TEST_TREAT_HOURS_CLOSED` exist for the isolated test stack only; never set them
 in production.
@@ -251,6 +253,9 @@ The longer-form docs live in [`docs/`](docs/):
 - [docs/TODO.md](docs/TODO.md) — what is open right now and known failure modes.
 - [docs/HISTORY.md](docs/HISTORY.md) — the story of what was built and why the
   big decisions went the way they did.
+- [docs/VIDEO-LOGGER-PROPOSAL.md](docs/VIDEO-LOGGER-PROPOSAL.md) and
+  [docs/VIDEO-LOGGER-SPIKE.md](docs/VIDEO-LOGGER-SPIKE.md) — the original design and
+  measurements of the video logger (background, not kept up to date).
 
 ## Development & tests
 

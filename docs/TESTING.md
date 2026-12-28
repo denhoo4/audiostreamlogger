@@ -20,9 +20,10 @@ in each service rather than introducing a new framework.
 
 ## Where tests live
 
-Counts at 2026-10-23 on `main` (`b41a84f`), run inside Docker: api 493, worker
-112 (10 of them need ffmpeg/audiowaveform and are skipped in a plain Node image,
-all 112 pass inside the worker image), recorder 112, frontend 208 (20 files).
+Counts at 2026-12-28 on `main` (`58695f7`), run inside Docker with `TZ=UTC`, all
+passing: api 658, worker 208 (30 of them need ffmpeg/audiowaveform and are skipped in a
+plain Node image; all 208 pass inside the worker image), recorder 196, frontend 256
+(27 files).
 
 | Service          | Location                          | Runner        |
 | ---------------- | --------------------------------- | ------------- |
@@ -154,6 +155,7 @@ the `../api` client module directly (`RecordingsAnalysis.test.tsx`,
 `StreamTable.test.tsx`), whichever keeps the test focused.
 
 Streams delete/video default: `StreamTable.test.tsx` (warning text, delete while recording), `App.video.test.tsx` (video is the default after Load, both switch directions, live hour stays audio). Recorder: `reap-removed.test.js`, `video-recorder.test.js` (removed streams). Worker: `stream-exists.test.js`, `videofinalize.test.js`.
+
 Login wall: `src/auth/auth.test.tsx` (bootstrap error + Retry, no player on
 failure, login page per config/status/errors/`next`, gate states, no loop on
 repeated 401 events, `userFetch` debounce, user menu and change password),
@@ -215,6 +217,7 @@ recorder module needs a matching `COPY` line in `Dockerfile.recorder`; a
 `require` of every module inside the built recorder image proves it.
 
 ## Isolated video stack
+
 The video logger is tested end to end in a throwaway compose project so a local
 run can never touch the real `./audio`, `./video`, `./data` or `.env` and never
 replaces the images of a running stack.
@@ -257,16 +260,18 @@ bash scripts/e2e-video.sh [--reset] [--keep] [--no-browser] [--fallback-url URL]
   for H.264, plays the audio at 1.5x, clicks Video and Audio once each, and asserts
   that the position at the `seeked` event matches within 0.1 s and that the play
   state and speed are carried over. Screenshots go to
-  `.agents/tasks/video-logger-2026-10-23/screens/`.
+  `.agents/tasks/video-logger-2026-10-23/screens/` (local, not in git).
 - Set `ASL_AUDIO_URL` to an mp3 stream to add the audio regression check. It runs
   after the browser step (`e2e-video-checks.mjs --audio-regression`), because
   starting the recorder again also starts a new video attempt.
+
 Unit suites: `node --test` in `src/api`, `src/recorder`, `src/worker` (the ffmpeg
 tests need the worker image: `docker build -f Dockerfile.worker -t asl-videotest-worker-unit .`
 then `docker run --rm --entrypoint node asl-videotest-worker-unit --test`), and
 `npx vitest run` in `src/frontend`.
-`src/api/test/notify-monitor.test.js` has 6 failures under a non-UTC local time
-zone that exist on `main` too (the fixed UTC timestamps hit the "hour missing"
+
+`src/api/test/notify-monitor.test.js` fails under a non-UTC time zone (9 of its 10 tests
+in `Europe/Amsterdam` on 2026-12-28; the fixed UTC timestamps hit the "hour missing"
 check). Run it with `TZ=UTC node --test`; then all api tests pass.
 
 ## Coverage

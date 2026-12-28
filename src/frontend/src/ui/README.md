@@ -1,10 +1,9 @@
 # Shared UI layer (`src/ui/`)
 
 The house component layer for the admin UI, built on Mantine in the AI-Studio
-style. As of Phase 3.5 the UI is **scheme-aware**: it follows the device
-light/dark setting (`auto`) and the header `ColorSchemeToggle` lets the user
-override. Dark remains the design anchor and is visually unchanged; a matching
-light theme was added. It is intentionally **thin**: we prefer using Mantine
+style. The UI is **scheme-aware**: it always follows the device light/dark setting
+(`auto`); there is no manual toggle. Dark is the design anchor, with a matching
+light theme. The layer is intentionally **thin**: we prefer using Mantine
 directly with the theme defaults (see `src/theme.ts`) over wrappers that add
 nothing. The pieces that live here earn their keep:
 
@@ -14,8 +13,8 @@ nothing. The pieces that live here earn their keep:
 - **`Panel`** — the house "surface" (a themed `Card`) so every screen gets one
   panel vocabulary. Its surface colour flips per scheme via `Panel.module.css`
   (`light-dark()`).
-- **`ColorSchemeToggle`** — the header control (System/Light/Dark) that sets the
-  Mantine color scheme; `System` returns to following the device.
+- **`AsyncState`** — the loading / error / empty states of a panel in one place
+  (precedence: error, loading, empty, else the children). It fetches nothing.
 
 Everything else is used **directly from Mantine** with the house conventions
 below. Colours come only from theme tokens; never introduce new hex. Scheme-aware
@@ -68,7 +67,7 @@ PostCSS does not process.
 
 ### Notifications
 
-- `@mantine/notifications` (toasts) is **intentionally NOT wired** in this phase.
+- `@mantine/notifications` (toasts) is **intentionally NOT wired**.
   Current screens surface all feedback **inline** (Alerts / status regions) and
   the tests assert that inline text; moving to toasts would be an un-requested UX
   change and would force a lockfile regen for no behavioural benefit. If a later

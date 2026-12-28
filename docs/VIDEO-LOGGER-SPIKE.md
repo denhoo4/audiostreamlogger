@@ -1,6 +1,8 @@
 # Video logger spike notes
 
-Status: spike complete (FEAT-001). Branch `feature/video-logger`.
+Status: spike complete (2026-12-21), kept as a record of the measurements. The video
+logger is released on `main`. The container decision below (`.mkv`) was reversed on
+2026-12-22: video is now MP4 with MKV as fallback, see [ARCHITECTURE.md](ARCHITECTURE.md).
 
 ## 1. Baseline (before any video change, base commit 848aeb5)
 

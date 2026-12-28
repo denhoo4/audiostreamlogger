@@ -1,4 +1,4 @@
-# Radio 538 video stream: investigation and fix (2026-10-23)
+# Radio 538 video stream: investigation and fix (2026-12-22)
 
 ## Result
 The 538 URL could NOT be made to fail with "Direct HLS" on current main. The whole path
@@ -23,7 +23,7 @@ needed (curl and ffmpeg default UA both get 200), no geo block from this machine
    (720p) and the two variants were downloaded in parallel. The probe also reported the first
    audio (sample rate sometimes 0, channels null) and 8 duplicate data streams.
 
-## Fix (commit 93cf636, local main, not pushed)
+## Fix (commit 93cf636, on `main` since 2026-12-22)
 - `detect-video.js` and `api/lib/probe-video.js`: `ffprobe -show_programs`; audio of the chosen
   video's program; data streams of that program only; new fields videoIndex, audioIndex, programCount.
 - `video-options.js`: when programCount > 1 add `-map 0:<video> -map 0:<audio>` (video file) and

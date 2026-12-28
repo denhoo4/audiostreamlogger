@@ -47,8 +47,8 @@ Production runs behind Nginx Proxy Manager (TLS) → the frontend nginx containe
    boot. With the wrong value every visitor shares the proxy's IP, so the
    per-IP rate limit becomes global, and the `Secure` cookie flag falls back to
    the wrong scheme when no base URL is set.
-2. In Nginx Proxy Manager keep **Force SSL** ON and **Cache Assets** OFF (the
-   audio is login-gated and must not be cached by a shared proxy).
+2. In Nginx Proxy Manager keep **Force SSL** ON and **Cache Assets** OFF (audio
+   and video are login-gated and must not be cached by a shared proxy).
 3. The TLS proxy must either preserve the `Host` header or send
    `X-Forwarded-Host` (NPM does both by default). Otherwise the admin can only
    save the login settings while browsing on the host port
@@ -141,7 +141,7 @@ verified.
   it is full a yellow banner appears and new strangers are turned away until you
   clean it up.
 - **Block** ends all sessions of that user immediately; they are rejected on
-  their next request (including audio).
+  their next request (including audio and video).
 - Email matching ignores upper/lower case.
 
 ## 5. Rollout order (do this once)
@@ -161,8 +161,8 @@ verified.
    the UI: `DELETE FROM app_config WHERE key='auth_require_login';` in `app.db`.)
 
 One behaviour change even while the switch is off: nginx now asks the api about
-every `/audio/` request, so audio needs a running api (when the api is down,
-audio returns HTTP 500 instead of playing).
+every `/audio/` and `/video/` request, so playback needs a running api (when the api is
+down, both return HTTP 500 instead of playing).
 
 ## 6. Local accounts
 
@@ -201,7 +201,7 @@ switch the master switch off.
 | "Waiting for approval" | Expected for unknown accounts; approve them in Settings. |
 | Provider buttons do not appear on the login page | The provider is off, or the client ID, secret or public base URL is missing. |
 | Saving the login settings gives "bad_origin" | The TLS proxy rewrites `Host` without `X-Forwarded-Host`; set the base URL once via `http://<server>:9703`, or fix the proxy. |
-| Audio returns 500 | The api is down or restarting (the wall fails closed); check `docker compose ps`. |
+| Audio or video returns 500 | The api is down or restarting (the wall fails closed); check `docker compose ps`. |
 | Everybody is rate limited at once | `TRUST_PROXY_HOPS` is too low (all clients share the proxy IP). |
 
 ## 9. Manual check with the real providers

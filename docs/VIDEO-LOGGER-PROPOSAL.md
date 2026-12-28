@@ -1,11 +1,15 @@
 # Proposal: video logger
 
-Status: MVP implemented on the local branch `feature/video-logger` (not pushed); stack-level verification is in [TESTING.md](TESTING.md). Date: 2026-10-23. Revised after the user answered
-the open questions (section 2).
+Status: implemented and released on `main` (2026-12-22). This is the original design,
+kept as background; [ARCHITECTURE.md](ARCHITECTURE.md) describes what was built and wins
+where the two differ. Date: 2026-12-21. Revised after the user answered the open
+questions (section 2).
 Deviations in the implementation: the database is the existing SQLite file (no other
 database); there is no separate master switch or disk budget for video; video runs in
-the existing recorder and worker containers (no new services); the capture and final
-container is `.mkv` instead of `.ts`/`.mp4` (see [VIDEO-LOGGER-SPIKE.md](VIDEO-LOGGER-SPIKE.md));
+the existing recorder and worker containers (no new services); the capture is
+fragmented MP4 instead of `.ts` and the final container faststart MP4, with `.mkv` as
+fallback (the first version used `.mkv`, see [VIDEO-LOGGER-SPIKE.md](VIDEO-LOGGER-SPIKE.md));
+sources go through a generic URL resolver instead of a source-type choice;
 a stream that is down when the next hour starts has no late-start fallback.
 Related: [ARCHITECTURE.md](ARCHITECTURE.md), [TODO.md](TODO.md), [HISTORY.md](HISTORY.md).
 
@@ -570,7 +574,7 @@ Stream copy stores the source bitrate. Typical live bitrates (video plus audio):
 The real bitrate of Radio 2 and 3FM is measured in the spike and replaces these figures.
 For comparison, audio at 160 kbps is 72 MB per hour, so one 720p video stream is about 15
 audio streams. The current `./audio` holds about 10 GB and the host disk had about 26 GB
-free (`df` on 2026-10-23), so **one 720p stream with 24 h retention (27 GB plus the audio
+free (`df` on 2026-12-21), so **one 720p stream with 24 h retention (27 GB plus the audio
 version) does not fit** on that disk. Examples:
 
 - 3 streams at 720p, 24 h retention: about 81 GB plus about 4 GB audio versions.
@@ -611,7 +615,7 @@ points:
   `.ts` and MP4 is only written by the worker (5.3).
 - **Partial or corrupt file:** validate with `ffprobe -v error` before trimming; if it
   fails, keep the original, mark `partial`, alert.
-- **Stale `recording` rows:** fixed on 2026-10-23 (reconcile drops past-hour rows
+- **Stale `recording` rows:** fixed on 2026-12-21 (reconcile drops past-hour rows
   without a file), so video does not inherit the problem.
 - **Failed finalise:** the `.ts` stays and remains downloadable; the retry runs at the
   next schedule. The cleaner deletes by mtime, so a `.ts` that was never finalised still
@@ -678,7 +682,7 @@ the hard parts.
 
 Short list, each with a recommendation.
 
-**Decided on 2026-10-23:** item 1 (an hour a few seconds longer or shorter is fine, so
+**Decided on 2026-12-21:** item 1 (an hour a few seconds longer or shorter is fine, so
 the keyframe-bound cut with stream copy is accepted, option (a) is used), item 2 (yes,
 waveform for video streams from the extracted audio) and item 3 (left to the
 maintainer: discard as designed, with the fallback of keeping the full 63 minutes when
