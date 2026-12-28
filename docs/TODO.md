@@ -8,7 +8,7 @@ see [HISTORY.md](HISTORY.md); for how the system fits together see
 [ARCHITECTURE.md](ARCHITECTURE.md); for working style and preferences see
 [HANDOVER.md](HANDOVER.md).
 
-Last updated: 2026-10-23 (video recorded as MP4 with MKV fallback, phone checklist; generic URL resolver with token handling, SSRF guard, playlist files, backoff and source_failing alert; running streams can be deleted, video view is the default after Load; video streams from a multi-variant HLS master, e.g. Radio 538 visual radio, map video and audio of the same variant; the NPO resolver passes direct .m3u8 URLs through; Video button enables itself after an hour is finalised; 63-minute recording trimmed to 60 minutes, chores worked
+Last updated: 2026-12-28 (dependency check, see item 8; before that, 2026-10-23: video recorded as MP4 with MKV fallback, phone checklist; generic URL resolver with token handling, SSRF guard, playlist files, backoff and source_failing alert; running streams can be deleted, video view is the default after Load; video streams from a multi-variant HLS master, e.g. Radio 538 visual radio, map video and audio of the same variant; the NPO resolver passes direct .m3u8 URLs through; Video button enables itself after an hour is finalised; 63-minute recording trimmed to 60 minutes, chores worked
 off: stale `recording` rows, INFO log for the previous-hour kill, frontend README,
 Dependabot comment; video logger on main (pushed 2026-10-23 as an interim release) and verified end
 to end in the isolated stack with the real NPO 3FM stream).
@@ -120,13 +120,34 @@ See Recently done.
   reachable.
 - After adding: use the Test button, let one hour record, and check the hour length.
 
-### 8. Open Dependabot PRs (done locally 2026-10-23, push pending)
-All npm packages (api, frontend, recorder; worker has none) were moved to the newest
-stable versions, covering PRs #22, #29 and #30 (jest-dom 8.0.0 included). Docker base
-images (node:26, nginx:1.29) and GitHub Actions (v7) were already current.
-Held back: `jsdom` stays at 31.0.1 (31.1+ breaks 9 `App.test.tsx` calendar tests) and
-audiowaveform stays at 1.10.2 (1.10.3 has no .deb asset). Dependabot closes the PRs
-after the push. Details: `.agents/tasks/audiostreamlogger-deps-latest-2026-10-23/report.md`.
+### 8. Dependency updates (checked 2026-12-28, to do in the test environment)
+Checked with `npm outdated`, `npm audit` (0 vulnerabilities in all four services),
+Docker Hub and the open PRs. Most important first:
+- [ ] **nginx base image is stale.** `nginx:1.29-bookworm` in `Dockerfile.frontend` was
+      last updated 2025-09-30 (nginx 1.29.1, about 55 outdated OS packages, many of
+      them security updates). Dependabot has no PR open for it. Move to the
+      stable line, `nginx:1.30-trixie` (1.30.9 on 2026-12-28; Debian 12 -> 13), and
+      update the tag in `docs/ARCHITECTURE.md` (2x) and the `.github/dependabot.yml`
+      comment. Test: SPA fallback, `auth_request` and Range requests on `/audio/`,
+      video playback, `/api` and `/util` proxying, the compose healthcheck.
+- [ ] **Rebuild api, worker and recorder** with `docker compose build --pull --no-cache`:
+      each image has about 15 outdated OS packages. Check afterwards what is left.
+- [ ] Recorder: `node-cron` 4.6.0 -> 4.7.0.
+- [ ] Frontend: `@mantine/core`, `@mantine/dates` and `@mantine/hooks` 9.9.1 -> 9.9.2
+      (together), `vite` 8.4.5 -> 8.4.6, `wavesurfer.js` 8.1.5 -> 8.1.7,
+      `@tabler/icons-react` 3.61.0 -> 3.63.0, `@vitejs/plugin-react` 6.3.1 -> 6.4.0.
+- [ ] PR #32 (`jsdom` 31.3.0 + `@vitejs/plugin-react` 6.4.0): do not merge as is, 9
+      `App.test.tsx` tests fail in CI with "calendar did not open". This matches the
+      known `jsdom` 31.1+ breakage; keep `jsdom` at 31.0.1 until the tests are fixed
+      and take plugin-react separately.
+- [ ] Close PR #22 (`jest-dom` 8.0.0): that version is already on main.
+- [ ] After testing: roll out to production. Recreating the recorder can interrupt a
+      running recording, so pick the moment.
+
+Held back: `audiowaveform` stays at 1.10.2; 1.10.3 still has no .deb asset (re-checked
+2026-12-28). Dependabot does not track this download. The replacement of the
+deprecated `fluent-ffmpeg` is under tech debt (12).
+
 ### 8b. Video clip export (planned, decided 2026-10-23)
 Download a snippet (for example 1:51 to 4:30) from the video version, like the audio
 `POST /api/selection-export` does today (`src/api/routes/util.js`, `selection-export`).
@@ -204,6 +225,8 @@ content type would only make the Test misleading. Workaround: use the HLS varian
       DB columns `gap_seconds`/`has_silence` are no longer written, and
       `/api/analysis/gaps` is unused by the UI. Remove them in one pass with a
       migration decision.
+- [ ] `fluent-ffmpeg` 2.1.3 (api and recorder) is deprecated on npm and no longer
+      supported. Not urgent; replace it with direct ffmpeg/ffprobe `spawn` calls.
 - [ ] `recorder_minute` has no Settings field (only the DB or a backup import).
 - [x] `src/frontend/README.md` rewritten (done 2026-10-23).
 - [x] `.github/dependabot.yml` comment now names `nginx:1.29-bookworm` (done 2026-10-23).
