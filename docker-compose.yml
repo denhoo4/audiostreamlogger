@@ -1,5 +1,9 @@
+# Runs the images of the newest release. ASL_VERSION in .env picks another one: a
+# version such as 1.2.0, or `edge` for what is on main. To run your own changes
+# instead, build them: docker compose up -d --build
 services:
   recorder:
+    image: ghcr.io/denhoo4/audiostreamlogger-recorder:${ASL_VERSION:-latest}
     build:
       context: .
       dockerfile: Dockerfile.recorder
@@ -42,6 +46,7 @@ services:
       start_period: 120s
 
   worker:
+    image: ghcr.io/denhoo4/audiostreamlogger-worker:${ASL_VERSION:-latest}
     build:
       context: .
       dockerfile: Dockerfile.worker
@@ -81,6 +86,7 @@ services:
       start_period: 30s
 
   api:
+    image: ghcr.io/denhoo4/audiostreamlogger-api:${ASL_VERSION:-latest}
     build:
       context: .
       dockerfile: Dockerfile.api
@@ -91,7 +97,10 @@ services:
       - ./data:/usr/src/app/data
     environment:
       - TZ=Europe/Amsterdam
-      - SESSION_SECRET=${SESSION_SECRET:-dev-insecure-session-secret-change-me}
+      # Without one, the api makes a random secret in ./data/session-secret.
+      - SESSION_SECRET=${SESSION_SECRET:-}
+      # Password of the first admin account. Only read on an empty database.
+      - ADMIN_PASSWORD=${ADMIN_PASSWORD:-}
       - COOKIE_SECURE=${COOKIE_SECURE:-false}
       # Number of reverse-proxy hops in front of the api (nginx = 1; with an
       # external TLS proxy in front of nginx use 2). See docs/AUTH-SETUP.md.
@@ -112,6 +121,7 @@ services:
       start_period: 15s
 
   frontend:
+    image: ghcr.io/denhoo4/audiostreamlogger-frontend:${ASL_VERSION:-latest}
     build:
       context: .
       dockerfile: Dockerfile.frontend

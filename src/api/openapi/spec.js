@@ -498,6 +498,9 @@ function buildOpenApiDocument() {
                     z.object({
                         authenticated: z.boolean(),
                         username: z.string().optional(),
+                        // Signed in with the default password: every admin route
+                        // answers 403 until it is changed.
+                        mustChangePassword: z.boolean().optional(),
                     })
                 ),
             },

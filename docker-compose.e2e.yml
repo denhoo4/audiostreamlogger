@@ -10,9 +10,17 @@
 #   curl calls can follow the authorize redirect with
 #   `--resolve mock-idp:9810:127.0.0.1`.
 services:
+  recorder:
+    image: !reset null
+  worker:
+    image: !reset null
+  frontend:
+    image: !reset null
   api:
+    image: !reset null
     environment:
       - AUTH_ALLOW_DISCOVERY_OVERRIDE=1
+      - ADMIN_PASSWORD=${ADMIN_PASSWORD:-test-admin-password}
   mock-idp:
     build:
       context: .

@@ -1,12 +1,12 @@
 name: CI
 
-# Run on every pull request and on every push to main. The backend/frontend jobs
+# Runs on every pull request. On a push to main, publish.yml calls it first and
+# publishes the images only when everything here is green. The backend/frontend jobs
 # run the exact commands documented in docs/TESTING.md; the images job catches
 # image breakage, runs the ffmpeg tests and starts the whole stack once.
 on:
-  push:
-    branches: [main]
   pull_request:
+  workflow_call:
 
 # The jobs only read the code. Pull requests from forks get no more than this.
 permissions:
@@ -18,8 +18,7 @@ jobs:
     runs-on: ubuntu-latest
     env:
       # A cold temp SQLite DB needs no secrets; provide a dummy SESSION_SECRET
-      # so any session code has a value (the api otherwise falls back to a dev
-      # secret with a warning).
+      # so any session code has a value.
       SESSION_SECRET: dummy-ci-secret
     strategy:
       fail-fast: false
@@ -63,10 +62,19 @@ jobs:
         continue-on-error: true
         run: npm run test:coverage
 
+  # Once on Intel/AMD and once on ARM, because people run it on both.
   images:
-    name: images
-    runs-on: ubuntu-latest
+    name: ${{ matrix.name }}
+    runs-on: ${{ matrix.runner }}
     timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: images
+            runner: ubuntu-latest
+          - name: images-arm
+            runner: ubuntu-24.04-arm
     steps:
       - uses: actions/checkout@v7
       - name: Validate the compose file
@@ -83,3 +91,14 @@ jobs:
             || { echo '::error::worker tests were skipped inside the worker image'; exit 1; }
       - name: Start the whole stack and check it
         run: bash scripts/ci-smoke.sh
+      - name: Install it in an empty directory, like a new user
+        run: bash scripts/ci-install.sh latest
+      - name: Start the development stack of scripts/dev.sh
+        run: |
+          bash scripts/dev.sh up
+          bash scripts/dev.sh test recorder
+          bash scripts/dev.sh reset
+      # Only once: this tests the script, not the images.
+      - name: Update, defer, fail and roll back with scripts/update.sh
+        if: matrix.name == 'images'
+        run: bash scripts/ci-update.sh

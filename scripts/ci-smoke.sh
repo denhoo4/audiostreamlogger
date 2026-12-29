@@ -11,7 +11,6 @@ set -euo pipefail
 cd "$(dirname "${BASH_SOURCE[0]}")/.."
 
 export PORT="${SMOKE_PORT:-19763}"
-export SESSION_SECRET=ci-smoke-secret
 ROOT="$(mktemp -d)"
 BASE="http://127.0.0.1:$PORT"
 mkdir -p "$ROOT"/{audio,video,data}
@@ -64,7 +63,12 @@ expect 200 "public api config" "$BASE/api/app-config/public"
 expect 401 "streams need a login" "$BASE/api/streams"
 expect 200 "admin login on a new database" -c "$ROOT/cookies" -H 'Content-Type: application/json' \
     -d '{"username":"admin","password":"admin"}' "$BASE/auth/login"
-expect 200 "streams after login" -b "$ROOT/cookies" "$BASE/api/streams"
+expect 403 "nothing else with the default password" -b "$ROOT/cookies" "$BASE/api/streams"
+expect 200 "choose a password" -b "$ROOT/cookies" -H 'Content-Type: application/json' \
+    -d '{"currentPassword":"admin","newPassword":"ci-smoke-password"}' "$BASE/auth/change-password"
+expect 200 "streams after that" -b "$ROOT/cookies" "$BASE/api/streams"
+compose up -d --wait --force-recreate --no-deps api
+expect 200 "still signed in with a new api container" --retry 5 -b "$ROOT/cookies" "$BASE/api/streams"
 
 # A crash loop can look healthy for a moment, so nothing may have restarted.
 for id in $(compose ps -q); do

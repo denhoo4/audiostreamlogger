@@ -1,5 +1,5 @@
 # Use the official Node.js image
-FROM node:26-bookworm
+FROM node:26-bookworm AS base
 
 # Install ffmpeg
 RUN apt-get update && apt-get install -y ffmpeg && rm -rf /var/lib/apt/lists/*
@@ -13,7 +13,11 @@ COPY src/recorder/package*.json ./
 # Install the exact locked dependencies
 RUN npm ci
 
-# Copy the recorder script
+# The files of the recorder, one COPY per file so that tests stay out of the image.
+# In a stage of their own: they then become one layer of the final image instead of
+# more than twenty, on which pushing the image got stuck.
+FROM scratch AS source
+WORKDIR /source
 COPY src/recorder/recorder.js ./
 COPY src/recorder/log.js ./
 COPY src/recorder/time-helpers.js ./
@@ -33,6 +37,9 @@ COPY src/recorder/video-recorder.js ./
 COPY src/recorder/start-attempt.js ./
 COPY src/recorder/reap-removed.js ./
 COPY src/recorder/resolvers/ ./resolvers/
+
+FROM base
+COPY --from=source /source/ ./
 
 # Ensure the audio directory exists
 RUN mkdir -p /usr/src/app/audio /usr/src/app/video

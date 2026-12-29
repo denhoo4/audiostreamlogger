@@ -1,5 +1,6 @@
 const log = require('./lib/log');
-const { createApp, DEV_FALLBACK_SECRET } = require('./app');
+const { createApp } = require('./app');
+const { resolveSessionSecret } = require('./auth/session-secret');
 
 // Internal-only service: nginx reverse-proxies /api, /util and /auth to this
 // port. It is never published to the host, so there is no host PORT mapping.
@@ -40,15 +41,10 @@ try {
 }
 
 function startServer() {
-    // (5) Session secret with an explicit empty/whitespace guard: compose injects
-    // an unset host variable as the empty string, so a bare `||` would still pass
-    // '' through — trim-check it and fall back deterministically with a warning.
-    const raw = process.env.SESSION_SECRET;
-    const secret = raw && raw.trim() ? raw : DEV_FALLBACK_SECRET;
-    if (secret === DEV_FALLBACK_SECRET) {
-        log.warn(
-            'auth: SESSION_SECRET not set (or empty) — using insecure dev fallback; set SESSION_SECRET in production.'
-        );
+    // (5) Session secret: SESSION_SECRET, else a random one kept in the data directory.
+    const { secret, source } = resolveSessionSecret(process.env.SESSION_SECRET, '/usr/src/app/data');
+    if (source === 'created') {
+        log.info('auth: no SESSION_SECRET of your own, so a random one was made in data/session-secret');
     }
     // (6) Assemble the app (session, body parser, user auth, routers, docs,
     // /healthz) — see app.js. The same factory is what the tests walk.

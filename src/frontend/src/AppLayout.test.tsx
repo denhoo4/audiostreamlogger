@@ -40,6 +40,18 @@ describe("AppLayout", () => {
     expect(heading).toHaveTextContent("My Station");
   });
 
+  it("links to the source code, which the license asks for", () => {
+    renderWithMantine(
+      <AppLayout>
+        <div />
+      </AppLayout>,
+    );
+    expect(screen.getByRole("link", { name: "Source code" })).toHaveAttribute(
+      "href",
+      "https://github.com/denhoo4/audiostreamlogger",
+    );
+  });
+
   it("falls back to the default brand when no title prop is given", () => {
     renderWithMantine(
       <AppLayout>

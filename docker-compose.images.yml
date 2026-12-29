@@ -1,0 +1,20 @@
+# Runs the published images instead of building them here. Used by scripts/update.sh.
+#
+#   docker compose -f docker-compose.yml -f docker-compose.images.yml pull
+#   docker compose -f docker-compose.yml -f docker-compose.images.yml up -d
+#
+# scripts/update.sh sets ASL_IMAGE_* to the exact image (@sha256:...). An unchanged
+# image then keeps the same name, so Compose leaves its container alone.
+services:
+  recorder:
+    image: ${ASL_IMAGE_RECORDER:-ghcr.io/denhoo4/audiostreamlogger-recorder:edge}
+    build: !reset null
+  worker:
+    image: ${ASL_IMAGE_WORKER:-ghcr.io/denhoo4/audiostreamlogger-worker:edge}
+    build: !reset null
+  api:
+    image: ${ASL_IMAGE_API:-ghcr.io/denhoo4/audiostreamlogger-api:edge}
+    build: !reset null
+  frontend:
+    image: ${ASL_IMAGE_FRONTEND:-ghcr.io/denhoo4/audiostreamlogger-frontend:edge}
+    build: !reset null

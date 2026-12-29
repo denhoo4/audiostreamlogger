@@ -536,8 +536,10 @@ is bind-mounted so the DB survives rebuilds; only `data/.gitkeep` is tracked in
 git.
 
 Host-level configuration lives in `.env` (copied from `.env.example`): `PORT`
-(published web port, default 9703), `SESSION_SECRET` (cookie signing secret; an
-insecure dev fallback is used with a warning if unset), `COOKIE_SECURE` (admin
+(published web port, default 9703), `SESSION_SECRET` (cookie signing secret;
+if unset, the api makes a random one in `data/session-secret`), `ADMIN_PASSWORD`
+(first admin password; with the default one, `requireAuth` answers 403 until it is
+changed), `COOKIE_SECURE` (admin
 cookie only), and `TRUST_PROXY_HOPS` (reverse proxies in front of the api:
 1 = frontend nginx only, 2 with a TLS proxy in front; see AUTH-SETUP.md),
 `RECORD_MINUTES`/`KEEP_MINUTES` (defaults 63/60) and `ALLOW_PRIVATE_SOURCE_HOSTS`
@@ -594,13 +596,27 @@ the images install deps with `npm ci` against the committed lockfiles.
 
 ## Continuous integration & dependency updates
 
-- `.github/workflows/ci.yml` runs on every pull request and every push to `main`:
+- `.github/workflows/ci.yml` runs on every pull request, and through `publish.yml` on
+  every push to `main`:
   it installs and tests each backend service (matrix over api/worker/recorder on
   Node 26), builds + tests the frontend, and builds all four images. The `images`
   job then runs the worker suite inside the worker image, where ffmpeg and
   audiowaveform exist, and fails if any test is skipped. Last,
   `scripts/ci-smoke.sh` starts the whole stack on an empty database and checks it.
-  Coverage runs report-only (non-blocking).
+  Coverage runs report-only (non-blocking). The `images` job runs on Intel/AMD and on
+  ARM.
+- `.github/workflows/publish.yml` publishes the images of `main` to the GitHub
+  Container Registry as `ghcr.io/denhoo4/audiostreamlogger-<service>:edge`, for both
+  platforms, after all checks passed. Each image also has a tag made from the files
+  that go into it (`scripts/image-lib.sh`). When those files did not change, `edge`
+  stays the same image, so an update leaves that service, above all the recorder,
+  running. Run the workflow by hand with `rebuild` to pick up base image updates.
+- `.github/workflows/release.yml` (run by hand with a version) tests an install in an
+  empty directory and an upgrade of the previous release (`scripts/ci-install.sh`),
+  waits for approval in the environment `release`, and then gives the images of that
+  commit the tags `1.2.3`, `1.2` and `latest`. It builds nothing.
+- `scripts/update.sh` keeps an install up to date: releases by default, every commit on
+  `main` with `UPDATE_CHANNEL=main`.
 - `.github/dependabot.yml` opens weekly update PRs for the npm dependencies in
   each service, the Docker base images, and the GitHub Actions. **Base-image
   updates arrive as PRs**: `node:26-bookworm` and `nginx:1.29-bookworm` get

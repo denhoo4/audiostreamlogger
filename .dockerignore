@@ -6,3 +6,9 @@ audio/
 .worktrees/
 **/dist
 **/*.tsbuildinfo
+video/
+data/
+.dev/
+.env
+.env.*
+.update/

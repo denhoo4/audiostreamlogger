@@ -86,6 +86,8 @@ export type StreamInput = Pick<
 export interface AuthState {
   authenticated: boolean;
   username?: string;
+  /** Signed in with the default password: only changePassword() works until it is changed. */
+  mustChangePassword?: boolean;
 }
 
 /** A job row as returned by GET /api/jobs and the SSE stream (requireAuth). */

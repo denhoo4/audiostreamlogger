@@ -73,7 +73,7 @@ say "start the stack (project $PROJECT)"
 export BASE="http://127.0.0.1:$PORT" ASL_ROOT="$ROOT" ASL_PROJECT="$PROJECT"
 export ASL_COMPOSE_FILES="$REPO/docker-compose.yml:$REPO/docker-compose.videotest.yml"
 export ASL_ENV_FILE="$ROOT/.env" ASL_EVIDENCE_DIR="$EVIDENCE_DIR" ASL_REPO="$REPO"
-export ASL_ADMIN_USER="${ADMIN_USER:-admin}" ASL_ADMIN_PASSWORD="${ADMIN_PASSWORD:-admin}"
+export ASL_ADMIN_USER="${ADMIN_USER:-admin}" ASL_ADMIN_PASSWORD="${ADMIN_PASSWORD:-test-admin-password}"
 mkdir -p "$EVIDENCE_DIR/screens-mp4"
 PW="$ROOT/pw"
 mkdir -p "$PW" && (cd "$PW" && npm init -y >/dev/null && npm i playwright-core >/dev/null)

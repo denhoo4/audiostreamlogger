@@ -14,6 +14,12 @@ node_modules
 audio/*
 video/*
 settings.json
+# Local development stack (scripts/dev.sh)
+.dev/
+# scripts/update.sh: its state, database copies and settings of this machine
+.update/
+data/backups/
+docker-compose.local.yml
 # SQLite database + transient sidecars (keep data/.gitkeep tracked)
 data/*.db
 data/*.db.bak*

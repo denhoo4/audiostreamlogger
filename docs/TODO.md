@@ -134,6 +134,49 @@ What has to change:
 - [ ] **Tests and docs:** cleaner tests (video gone, audio and its `recordings` row kept),
       migration, backup round trip, UI; update `README.md` and `docs/ARCHITECTURE.md`.
 
+### 8d. Update the recorder without a gap (new feature, requested 2026-12-29)
+Goal: at the start of any hour the new recorder starts the new hour, while the old one
+finishes the previous hour up to its normal end, 3 minutes past the hour
+(`RECORD_MINUTES`). Today `scripts/update.sh` waits for a quiet moment, but replacing the
+recorder still cuts the running hour: `SIGTERM` stops every ffmpeg and the next start
+writes a `.part2`. Not built yet; build and test it in the test environment first.
+
+What already helps: files and `recordings` rows are per hour, and one recorder already
+runs two ffmpegs per stream during the overlap (`tails` in `recorder.js`). So two
+recorders do not clash as long as each hour has exactly one owner, and the stations see
+no more connections than they do now at each hour change.
+
+To solve:
+- [ ] **Old recorder: a "finish" mode**, separate from `SIGTERM`. It starts nothing new
+      (hourly tick, rollover, the 60 s loop, restarts), except a retry when a stream of
+      its own hour drops, and exits when its last ffmpeg has ended by itself.
+- [ ] **New recorder: wait for the hour.** It now starts recording as soon as it boots.
+      In the old hour it would find the file of the other recorder, write a `.part2` and
+      mark the hour `partial`. It must be started before the hour, with its sources
+      already checked, and only record from the new hour on.
+- [ ] **Never an hour without an owner.** When the new recorder is not healthy just
+      before the hour, the old one must simply go on. So the handover needs an explicit
+      claim that both can read, for example a row in the database with the hour and the
+      instance. That is also what a rollback needs.
+- [ ] **Two containers of one service.** Compose stops the old container before it
+      starts the new one, `stop_grace_period` is 15 s, and `restart: unless-stopped`
+      starts a recorder that exited by itself again. Options: two recorder services
+      that take turns, or `update.sh` starting the second container itself.
+- [ ] **Shared state in the database.** Both write `recorder_last_heartbeat`, so the
+      monitor cannot see that one of them hangs, and both write `streams.resolver_state`,
+      where the last write wins. Check that a token or session of a station survives that.
+- [ ] **Changes during the overlap.** Both react to a deleted, changed or converted
+      stream (`reap-removed.js`); decide who does what. The cleanup at boot
+      (`boot-cleanup.js`) must not touch files the old recorder still writes.
+- [ ] **Video** (`video-recorder.js`) needs the same, including the audio file that the
+      same ffmpeg writes.
+- [ ] `RECORD_MINUTES=60` has no overlap, so a small gap stays possible there.
+- [ ] Extra CPU and memory while two recorders run, on a machine that is already busy
+      at the hour.
+
+Done when a test replaces the recorder at an hour change and both hours are complete,
+in one file each, without a `.part2`.
+
 ### 9. Verifications only a person can do
 - [ ] **Mobile current-hour seek (on-device check).** The live hour is a growing,
       header-less file whose media duration is unknown on mobile; the client now passes
@@ -339,9 +382,8 @@ Operational notes that still bite in practice:
   server that uses the same port): never bind 9703 and never touch repo-root `./audio` or `./data`. Smoke
   tests use a throwaway temp dir, an alternate port, and `-p <project>`, and tear down
   with `docker compose down` (no `-v`).
-- `.env` is gitignored; `.env.example` is the committed template. The running stack
-  needs a real `SESSION_SECRET` or it falls back to an insecure dev secret with a
-  warning. Behind a TLS proxy set
+- `.env` is gitignored; `.env.example` is the committed template. Without a
+  `SESSION_SECRET` the api makes a random one in `data/session-secret`. Behind a TLS proxy set
   `TRUST_PROXY_HOPS=2` and `COOKIE_SECURE=true`.
 - **`AUTH_ALLOW_DISCOVERY_OVERRIDE` is test-only** (set by `docker-compose.e2e.yml`);
   never set it in production.

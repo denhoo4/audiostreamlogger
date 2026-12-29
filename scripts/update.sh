@@ -1,0 +1,287 @@
+#!/usr/bin/env bash
+# Keeps an install up to date with the published images, without cutting recordings
+# when that is not needed. Run it every five minutes from cron:
+#
+#   */5 * * * * /path/to/audiostreamlogger/scripts/update.sh >> /path/to/audiostreamlogger/.update/log 2>&1
+#
+#   scripts/update.sh            update what may be updated now
+#   scripts/update.sh --now      the same, but do not wait for the recorder window or the worker
+#   scripts/update.sh --check    only say what would change
+#
+# What it does:
+#   1. Looks for a new release, or with UPDATE_CHANNEL=main for a new commit on main
+#      whose images are published.
+#   2. Copies the database to data/backups (the last five are kept).
+#   3. Replaces only the services that changed: api, worker, frontend, recorder.
+#      The worker waits until no job runs. The recorder waits for its window, just
+#      after the overlap with the previous hour has ended.
+#   4. Checks that each service is healthy, and that recordings are written again.
+#   5. If not, puts the last good version back and skips the bad one. The database
+#      is not put back; the copy is there if you need it.
+#
+# Settings, all optional, in .env:
+#   UPDATE_CHANNEL        "release" (default) or "main"
+#   RECORDER_UPDATE_HOUR  hour (0-23, time of this machine) in which the recorder may
+#                         be replaced, or "any". Default 4.
+#   TELEGRAM_BOT_TOKEN, TELEGRAM_CHAT_ID   send a message after an update or a failure
+#   ASL_PLATFORM          for example linux/amd64, to run other images than this
+#                         machine would pick
+# Extra Compose settings for this machine go in docker-compose.local.yml.
+#
+# The install must be a git checkout without local changes. Works with the bash 3.2
+# of macOS.
+set -euo pipefail
+
+SERVICES="api worker frontend recorder"
+STATE=.update
+
+log() { echo "$(date '+%Y-%m-%d %H:%M:%S') $*"; }
+
+# setting <name> <default>: from the environment, else .env, else the default.
+setting() {
+    local v
+    v=$(printenv "$1" || true)
+    if [ -z "$v" ] && [ -f .env ]; then
+        v=$(sed -n "s/^$1=//p" .env | tail -1 | sed -e 's/^"\(.*\)"$/\1/' -e "s/^'\(.*\)'\$/\1/")
+    fi
+    echo "${v:-$2}"
+}
+
+notify() {
+    log "$1"
+    local token chat
+    token=$(setting TELEGRAM_BOT_TOKEN '')
+    chat=$(setting TELEGRAM_CHAT_ID '')
+    if [ -z "$token" ] || [ -z "$chat" ]; then return 0; fi
+    # Through stdin, so the token does not show up in the process list.
+    printf 'url = "https://api.telegram.org/bot%s/sendMessage"\n' "$token" \
+        | curl -fsS -m 20 -o /dev/null -K - --data-urlencode "chat_id=$chat" \
+            --data-urlencode "text=Audiostreamlogger op $(hostname -s): $1" \
+        || log "could not send the Telegram message"
+}
+
+# compose <pins file> <args...>
+compose() {
+    local pins=$1
+    shift
+    set -- --env-file "$pins" -f docker-compose.yml -f docker-compose.images.yml \
+        $([ -f docker-compose.local.yml ] && echo '-f docker-compose.local.yml') "$@"
+    if [ -f .env ]; then set -- --env-file .env "$@"; fi
+    docker compose "$@"
+}
+
+container() { compose "$1" ps -a -q "$2" | head -1; }
+
+# Does the running container differ from what <pins> says?
+changed() {
+    local id want
+    id=$(container "$1" "$2")
+    [ -n "$id" ] || return 0
+    [ "$(docker inspect -f '{{.State.Running}}' "$id")" = true ] || return 0
+    want=$(compose "$1" config --hash "$2" | awk '{print $2}')
+    [ "$(docker inspect -f '{{index .Config.Labels "com.docker.compose.config-hash"}}' "$id")" != "$want" ]
+}
+
+# in_db <pins> <javascript with db>: runs in the api container.
+in_db() {
+    compose "$1" exec -T api node -e "
+        const { DatabaseSync } = require('node:sqlite');
+        const db = new DatabaseSync('/usr/src/app/data/app.db');
+        db.exec('PRAGMA busy_timeout = 10000');
+        $2" 2>/dev/null
+}
+
+backup_db() {
+    local id
+    id=$(container "$1" api)
+    if [ -z "$id" ] || [ "$(docker inspect -f '{{.State.Running}}' "$id")" != true ]; then return 0; fi
+    in_db "$1" "
+        const fs = require('node:fs');
+        const dir = '/usr/src/app/data/backups';
+        fs.mkdirSync(dir, { recursive: true });
+        const name = 'app-' + new Date().toISOString().replace(/[-:]|\\..*/g, '') + '.db';
+        db.exec(\"VACUUM INTO '\" + dir + '/' + name + \"'\");
+        const old = fs.readdirSync(dir).filter((f) => /^app-.*\\.db\$/.test(f)).sort().slice(0, -5);
+        for (const f of old) fs.unlinkSync(dir + '/' + f);
+        console.log(name);"
+}
+
+worker_busy() {
+    [ "$(in_db "$1" "console.log(db.prepare(\"SELECT count(*) n FROM jobs WHERE status = 'running'\").get().n)" || echo 0)" != 0 ]
+}
+
+# Was any recording written to in the last 30 seconds?
+recording() {
+    [ -n "$(compose "$1" exec -T recorder find /usr/src/app/audio /usr/src/app/video -type f -newermt '-30 seconds' -print -quit 2>/dev/null)" ]
+}
+
+in_recorder_window() {
+    local hour first minute
+    hour=$(setting RECORDER_UPDATE_HOUR 4)
+    # Recordings run on for RECORD_MINUTES - 60 minutes after the hour.
+    first=$(($(setting RECORD_MINUTES 63) - 60 + 1))
+    minute=$((10#$(date +%M)))
+    if [ "$hour" != any ] && [ "$((10#$(date +%H)))" != "$((10#$hour))" ]; then return 1; fi
+    [ "$minute" -ge "$first" ] && [ "$minute" -lt $((first + 10)) ]
+}
+
+# start <pins> <service>: replaces one service and checks it.
+start() {
+    local was_recording=0 i
+    if [ "$2" = recorder ] && recording "$1"; then was_recording=1; fi
+    compose "$1" up -d --no-build --no-deps --wait --wait-timeout "$(setting UPDATE_TIMEOUT 240)" "$2" || return 1
+    if [ "$was_recording" = 1 ]; then
+        for i in 1 2 3 4 5 6 7 8 9 10 11 12; do
+            sleep 10
+            if recording "$1"; then return 0; fi
+        done
+        log "the recorder runs, but writes no recordings"
+        return 1
+    fi
+}
+
+# Images of versions that are neither running nor the last good one.
+remove_old_images() {
+    local s repo ref
+    for s in $SERVICES; do
+        repo=$(image_repo "$s")
+        docker images --digests --format '{{.Repository}}@{{.Digest}}' "$repo" | sort -u | while read -r ref; do
+            case "$ref" in *'<none>') continue ;; esac
+            grep -qF "$ref" "$STATE/good" "$STATE/target" 2>/dev/null || docker rmi "$ref" >/dev/null 2>&1 || true
+        done
+    done
+}
+
+image_repo() { echo "$(setting ASL_REGISTRY ghcr.io/denhoo4/audiostreamlogger)-$1"; }
+upper() { echo "$1" | tr '[:lower:]' '[:upper:]'; }
+# The name people know a version by: its release, else the short commit.
+name_of() { git describe --tags --exact-match "$1" 2>/dev/null || echo "$1" | cut -c1-7; }
+
+# The commit to run. Prints nothing when there is no release yet.
+newest() {
+    local tag
+    git fetch -q --tags origin main
+    if [ "$(setting UPDATE_CHANNEL release)" = main ]; then git rev-parse origin/main; return; fi
+    tag=$(git tag -l 'v[0-9]*' --sort=-v:refname | sed -n 1p)
+    if [ -n "$tag" ]; then git rev-parse "$tag^{commit}"; fi
+}
+
+# The commit that runs now, or nothing on a machine without containers.
+current() {
+    if [ -f "$STATE/good" ]; then commit_of "$STATE/good"; return; fi
+    if [ -n "$(docker compose ps -aq 2>/dev/null)" ]; then git rev-parse HEAD; fi
+}
+
+commit_of() { sed -n 's/^# commit //p' "$1"; }
+
+# Writes the exact images of <commit> to <file>. Fails when they are not published.
+write_pins() {
+    local s digest
+    echo "# commit $1" > "$2.new"
+    for s in $SERVICES; do
+        digest=$(docker buildx imagetools inspect --format '{{.Manifest.Digest}}' "$(image_repo "$s"):sha-$(echo "$1" | cut -c1-12)" 2>/dev/null) || return 1
+        echo "ASL_IMAGE_$(upper "$s")=$(image_repo "$s")@$digest" >> "$2.new"
+    done
+    mv "$2.new" "$2"
+}
+
+roll_back() {
+    local bad=$1 failed=$2 s back
+    echo "$bad" > "$STATE/failed"
+    if [ ! -f "$STATE/good" ]; then
+        notify "versie $(name_of "$bad") start niet goed ($failed). Er is geen vorige versie om terug te zetten."
+        return 1
+    fi
+    back=$(commit_of "$STATE/good")
+    git checkout -q --detach "$back"
+    cp "$STATE/good" "$STATE/target"
+    for s in $SERVICES; do
+        if changed "$STATE/target" "$s" && ! start "$STATE/target" "$s"; then
+            notify "versie $(name_of "$bad") ging fout ($failed) en terugzetten lukte niet voor $s. Kijk hier zelf naar."
+            return 1
+        fi
+    done
+    notify "versie $(name_of "$bad") ging fout ($failed). De vorige versie $(name_of "$back") draait weer."
+    return 1
+}
+
+main() {
+    local mode=${1:-} target s todo='' waiting='' done_now='' backup tries output now
+    case "$mode" in '' | --now | --check) ;; *) sed -n '2,10p' "$0" | sed 's/^# \{0,1\}//'; exit 2 ;; esac
+    # cron has a short PATH; Docker Desktop and Homebrew live here.
+    export PATH="$PATH:/usr/local/bin:/opt/homebrew/bin"
+    local platform
+    platform=$(setting ASL_PLATFORM '')
+    if [ -n "$platform" ]; then export DOCKER_DEFAULT_PLATFORM="$platform"; fi
+
+    mkdir -p "$STATE"
+    # One run at a time. A lock older than two hours is left over from a crash.
+    find "$STATE/lock" -maxdepth 0 -mmin +120 -exec rmdir {} \; 2>/dev/null || true
+    mkdir "$STATE/lock" 2>/dev/null || { log "another update is still running"; exit 0; }
+    trap 'rmdir "$STATE/lock" 2>/dev/null || true' EXIT
+
+    target=$(newest)
+    if [ -z "$target" ]; then log "there is no release yet"; exit 0; fi
+    # An older version may not understand the database of a newer one.
+    now=$(current)
+    if [ -n "$now" ] && [ "$now" != "$target" ] && git merge-base --is-ancestor "$target" "$now"; then
+        if [ "$mode" = --check ]; then log "running: $(name_of "$now"), newer than the newest release $(name_of "$target")"; fi
+        exit 0
+    fi
+    if [ "$(cat "$STATE/failed" 2>/dev/null)" = "$target" ]; then exit 0; fi
+
+    if [ "$mode" = --check ]; then
+        log "running: $([ -z "$now" ] || name_of "$now"), newest: $(name_of "$target")"
+        exit 0
+    fi
+
+    if [ ! -f "$STATE/target" ] || [ "$(commit_of "$STATE/target")" != "$target" ]; then
+        if [ -n "$(git status --porcelain --untracked-files=no)" ]; then
+            log "this checkout has local changes, not updating"; exit 1
+        fi
+        write_pins "$target" "$STATE/target.next" || { log "images of $(name_of "$target") are not published (yet)"; exit 0; }
+        git checkout -q --detach "$target"
+        mv "$STATE/target.next" "$STATE/target"
+    fi
+
+    for s in $SERVICES; do
+        if changed "$STATE/target" "$s"; then todo="$todo $s"; fi
+    done
+    if [ -n "$todo" ]; then
+        # Everything first, so a service is down only for the restart itself. Without
+        # output: a waiting recorder brings us here every five minutes.
+        output=$(compose "$STATE/target" pull -q 2>&1) || { log "could not download the images: $output"; exit 1; }
+        for s in $todo; do
+            if [ "$mode" != --now ] && [ -n "$(container "$STATE/target" "$s")" ]; then
+                if [ "$s" = recorder ] && ! in_recorder_window; then waiting="$waiting $s"; continue; fi
+                if [ "$s" = worker ]; then
+                    tries=0
+                    while worker_busy "$STATE/target" && [ $tries -lt 24 ]; do sleep 5; tries=$((tries + 1)); done
+                    if [ $tries = 24 ]; then waiting="$waiting $s"; continue; fi
+                fi
+            fi
+            if [ -z "$done_now" ]; then
+                backup=$(backup_db "$STATE/target") || { notify "geen update: de kopie van de database mislukte."; exit 1; }
+                if [ -n "$backup" ]; then log "database copied to data/backups/$backup"; fi
+            fi
+            log "updating $s"
+            start "$STATE/target" "$s" || { roll_back "$target" "$s"; exit 1; }
+            done_now="$done_now $s"
+        done
+    fi
+
+    if [ -n "$waiting" ]; then
+        if [ -n "$done_now" ]; then notify "versie $(name_of "$target"):$done_now bijgewerkt. Wacht op een goed moment:$waiting."; fi
+        exit 0
+    fi
+    if [ "$(commit_of "$STATE/good" 2>/dev/null)" != "$target" ]; then
+        cp "$STATE/target" "$STATE/good"
+        rm -f "$STATE/failed"
+        remove_old_images
+        notify "versie $(name_of "$target") draait. Bijgewerkt:${done_now:- niets, alleen de versie}."
+    fi
+}
+
+cd "$(dirname "${BASH_SOURCE[0]}")/.."
+# On one line: git replaces this file during an update, and bash must not read on in it.
+main "$@"; exit

@@ -9,7 +9,7 @@
 #   BASE            stack URL (default http://localhost:9703)
 #   COMPOSE         compose command incl. -f files (default: the two files above)
 #   ADMIN_USER      admin username (default: the documented seed "admin")
-#   ADMIN_PASSWORD  admin password (default: the documented seed); never printed
+#   ADMIN_PASSWORD  admin password (default: the one of docker-compose.e2e.yml); never printed
 #
 # Every state-changing call sends `Origin: $BASE` because the api's origin guard
 # answers 403 without Origin/Referer. Host curl calls reach the mock IdP through
@@ -26,7 +26,7 @@ set -euo pipefail
 BASE="${BASE:-http://localhost:9703}"
 COMPOSE="${COMPOSE:-docker compose -f docker-compose.yml -f docker-compose.e2e.yml}"
 ADMIN_USER="${ADMIN_USER:-admin}"
-ADMIN_PASSWORD="${ADMIN_PASSWORD:-admin}"
+ADMIN_PASSWORD="${ADMIN_PASSWORD:-test-admin-password}"
 FOLDER="e2e_auth_test"
 PAST="${FOLDER}-2026-01-01-00"
 LIVE_HOUR="2026-01-01-01"

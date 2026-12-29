@@ -41,7 +41,7 @@ async function json(method, url, body) {
     return { status: res.status, data };
 }
 async function login() {
-    const res = await http('POST', '/auth/login', { username: 'admin', password: 'admin' });
+    const res = await http('POST', '/auth/login', { username: 'admin', password: 'test-admin-password' });
     cookie = (res.headers.getSetCookie?.() || []).map((c) => c.split(';')[0]).join('; ');
     if (res.status !== 200) throw new Error(`login ${res.status}`);
 }
