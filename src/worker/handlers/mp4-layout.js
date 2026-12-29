@@ -2,20 +2,20 @@
  * MP4 layout check for videofinalize.
  *
  * The recorder writes a fragmented MP4 (moov, then moof/mdat pairs) so a killed
- * ffmpeg still leaves a playable file. The finalised hour must be a regular
- * MP4 with the moov atom before mdat (+faststart). needsFaststart() walks the
- * top-level boxes and tells which of the two a file is. Only box headers are
- * read, never the media payload.
+ * ffmpeg still leaves a playable file. The finalised hour must be a regular MP4:
+ * one moov that lists every sample, either before the mdat (remuxed by ffmpeg) or
+ * after it (indexed in place, see mp4-index.js). needsIndex() walks the top-level
+ * boxes and tells which of the two a file is. Only box headers are read, never the
+ * media payload.
  */
 const fs = require('fs');
 
 /**
- * True when the file still needs the one remux to a faststart MP4: it has a
- * moof box (fragmented) or its mdat comes before the moov. False for a regular
- * faststart file, for a file with no box at all, and when the file cannot be
- * read (the probe step reports that case).
+ * True when the file still has to be finalised: it has a moof box (fragmented) or
+ * an mdat without any moov. False for a regular file, for a file with no box at
+ * all, and when the file cannot be read (the probe step reports that case).
  */
-function needsFaststart(filePath, fsImpl = fs) {
+function needsIndex(filePath, fsImpl = fs) {
     let fd;
     try {
         fd = fsImpl.openSync(filePath, 'r');
@@ -23,6 +23,7 @@ function needsFaststart(filePath, fsImpl = fs) {
         const head = Buffer.alloc(16);
         let pos = 0;
         let seenMoov = false;
+        let seenMdat = false;
         while (pos + 8 <= total) {
             const got = fsImpl.readSync(fd, head, 0, 16, pos);
             if (got < 8) {
@@ -41,17 +42,17 @@ function needsFaststart(filePath, fsImpl = fs) {
             if (type === 'moof') {
                 return true;
             }
-            if (type === 'moov') {
-                seenMoov = true;
-            } else if (type === 'mdat') {
-                return !seenMoov;
+            seenMoov = seenMoov || type === 'moov';
+            seenMdat = seenMdat || type === 'mdat';
+            if (seenMoov && seenMdat) {
+                return false;
             }
             if (size < 8) {
                 break; // corrupt header, stop walking
             }
             pos += size;
         }
-        return false;
+        return seenMdat;
     } catch {
         return false;
     } finally {
@@ -65,4 +66,4 @@ function needsFaststart(filePath, fsImpl = fs) {
     }
 }
 
-module.exports = { needsFaststart };
+module.exports = { needsIndex };

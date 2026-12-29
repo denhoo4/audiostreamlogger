@@ -11,17 +11,20 @@
  *    the first file's time base);
  *  - a recording longer than KEEP_MINUTES + 2 s is cut to KEEP_MINUTES, unless
  *    the keep-63 fallback applies (the next hour started but has no file);
- *  - the recorder's fragmented .mp4 is remuxed once to a regular .mp4 with
- *    the moov before the mdat (one pass, +faststart as fallback); a legacy .ts becomes .mp4 when every stream
- *    is mp4 compatible, else .mkv. A recorder .mkv (older hours, or the codec
+ *  - a single fragmented .mp4 of the recorder gets its index (and the cut) in
+ *    place: the media bytes are not rewritten (mp4-index.js). Several parts, or a
+ *    layout the indexer does not know, are remuxed to a regular .mp4 with the
+ *    moov before the mdat (one pass, +faststart as fallback); a legacy .ts becomes
+ *    .mp4 when every stream is mp4 compatible, else .mkv. A recorder .mkv (older hours, or the codec
  *    fallback) stays .mkv, and an hour that mixes .mkv with .mp4 parts becomes
  *    one .mkv (mixed history, no mp4 remux of old hours);
  *  - the recordings row gets file_path, duration, size, width, height,
  *    video_codec and av_offset_ms; streams.video_container is updated;
  *  - when the derived audio hour is missing it is extracted from the final video.
  *
- * Work goes to a `.trim-tmp-*` dotfile that is renamed over the target, so a
- * failure leaves the originals alone. One bad hour never fails the job.
+ * A remux goes to a `.trim-tmp-*` dotfile that is renamed over the target, so a
+ * failure leaves the originals alone. Indexing in place keeps the file readable at
+ * every step and is undone when the result does not verify. One bad hour never fails the job.
  */
 const fs = require('fs');
 const path = require('path');
@@ -39,7 +42,8 @@ const { withBusyRetry } = require('../db');
 const { AUDIO_DIR, VIDEO_DIR } = require('./paths');
 const { parseWindow, isHourClosed, shouldKeepFull, nextStamp } = require('../hour-window');
 const { TRIM_TMP_PREFIX } = require('./trim-hour');
-const { needsFaststart } = require('./mp4-layout');
+const { needsIndex } = require('./mp4-layout');
+const { indexInPlace } = require('./mp4-index');
 
 // Cut only above keep + this many seconds (the user accepts a few seconds either way).
 const TRIM_TOLERANCE_SECONDS = 2;
@@ -152,6 +156,35 @@ async function remux(exec, buildArgs, tmp, { container, seconds, cut }) {
     await exec('ffmpeg', buildArgs({ keepSeconds: cut, container }));
 }
 
+/** Rejects unless `file` is readable and about as long as expected (null: any length). */
+async function assertComplete(exec, file, expected) {
+    const written = await probeVideo(exec, file);
+    if (expected !== null && !(written.duration >= minSecondsFor(expected))) {
+        throw new Error(`output is ${written.duration}s, expected about ${expected}s`);
+    }
+}
+const minSecondsFor = (expected) => expected * MIN_WRITTEN_RATIO - TRIM_TOLERANCE_SECONDS;
+
+/**
+ * Finalise one fragmented .mp4 without rewriting it. Resolves false, with the file
+ * as readable as before, when that is not possible: the caller then remuxes.
+ */
+async function finalizeInPlace(ctx, file, { cut, expected }) {
+    let undo = null;
+    try {
+        const done = await indexInPlace(file, { keepSeconds: cut, minSeconds: expected === null ? 0 : minSecondsFor(expected) });
+        undo = done.undo;
+        await assertComplete(ctx.exec, file, expected);
+        return true;
+    } catch (e) {
+        if (undo) {
+            await undo();
+        }
+        ctx.log.push(`${path.basename(file)}: remuxing instead of indexing in place (${String(e.message).slice(0, 200)}).`);
+        return false;
+    }
+}
+
 async function finalizeHour(ctx, folder, stamp, files, names) {
     const { exec, now, keepSeconds, overlapSeconds, log, counters, rows, folderPath } = ctx;
     let sources = files;
@@ -191,7 +224,7 @@ async function finalizeHour(ctx, folder, stamp, files, names) {
     if (sources.length === 1 && sources[0].ext !== '.ts') {
         const f = sources[0];
         const stat = fs.statSync(path.join(folderPath, f.name));
-        const fragmented = f.ext === '.mp4' && needsFaststart(path.join(folderPath, f.name));
+        const fragmented = f.ext === '.mp4' && needsIndex(path.join(folderPath, f.name));
         const measured = !fragmented && row && row.av_offset_ms !== null && row.av_offset_ms !== undefined && row.size_bytes === stat.size;
         if (measured && (row.duration_seconds <= limit || keepFull)) {
             counters.skipped += 1;
@@ -230,13 +263,23 @@ async function finalizeHour(ctx, folder, stamp, files, names) {
         sources[0].part !== 1 ||
         cut !== null ||
         sumDuration === null ||
-        (sources[0].ext === '.mp4' && needsFaststart(path.join(folderPath, sources[0].name)));
+        (sources[0].ext === '.mp4' && needsIndex(path.join(folderPath, sources[0].name)));
     // Untouched files keep their name; remuxed ones get the chosen container.
     const container = needsWork ? chooseContainer(sources, infos[0]) : sources[0].ext.slice(1);
     const finalName = needsWork ? `${folder}-${stamp}.${container}` : sources[0].name;
     const finalPath = path.join(folderPath, finalName);
 
-    if (needsWork) {
+    const expected = cut ?? sumDuration;
+    const inPlace =
+        needsWork &&
+        sources.length === 1 &&
+        sources[0].name === finalName &&
+        sources[0].ext === '.mp4' &&
+        needsIndex(finalPath) &&
+        (await finalizeInPlace(ctx, finalPath, { cut, expected }));
+    if (inPlace) {
+        counters.inPlace += 1;
+    } else if (needsWork) {
         const tmp = path.join(folderPath, `${TRIM_TMP_PREFIX}${finalName}`);
         let listPath = null;
         const pre = [];
@@ -263,20 +306,16 @@ async function finalizeHour(ctx, folder, stamp, files, names) {
                     .map((p) => `file '${p.replace(/'/g, "'\\''")}'`)
                     .join('\n');
                 fs.writeFileSync(listPath, `${list}\n`);
-                await remux(exec, (o) => ffmpegConcatArgs(listPath, tmp, o), tmp, { container, seconds: cut ?? sumDuration, cut });
+                await remux(exec, (o) => ffmpegConcatArgs(listPath, tmp, o), tmp, { container, seconds: expected, cut });
             } else {
                 const src = path.join(folderPath, sources[0].name);
-                await remux(exec, (o) => ffmpegVideoFinalizeArgs(src, tmp, o), tmp, { container, seconds: cut ?? sumDuration, cut });
+                await remux(exec, (o) => ffmpegVideoFinalizeArgs(src, tmp, o), tmp, { container, seconds: expected, cut });
             }
             if (!fs.existsSync(tmp) || fs.statSync(tmp).size === 0) {
                 throw new Error('ffmpeg produced no output');
             }
             // The originals are only replaced by a file that is readable and complete.
-            const written = await probeVideo(exec, tmp);
-            const expected = cut ?? sumDuration;
-            if (expected !== null && !(written.duration >= expected * MIN_WRITTEN_RATIO - TRIM_TOLERANCE_SECONDS)) {
-                throw new Error(`output is ${written.duration}s, expected about ${expected}s`);
-            }
+            await assertComplete(exec, tmp, expected);
             fs.renameSync(tmp, finalPath);
         } catch (e) {
             fs.rmSync(tmp, { force: true });
@@ -297,6 +336,8 @@ async function finalizeHour(ctx, folder, stamp, files, names) {
                 fs.rmSync(path.join(folderPath, s.name), { force: true });
             }
         }
+    }
+    if (needsWork) {
         if (cut !== null) {
             counters.trimmed += 1;
             log.push(`Trimmed ${finalName} to ${keepSeconds}s.`);
@@ -395,7 +436,7 @@ async function runVideoFinalize(db, options = {}) {
     const window = parseWindow();
     const videoDir = options.videoDir ?? VIDEO_DIR;
     const audioDir = options.audioDir ?? AUDIO_DIR;
-    const counters = { finalized: 0, trimmed: 0, measured: 0, skipped: 0, unmerged: 0, errors: 0, audioRepaired: 0 };
+    const counters = { finalized: 0, inPlace: 0, trimmed: 0, measured: 0, skipped: 0, unmerged: 0, errors: 0, audioRepaired: 0 };
     const base = {
         exec: options.execFileAsync ?? defaultExec,
         now: options.now ?? new Date(),
@@ -512,7 +553,7 @@ async function runVideoFinalize(db, options = {}) {
     }
 
     log.push(
-        `Videofinalize done: ${counters.finalized} finalised (${counters.trimmed} trimmed), ${counters.measured} measured, ${counters.skipped} unchanged, ${counters.unmerged} left unmerged, ${counters.audioRepaired} audio extracted, ${counters.errors} error(s).`
+        `Videofinalize done: ${counters.finalized} finalised (${counters.trimmed} trimmed), ${counters.inPlace} of them in place, ${counters.measured} measured, ${counters.skipped} unchanged, ${counters.unmerged} left unmerged, ${counters.audioRepaired} audio extracted, ${counters.errors} error(s).`
     );
     return log.join('\n');
 }

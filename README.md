@@ -268,7 +268,7 @@ in production.
   therefore about 60 minutes minus a few start-up seconds; a gap is not padded.
 - `./video/<folder>/<folder>-YYYY-MM-DD-HH.mp4` — video recordings (only with video
   streams, see above). The recorder writes fragmented MP4 so a killed ffmpeg still
-  leaves a readable file; the worker turns finished hours into faststart MP4 and
+  leaves a readable file; the worker turns finished hours into regular MP4 (without rewriting the video) and
   merges `.partN` files. Falls back to `.mkv` when the codecs cannot be muxed into
   MP4. Old `.mkv` hours stay as they are (never converted); history may mix both.
 - `./data/app.db` — the one SQLite database. Bind-mounted, so it survives rebuilds.

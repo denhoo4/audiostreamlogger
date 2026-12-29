@@ -36,6 +36,7 @@ const { upsertRecordingMetaBatch, splitStamp, streamFolderExists } = require('..
 const { AUDIO_DIR } = require('./paths');
 const { runMerges, currentHourStamp } = require('./merge-parts');
 const { trimToHour } = require('./trim-hour');
+const { scanAdts } = require('./adts');
 const { parseWindow, isHourClosed, shouldKeepFull, nextStamp } = require('../hour-window');
 
 // Allowlisted recording extensions the two-level walk picks up (FEAT-002/FEAT-003).
@@ -60,12 +61,17 @@ const META_BATCH_SIZE = 25;
  *
  * FEAT-001: a raw ADTS .aac has no container duration, so the cheap
  * `format=duration` probe overshoots ~16x for 44.1 kHz AAC. For '.aac' ONLY we
- * instead count the decoded audio frames + sample rate and derive the real
- * length as nb_read_frames * samples_per_frame / sample_rate. mp3/opus/flac keep
- * the cheap container `format=duration` path.
+ * instead count the frames by their headers (adts.js), or, when the file is not one
+ * clean row of frames, the decoded frames + sample rate: nb_read_frames *
+ * samples_per_frame / sample_rate. mp3/opus/flac keep the cheap container
+ * `format=duration` path.
  */
 async function probeDurationSeconds(audioFilePath, ext = path.extname(audioFilePath)) {
     if (ext === '.aac') {
+        const scan = await scanAdts(audioFilePath).catch(() => null); // ffprobe reports an unreadable file
+        if (scan !== null) {
+            return scan.seconds;
+        }
         const out = await execFileAsync('ffprobe', ffprobeAacFrameCountArgs(audioFilePath));
         // KEYED output: parse each field by NAME, not position.
         const pick = (key) => {

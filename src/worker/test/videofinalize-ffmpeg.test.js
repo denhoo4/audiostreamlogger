@@ -90,7 +90,7 @@ test('an .mkv keeps its source stream tags through the cut and two parts are joi
 });
 
 // ---- MP4 (fragmented recorder output -> one regular faststart .mp4) ----
-const { needsFaststart } = require('../handlers/mp4-layout');
+const { needsIndex } = require('../handlers/mp4-layout');
 const { spawn } = require('node:child_process');
 // The recorder's exact output options for h264 + aac (src/recorder/video-options.js).
 const FRAG_OPTS = [
@@ -154,14 +154,15 @@ function assertSync(f, label) {
     assert.ok(Math.abs(vEnd - aEnd) < 0.5, `${label}: last packet ${vEnd} vs ${aEnd}`);
 }
 function assertRegularMp4(f, label) {
-    assert.strictEqual(needsFaststart(f), false, `${label}: still fragmented / moov after mdat`);
+    assert.strictEqual(needsIndex(f), false, `${label}: still fragmented`);
     const boxes = [];
     const buf = fs.readFileSync(f);
     for (let p = 0; p + 8 <= buf.length; ) {
         boxes.push(buf.toString('latin1', p + 4, p + 8));
-        p += buf.readUInt32BE(p) || buf.length;
+        const size = buf.readUInt32BE(p);
+        p += size === 1 ? Number(buf.readBigUInt64BE(p + 8)) : size || buf.length;
     }
-    assert.ok(boxes.indexOf('moov') !== -1 && boxes.indexOf('moov') < boxes.indexOf('mdat'), `${label}: boxes ${boxes}`);
+    assert.ok(boxes.filter((b) => b === 'moov').length === 1 && boxes.includes('mdat'), `${label}: boxes ${boxes}`);
     assert.ok(!boxes.includes('moof'), `${label}: has moof`);
     assert.strictEqual(decodeErrors(f), '', `${label}: decode errors`);
 }
@@ -173,15 +174,15 @@ function aacDuration(f) {
     return (Number(s.nb_read_packets) * 1024) / Number(s.sample_rate);
 }
 
-test('needsFaststart tells a fragmented recorder mp4 from a faststart one', { skip }, () => {
+test('needsIndex tells a fragmented recorder mp4 from a faststart one', { skip }, () => {
     const dir = fs.mkdtempSync(path.join(tmp, 'frag-'));
     genTs(path.join(dir, 's.ts'), 6);
     recordFrag(path.join(dir, 's.ts'), path.join(dir, 'frag.mp4'));
-    assert.strictEqual(needsFaststart(path.join(dir, 'frag.mp4')), true);
+    assert.strictEqual(needsIndex(path.join(dir, 'frag.mp4')), true);
     execFileSync('ffmpeg', ['-y', '-v', 'error', '-i', path.join(dir, 'frag.mp4'), '-c', 'copy', '-movflags', '+faststart', path.join(dir, 'fast.mp4')]);
-    assert.strictEqual(needsFaststart(path.join(dir, 'fast.mp4')), false);
+    assert.strictEqual(needsIndex(path.join(dir, 'fast.mp4')), false);
     execFileSync('ffmpeg', ['-y', '-v', 'error', '-i', path.join(dir, 'frag.mp4'), '-c', 'copy', path.join(dir, 'tail.mp4')]);
-    assert.strictEqual(needsFaststart(path.join(dir, 'tail.mp4')), true, 'moov after mdat');
+    assert.strictEqual(needsIndex(path.join(dir, 'tail.mp4')), false, 'moov after mdat');
 });
 
 test('a 63 s fragmented .mp4 with a timestamp jump is trimmed to ~60 s and becomes one faststart .mp4', { skip }, async () => {
@@ -191,7 +192,7 @@ test('a 63 s fragmented .mp4 with a timestamp jump is trimmed to ~60 s and becom
     const src = path.join(tmp, 'disc.ts');
     genTs(src, 63, 100); // 38 s, then a 100 s leap in the timestamps
     recordFrag(src, path.join(dir, `tv-${stamp}.mp4`));
-    assert.strictEqual(needsFaststart(path.join(dir, `tv-${stamp}.mp4`)), true);
+    assert.strictEqual(needsIndex(path.join(dir, `tv-${stamp}.mp4`)), true);
     const srcDur = duration(path.join(dir, `tv-${stamp}.mp4`));
     assert.ok(Math.abs(srcDur - 63) < 1.5, `the recorder-side remux closes the jump: ${srcDur}`);
     const out = await run();
@@ -283,7 +284,7 @@ test('mp4 keeps the source stream language tag and adds no format encoder tag', 
     const day = '2026-10-22-09';
     fs.writeFileSync(path.join(dir, 'tv-2026-10-22-10.mkv'), 'next hour exists');
     genTs(path.join(tmp, 'tag.ts'), 8, null);
-    execFileSync('ffmpeg', ['-y', '-v', 'error', '-i', path.join(tmp, 'tag.ts'), '-map', '0', '-c', 'copy', '-metadata:s:a:0', 'language=nld', '-bsf:a', 'aac_adtstoasc', '-movflags', '+frag_keyframe+empty_moov+delay_moov+default_base_moof', '-flush_packets', '1', '-f', 'mp4', path.join(dir, `tv-${day}.mp4`)]);
+    execFileSync('ffmpeg', ['-y', '-v', 'error', '-i', path.join(tmp, 'tag.ts'), '-map', '0', '-c', 'copy', '-fflags', '+bitexact', '-metadata:s:a:0', 'language=nld', '-bsf:a', 'aac_adtstoasc', '-movflags', '+frag_keyframe+empty_moov+delay_moov+default_base_moof', '-flush_packets', '1', '-f', 'mp4', path.join(dir, `tv-${day}.mp4`)]);
     await run();
     const f = path.join(dir, `tv-${day}.mp4`);
     const info = probe(f, 'format_tags:stream=codec_type:stream_tags');
@@ -324,4 +325,136 @@ test('ffmpeg killed halfway leaves every original untouched and the next run fin
     assert.deepStrictEqual(fs.readdirSync(dir).filter((n) => n.includes(STAMP)), [`tv-${STAMP}.mp4`]);
     const dur = Number(probe(src, 'format=duration').format.duration);
     assert.ok(Math.abs(dur - 60) <= 2.5, `duration ${dur}`);
+});
+
+// ---- Indexing in place (mp4-index.js) ----
+const { indexInPlace } = require('../handlers/mp4-index');
+const packets = (f) =>
+    execFileSync('ffprobe', ['-v', 'error', '-show_entries', 'packet=codec_type,pts_time,dts_time,duration_time,size,flags', '-of', 'csv=p=0', f])
+        .toString().split('\n').filter(Boolean).sort().join('\n');
+const byFfmpeg = (src, out, cut) =>
+    execFileSync('ffmpeg', ['-y', '-v', 'error', '-i', src, '-map', '0', '-c', 'copy', ...(cut ? ['-t', String(cut)] : []), '-avoid_negative_ts', 'make_zero', out]);
+/** A 20 s source with B-frames and a recording of it. */
+function indexFixture(name) {
+    const dir = fs.mkdtempSync(path.join(tmp, `${name}-`));
+    const ts = path.join(dir, 's.ts');
+    execFileSync('ffmpeg', [...TS_ARGS(20, ['-preset', 'veryfast', '-bf', '2']), ts]);
+    const frag = path.join(dir, 'frag.mp4');
+    recordFrag(ts, frag);
+    return { dir, frag, copy: (n) => (fs.copyFileSync(frag, path.join(dir, n)), path.join(dir, n)) };
+}
+
+/** The same packets (size, key flag, timing) apart from one shift of the whole file: make_zero moves a B-frame file by the reorder delay. */
+function assertSamePackets(a, b, label) {
+    const list = (f) =>
+        ['v:0', 'a:0'].map((sel) =>
+            JSON.parse(execFileSync('ffprobe', ['-v', 'error', '-select_streams', sel, '-show_entries', 'packet=pts_time,dts_time,size,flags', '-of', 'json', f], { maxBuffer: 1 << 26 })).packets
+        );
+    const [la, lb] = [list(a), list(b)];
+    const shift = Number(lb[0][0].dts_time) - Number(la[0][0].dts_time);
+    la.forEach((track, t) => {
+        assert.ok(track.length > 10);
+        assert.strictEqual(track.length, lb[t].length, `${label}: packet count of track ${t}`);
+        track.forEach((p, i) => {
+            const q = lb[t][i];
+            assert.deepStrictEqual([p.size, p.flags], [q.size, q.flags], `${label}: track ${t} packet ${i}`);
+            for (const k of ['pts_time', 'dts_time']) {
+                assert.ok(Math.abs(Number(p[k]) + shift - Number(q[k])) < 0.0015, `${label}: track ${t} packet ${i} ${k} ${p[k]} vs ${q[k]}`);
+            }
+        });
+    });
+}
+
+test('indexing in place gives the same packets as an ffmpeg remux, with and without a cut', { skip }, async () => {
+    const { dir, frag, copy } = indexFixture('idx');
+    for (const cut of [null, 12.5]) {
+        const f = copy(`a${cut}.mp4`);
+        const ref = path.join(dir, `b${cut}.mp4`);
+        await indexInPlace(f, { keepSeconds: cut });
+        byFfmpeg(frag, ref, cut);
+        assertSamePackets(f, ref, `cut ${cut}`);
+        assertRegularMp4(f, `cut ${cut}`);
+        assert.ok(Math.abs(duration(f) - duration(ref)) < 0.1);
+    }
+});
+
+test('the media bytes stay where they are and undo brings back the fragmented file', { skip }, async () => {
+    const { frag, copy } = indexFixture('undo');
+    const before = fs.readFileSync(frag);
+    const f = copy('a.mp4');
+    const { undo } = await indexInPlace(f);
+    const after = fs.readFileSync(f);
+    const moov = before.indexOf('moov') - 4;
+    const firstMoof = before.indexOf('moof') - 4;
+    assert.ok(after.subarray(0, moov).equals(before.subarray(0, moov)));
+    const lastMoof = before.lastIndexOf('moof') - 4;
+    assert.ok(after.subarray(firstMoof, lastMoof).equals(before.subarray(firstMoof, lastMoof)));
+    await undo();
+    const undone = fs.readFileSync(f);
+    assert.ok(undone.equals(before.subarray(0, undone.length)));
+    assert.strictEqual(packets(f), packets(frag));
+});
+
+test('a stop at any step leaves a readable recording that the next run finishes', { skip }, async () => {
+    const { frag, copy } = indexFixture('stop');
+    const ref = copy('ref.mp4');
+    await indexInPlace(ref, { keepSeconds: 12.5 });
+    const done = fs.readFileSync(ref);
+    // Steps 1 and 2 of the job: overlap dropped, then (part of) the new moov appended.
+    const h = copy('head.mp4');
+    const { undo } = await indexInPlace(h, { keepSeconds: 12.5 });
+    await undo();
+    const cutOff = fs.readFileSync(h);
+    const moov = done.subarray(cutOff.length);
+    for (const written of [0, 5, 100, Math.floor(moov.length / 2), moov.length]) {
+        const f = path.join(path.dirname(frag), `stop${written}.mp4`);
+        fs.writeFileSync(f, Buffer.concat([cutOff, moov.subarray(0, written)]));
+        assert.strictEqual(needsIndex(f), true, `${written}: still to do`);
+        assert.ok(duration(f) >= 12.5, `${written}: readable, ${duration(f)}`);
+        await indexInPlace(f, { keepSeconds: 12.5 });
+        assert.ok(fs.readFileSync(f).equals(done), `${written}: same result as an unbroken run`);
+    }
+});
+
+test('a recording that stops inside a fragment is refused untouched, and the job remuxes it', { skip }, async () => {
+    const { frag } = indexFixture('kill');
+    const stamp = '2026-10-22-20';
+    const f = path.join(videoDir, 'tv', `tv-${stamp}.mp4`);
+    const whole = fs.readFileSync(frag);
+    const broken = whole.subarray(0, whole.lastIndexOf('moof') + 900);
+    fs.writeFileSync(f, broken);
+    await assert.rejects(indexInPlace(f), /incomplete/);
+    assert.ok(fs.readFileSync(f).equals(broken));
+    const out = await run();
+    assert.match(out, new RegExp(`tv-${stamp}.mp4: remuxing instead of indexing in place`));
+    // The frame that was being written when the recording stopped may be damaged, as before.
+    assert.strictEqual(needsIndex(f), false);
+    assert.ok(duration(f) > 17, `duration ${duration(f)}`);
+});
+
+test('too short an index is refused before the file changes', { skip }, async () => {
+    const { frag, copy } = indexFixture('short');
+    const f = copy('a.mp4');
+    await assert.rejects(indexInPlace(f, { minSeconds: 25 }), /expected at least 25s/);
+    assert.ok(fs.readFileSync(f).equals(fs.readFileSync(frag)));
+});
+
+test('a result that does not verify is undone and remuxed', { skip }, async () => {
+    const { frag } = indexFixture('verify');
+    const stamp = '2026-10-22-21';
+    const f = path.join(videoDir, 'tv', `tv-${stamp}.mp4`);
+    fs.copyFileSync(frag, f);
+    const { execFileAsync } = require('../handlers/async-exec');
+    let probes = 0;
+    const flaky = async (bin, args) => {
+        // The second probe of this file is the check of the indexed result.
+        if (bin === 'ffprobe' && args.at(-1) === f && ++probes === 2) {
+            throw new Error('probe says no');
+        }
+        return execFileAsync(bin, args);
+    };
+    const out = await runVideoFinalize(db, { videoDir, audioDir, now: NOW, keepSeconds: 60, overlapSeconds: 180, execFileAsync: flaky });
+    assert.match(out, /remuxing instead of indexing in place \(probe says no\)/);
+    assertRegularMp4(f, 'remuxed');
+    assert.strictEqual(packets(f), (byFfmpeg(frag, `${frag}.ref.mp4`), packets(`${frag}.ref.mp4`)));
 });
