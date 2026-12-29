@@ -1,0 +1,26 @@
+# Development override, used by scripts/dev.sh. Never use it for a real install.
+#
+# Everything the stack writes goes to ./.dev, so it never touches the recordings
+# or the database in ./audio, ./video and ./data. The web UI only listens on this
+# machine, because the admin password is still the default one.
+x-dev-volumes: &dev-volumes
+  - ./.dev/audio:/usr/src/app/audio
+  - ./.dev/video:/usr/src/app/video
+  - ./.dev/data:/usr/src/app/data
+services:
+  recorder:
+    restart: "no"
+    volumes: *dev-volumes
+  worker:
+    restart: "no"
+    volumes: *dev-volumes
+  api:
+    restart: "no"
+    volumes: *dev-volumes
+  frontend:
+    restart: "no"
+    volumes:
+      - ./.dev/audio:/usr/src/app/audio:ro
+      - ./.dev/video:/usr/src/app/video:ro
+    ports: !override
+      - "127.0.0.1:${PORT:-9713}:80"

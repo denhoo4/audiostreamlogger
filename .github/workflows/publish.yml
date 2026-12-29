@@ -1,0 +1,73 @@
+name: Publish images
+
+# Every commit on main: run all checks, build the images that changed for
+# Intel/AMD and ARM, and point the `edge` tag at them. `edge` is what is on main,
+# not a release.
+#
+# An image is only rebuilt when its own files changed. Otherwise the new `edge` is
+# the same image as before, so `docker compose up -d` leaves that service running.
+# That matters most for the recorder: recreating it cuts the current hour.
+#
+# "Run workflow" with `rebuild` builds everything again, to pick up security
+# updates of the base images.
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+    inputs:
+      rebuild:
+        description: Build all images again, also when nothing changed
+        type: boolean
+        default: false
+
+# One at a time, in order, so an older commit never overwrites a newer `edge`.
+concurrency:
+  group: publish
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+jobs:
+  checks:
+    uses: ./.github/workflows/ci.yml
+
+  build:
+    name: build (${{ matrix.service }}, ${{ matrix.arch }})
+    needs: checks
+    if: github.ref == 'refs/heads/main'
+    runs-on: ${{ matrix.arch == 'arm64' && 'ubuntu-24.04-arm' || 'ubuntu-latest' }}
+    timeout-minutes: 20
+    permissions:
+      contents: read
+      packages: write
+    strategy:
+      matrix:
+        service: [api, worker, recorder, frontend]
+        arch: [amd64, arm64]
+    steps:
+      - uses: actions/checkout@v7
+      - name: Log in to the registry
+        run: echo "${{ github.token }}" | docker login ghcr.io -u "${{ github.actor }}" --password-stdin
+      - name: Build and push when changed
+        env:
+          SERVICE: ${{ matrix.service }}
+          ARCH: ${{ matrix.arch }}
+          REBUILD: ${{ inputs.rebuild }}
+        run: bash scripts/image-build.sh
+
+  edge:
+    name: edge
+    needs: build
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      packages: write
+    steps:
+      - uses: actions/checkout@v7
+      - name: Log in to the registry
+        run: echo "${{ github.token }}" | docker login ghcr.io -u "${{ github.actor }}" --password-stdin
+      # All four tags move in one job, after every build succeeded.
+      - name: Point edge at the images of this commit
+        run: bash scripts/image-tag.sh edge "sha-${GITHUB_SHA::12}"

@@ -14,6 +14,8 @@ node_modules
 audio/*
 video/*
 settings.json
+# Local development stack (scripts/dev.sh)
+.dev/
 # SQLite database + transient sidecars (keep data/.gitkeep tracked)
 data/*.db
 data/*.db.bak*

@@ -259,10 +259,15 @@ The longer-form docs live in [`docs/`](docs/):
 
 ## Development & tests
 
-Run the suites with `node --test` per backend service and `vitest` for the
-frontend — inside Docker, since the host has no Node. See
-[docs/TESTING.md](docs/TESTING.md) for the exact commands and the unit-vs-integration
-split. CI (`.github/workflows/ci.yml`) runs the same on every PR and every push to `main`,
+You only need Docker. This starts a separate stack with two test streams on
+<http://127.0.0.1:9713>, next to any real install:
+
+```sh
+scripts/dev.sh up
+```
+
+`scripts/dev.sh test` runs all tests. See [CONTRIBUTING.md](CONTRIBUTING.md) for how to
+send a change and [docs/TESTING.md](docs/TESTING.md) for the test strategy. CI (`.github/workflows/ci.yml`) runs the same on every PR and every push to `main`,
 builds all four images, runs the worker suite inside its image and starts the whole
 stack once (`scripts/ci-smoke.sh`).
 
