@@ -20,6 +20,7 @@ settings.json
 .update/
 data/backups/
 docker-compose.local.yml
+docker-compose.override.yml
 # SQLite database + transient sidecars (keep data/.gitkeep tracked)
 data/*.db
 data/*.db.bak*

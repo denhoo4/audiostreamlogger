@@ -621,6 +621,8 @@ the images install deps with `npm ci` against the committed lockfiles.
   `scripts/release-plan.sh`.
 - `scripts/update.sh` keeps an install up to date: stable versions by default,
   betas with `UPDATE_CHANNEL=beta`, every commit on `main` with `UPDATE_CHANNEL=edge`.
+  It also writes the exact images to `docker-compose.override.yml`, so a plain
+  `docker compose up -d` at boot starts the same version.
 - `.github/dependabot.yml` opens weekly update PRs for the npm dependencies in
   each service, the Docker base images, and the GitHub Actions. **Base-image
   updates arrive as PRs**: `node:26-bookworm` and `nginx:1.29-bookworm` get
