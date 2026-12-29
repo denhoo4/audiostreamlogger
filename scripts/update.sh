@@ -9,8 +9,7 @@
 #   scripts/update.sh --check    only say what would change
 #
 # What it does:
-#   1. Looks for a new release, or with UPDATE_CHANNEL=main for a new commit on main
-#      whose images are published.
+#   1. Looks for a new version in the channel of this install.
 #   2. Copies the database to data/backups (the last five are kept).
 #   3. Replaces only the services that changed: api, worker, frontend, recorder.
 #      The worker waits until no job runs. The recorder waits for its window, just
@@ -20,7 +19,9 @@
 #      is not put back; the copy is there if you need it.
 #
 # Settings, all optional, in .env:
-#   UPDATE_CHANNEL        "release" (default) or "main"
+#   UPDATE_CHANNEL        "release" (default): stable versions only
+#                         "beta": test versions too, and every stable version
+#                         "edge": every commit on main ("main" means the same)
 #   RECORDER_UPDATE_HOUR  hour (0-23, time of this machine) in which the recorder may
 #                         be replaced, or "any". Default 4.
 #   TELEGRAM_BOT_TOKEN, TELEGRAM_CHAT_ID   send a message after an update or a failure
@@ -155,14 +156,25 @@ remove_old_images() {
 image_repo() { echo "$(setting ASL_REGISTRY ghcr.io/denhoo4/audiostreamlogger)-$1"; }
 upper() { echo "$1" | tr '[:lower:]' '[:upper:]'; }
 # The name people know a version by: its release, else the short commit.
-name_of() { git describe --tags --exact-match "$1" 2>/dev/null || echo "$1" | cut -c1-7; }
+name_of() {
+    local tag
+    tag=$(git -c versionsort.suffix=-beta tag --points-at "$1" --sort=-v:refname 2>/dev/null | sed -n 1p)
+    echo "${tag:-$(echo "$1" | cut -c1-7)}"
+}
+
+# Newest first. A stable version comes before its betas.
+versions() { git -c versionsort.suffix=-beta tag -l 'v[0-9]*' --sort=-v:refname; }
 
 # The commit to run. Prints nothing when there is no release yet.
 newest() {
     local tag
     git fetch -q --tags origin main
-    if [ "$(setting UPDATE_CHANNEL release)" = main ]; then git rev-parse origin/main; return; fi
-    tag=$(git tag -l 'v[0-9]*' --sort=-v:refname | sed -n 1p)
+    case "$(setting UPDATE_CHANNEL release)" in
+        edge | main) git rev-parse origin/main; return ;;
+        beta) tag=$(versions | sed -n 1p) ;;
+        release) tag=$(versions | sed -n '/-/!p' | sed -n 1p) ;;
+        *) log "UPDATE_CHANNEL must be release, beta or edge" >&2; return 1 ;;
+    esac
     if [ -n "$tag" ]; then git rev-parse "$tag^{commit}"; fi
 }
 

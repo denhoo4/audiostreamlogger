@@ -138,8 +138,18 @@ git -C "$ROOT/work" push -q origin v1.9.0
 update
 [ "$(all)" = "$before" ] || fail "a release that is older than the running version was installed"
 publish api 'LABEL test=five'
+git -C "$ROOT/work" tag v1.10.0-beta.1
+git -C "$ROOT/work" push -q origin v1.10.0-beta.1
 update
-[ "$(all)" = "$before" ] || fail "a commit that is not a release was installed"
+[ "$(all)" = "$before" ] || fail "a beta was installed on the stable channel"
+sed -i 's/^UPDATE_CHANNEL=.*/UPDATE_CHANNEL=beta/' "$ROOT/install/.env"
+update
+[ "$(git -C "$ROOT/install" describe --tags)" = v1.10.0-beta.1 ] || fail "the beta was not installed on the beta channel"
+ok "only the beta channel gets a beta"
+
+before=$(all)
+sed -i 's/^UPDATE_CHANNEL=.*/UPDATE_CHANNEL=release/' "$ROOT/install/.env"
+publish api 'LABEL test=six'
 git -C "$ROOT/work" tag v1.10.0
 git -C "$ROOT/work" push -q origin v1.10.0
 update

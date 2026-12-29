@@ -91,6 +91,8 @@ jobs:
             || { echo '::error::worker tests were skipped inside the worker image'; exit 1; }
       - name: Start the whole stack and check it
         run: bash scripts/ci-smoke.sh
+      - name: Check the rules for version numbers
+        run: bash scripts/ci-release-plan.sh
       - name: Install it in an empty directory, like a new user
         run: bash scripts/ci-install.sh latest
       - name: Start the development stack of scripts/dev.sh

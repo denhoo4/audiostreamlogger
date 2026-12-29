@@ -612,11 +612,15 @@ the images install deps with `npm ci` against the committed lockfiles.
   stays the same image, so an update leaves that service, above all the recorder,
   running. Run the workflow by hand with `rebuild` to pick up base image updates.
 - `.github/workflows/release.yml` (run by hand with a version) tests an install in an
-  empty directory and an upgrade of the previous release (`scripts/ci-install.sh`),
-  waits for approval in the environment `release`, and then gives the images of that
-  commit the tags `1.2.3`, `1.2` and `latest`. It builds nothing.
-- `scripts/update.sh` keeps an install up to date: releases by default, every commit on
-  `main` with `UPDATE_CHANNEL=main`.
+  empty directory and an upgrade of the previous versions (`scripts/ci-install.sh`),
+  and then only tags the images of that commit. It builds nothing. `1.2.0-beta.1` gets
+  the tag `beta` and appears as pre-release without approval. `1.2.0` waits for approval
+  in the environment `release` and gets `1.2.0`, `1.2`, `latest` and `beta`; it is the
+  commit of its last beta. Small fixes may skip the beta. While a beta is out, no version
+  below it can be released, because `main` already holds the newer code. The rules are in
+  `scripts/release-plan.sh`.
+- `scripts/update.sh` keeps an install up to date: stable versions by default,
+  betas with `UPDATE_CHANNEL=beta`, every commit on `main` with `UPDATE_CHANNEL=edge`.
 - `.github/dependabot.yml` opens weekly update PRs for the npm dependencies in
   each service, the Docker base images, and the GitHub Actions. **Base-image
   updates arrive as PRs**: `node:26-bookworm` and `nginx:1.29-bookworm` get

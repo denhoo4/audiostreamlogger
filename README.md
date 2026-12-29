@@ -52,7 +52,7 @@ You need Docker with Compose v2, on a 64-bit Intel/AMD or ARM machine.
 
    | Variable | Default | Meaning |
    | --- | --- | --- |
-   | `ASL_VERSION` | `latest` | Version to run: a release such as `1.2.0`, or `edge` for what is on `main`. |
+   | `ASL_VERSION` | `latest` | Version to run: `latest`, `beta`, `edge` or a number such as `1.2.0`. See *Stable, beta and edge*. |
    | `PORT` | `9703` | Host port the web UI is published on. |
    | `SESSION_SECRET` | random | Signs the admin session cookie. Without it the api makes a random secret on its first start, in `data/session-secret`. |
    | `ADMIN_PASSWORD` | `admin` | Password of the admin account on a new install. Not read after that. |
@@ -99,6 +99,24 @@ top of the script lists the settings.
 
 To run your own changes, see [CONTRIBUTING.md](CONTRIBUTING.md), or build the images in
 a clone with `docker compose up -d --build`.
+
+### Stable, beta and edge
+
+| `ASL_VERSION` | `UPDATE_CHANNEL` | What you get | For |
+| --- | --- | --- | --- |
+| `latest` (default) | `release` (default) | Stable versions, such as `1.2.0`. | Everyone |
+| `beta` | `beta` | Test versions, such as `1.2.0-beta.1`, and every stable version. | Who wants to try new things early and report problems |
+| `edge` | `edge` | Every change on `main`, right after the automatic tests. | Developers and test installs |
+
+A stable version is exactly the code of its last beta. Set `ASL_VERSION` in `.env` when
+you update with `docker compose pull`, or `UPDATE_CHANNEL` when you use
+`scripts/update.sh`.
+
+Going back from edge or beta to stable is not supported on the same data, because an
+older version may not understand a newer database. After you change the channel,
+`scripts/update.sh` waits for a stable version that is newer than what you run; with
+`docker compose pull`, wait for it yourself. Keep a test install apart from the
+recordings that matter to you.
 
 ### Running on a server
 
