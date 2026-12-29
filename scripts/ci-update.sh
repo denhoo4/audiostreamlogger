@@ -126,10 +126,29 @@ ok "the recorder waits for its window"
 update --now
 [ "$(id recorder)" != "$recorder" ] || fail "--now did not replace the recorder"
 ok "--now replaces the recorder"
+all() { id api; id recorder; id worker; id frontend; }
+before=$(all)
+(cd "$ROOT/install" && docker compose up -d --remove-orphans 2>/dev/null)
+[ "$(all)" = "$before" ] || fail "a plain docker compose up -d replaced a container"
+ok "a plain docker compose up -d keeps the same version"
+
+jobs() { docker exec "$(id api)" node -e "
+    const db = new (require('node:sqlite').DatabaseSync)('/usr/src/app/data/app.db');
+    db.exec('PRAGMA busy_timeout = 10000');
+    db.exec(process.argv[1])" "$1" 2>/dev/null; }
+worker=$(id worker)
+jobs "INSERT INTO jobs (type, trigger_source, status) VALUES ('cleaner', 'manual', 'running')"
+publish worker 'LABEL test=busy'
+WORKER_WAIT=3 update
+[ "$(id worker)" = "$worker" ] || fail "the worker was replaced during a job"
+(sleep 8; jobs "UPDATE jobs SET status = 'done' WHERE status = 'running'") &
+WORKER_WAIT=60 update
+[ "$(id worker)" != "$worker" ] || fail "the worker was not replaced after the job"
+wait
+ok "the worker waits for its job"
 
 # The same install, now following releases.
 sed -i 's/^UPDATE_CHANNEL=.*/UPDATE_CHANNEL=release/' "$ROOT/install/.env"
-all() { id api; id recorder; id worker; id frontend; }
 before=$(all)
 update
 [ "$(all)" = "$before" ] || fail "something was replaced while there is no release"

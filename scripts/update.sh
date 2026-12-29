@@ -12,7 +12,7 @@
 #   1. Looks for a new version in the channel of this install.
 #   2. Copies the database to data/backups (the last five are kept).
 #   3. Replaces only the services that changed: api, worker, frontend, recorder.
-#      The worker waits until no job runs. The recorder waits for its window, just
+#      The worker waits for a moment between two jobs. The recorder waits for its window, just
 #      after the overlap with the previous hour has ended.
 #   4. Checks that each service is healthy, and that recordings are written again.
 #   5. If not, puts the last good version back and skips the bad one. The database
@@ -28,6 +28,10 @@
 #   ASL_PLATFORM          for example linux/amd64, to run other images than this
 #                         machine would pick
 # Extra Compose settings for this machine go in docker-compose.local.yml.
+#
+# The images it runs are also written to docker-compose.override.yml, so a plain
+# `docker compose up -d`, for example at boot, starts the same version. An override file
+# of your own is left alone. Plain commands do not read docker-compose.local.yml.
 #
 # The install must be a git checkout without local changes. Works with the bash 3.2
 # of macOS.
@@ -107,8 +111,20 @@ backup_db() {
         console.log(name);"
 }
 
-worker_busy() {
-    [ "$(in_db "$1" "console.log(db.prepare(\"SELECT count(*) n FROM jobs WHERE status = 'running'\").get().n)" || echo 0)" != 0 ]
+# Waits for a moment without a running job. On a busy machine that is only a few
+# seconds between two jobs, so one process looks twice a second.
+worker_idle() {
+    local id
+    id=$(container "$1" worker)
+    if [ "$(docker inspect -f '{{.State.Running}}' "$id")" != true ]; then return 0; fi
+    in_db "$1" "
+        const running = db.prepare(\"SELECT count(*) n FROM jobs WHERE status = 'running'\");
+        const end = Date.now() + 1000 * $(setting WORKER_WAIT 240);
+        (function look() {
+            if (running.get().n === 0) process.exit(0);
+            if (Date.now() > end) process.exit(1);
+            setTimeout(look, 500);
+        })();"
 }
 
 # Was any recording written to in the last 30 seconds?
@@ -143,12 +159,14 @@ start() {
 
 # Images of versions that are neither running nor the last good one.
 remove_old_images() {
-    local s repo ref
+    local s repo tag ref
     for s in $SERVICES; do
         repo=$(image_repo "$s")
-        docker images --digests --format '{{.Repository}}@{{.Digest}}' "$repo" | sort -u | while read -r ref; do
+        docker images --digests --format '{{.Tag}} {{.Repository}}@{{.Digest}}' "$repo" | while read -r tag ref; do
             case "$ref" in *'<none>') continue ;; esac
-            grep -qF "$ref" "$STATE/good" "$STATE/target" 2>/dev/null || docker rmi "$ref" >/dev/null 2>&1 || true
+            grep -qF "$ref" "$STATE/good" "$STATE/target" 2>/dev/null && continue
+            if [ "$tag" != '<none>' ]; then docker rmi "$repo:$tag" >/dev/null 2>&1 || true; fi
+            docker rmi "$ref" >/dev/null 2>&1 || true
         done
     done
 }
@@ -191,10 +209,27 @@ write_pins() {
     local s digest
     echo "# commit $1" > "$2.new"
     for s in $SERVICES; do
-        digest=$(docker buildx imagetools inspect --format '{{.Manifest.Digest}}' "$(image_repo "$s"):sha-$(echo "$1" | cut -c1-12)" 2>/dev/null) || return 1
+        # Not `docker buildx imagetools`: not every Docker has buildx.
+        digest=$(docker pull "$(image_repo "$s"):sha-$(echo "$1" | cut -c1-12)" 2>/dev/null | sed -n 's/^Digest: //p')
+        if [ -z "$digest" ]; then return 1; fi
         echo "ASL_IMAGE_$(upper "$s")=$(image_repo "$s")@$digest" >> "$2.new"
     done
     mv "$2.new" "$2"
+}
+
+# Makes plain `docker compose` commands use the images of <pins> too.
+write_override() {
+    local file=docker-compose.override.yml mark='# Written by scripts/update.sh, do not edit.' s
+    if [ -f "$file" ] && [ "$(head -1 "$file")" != "$mark" ]; then return 0; fi
+    {
+        echo "$mark"
+        echo '# Delete it to build your own images with `docker compose up -d --build`.'
+        echo 'services:'
+        for s in $SERVICES; do
+            printf '  %s:\n    image: %s\n    build: !reset null\n' "$s" "$(sed -n "s/^ASL_IMAGE_$(upper "$s")=//p" "$1")"
+        done
+    } > "$STATE/override"
+    mv "$STATE/override" "$file"
 }
 
 roll_back() {
@@ -207,6 +242,7 @@ roll_back() {
     back=$(commit_of "$STATE/good")
     git checkout -q --detach "$back"
     cp "$STATE/good" "$STATE/target"
+    write_override "$STATE/target"
     for s in $SERVICES; do
         if changed "$STATE/target" "$s" && ! start "$STATE/target" "$s"; then
             notify "versie $(name_of "$bad") ging fout ($failed) en terugzetten lukte niet voor $s. Kijk hier zelf naar."
@@ -218,7 +254,7 @@ roll_back() {
 }
 
 main() {
-    local mode=${1:-} target s todo='' waiting='' done_now='' backup tries output now
+    local mode=${1:-} target s todo='' waiting='' done_now='' backup output now
     case "$mode" in '' | --now | --check) ;; *) sed -n '2,10p' "$0" | sed 's/^# \{0,1\}//'; exit 2 ;; esac
     # cron has a short PATH; Docker Desktop and Homebrew live here.
     export PATH="$PATH:/usr/local/bin:/opt/homebrew/bin"
@@ -255,6 +291,7 @@ main() {
         git checkout -q --detach "$target"
         mv "$STATE/target.next" "$STATE/target"
     fi
+    write_override "$STATE/target"
 
     for s in $SERVICES; do
         if changed "$STATE/target" "$s"; then todo="$todo $s"; fi
@@ -266,11 +303,7 @@ main() {
         for s in $todo; do
             if [ "$mode" != --now ] && [ -n "$(container "$STATE/target" "$s")" ]; then
                 if [ "$s" = recorder ] && ! in_recorder_window; then waiting="$waiting $s"; continue; fi
-                if [ "$s" = worker ]; then
-                    tries=0
-                    while worker_busy "$STATE/target" && [ $tries -lt 24 ]; do sleep 5; tries=$((tries + 1)); done
-                    if [ $tries = 24 ]; then waiting="$waiting $s"; continue; fi
-                fi
+                if [ "$s" = worker ] && ! worker_idle "$STATE/target"; then waiting="$waiting $s"; continue; fi
             fi
             if [ -z "$done_now" ]; then
                 backup=$(backup_db "$STATE/target") || { notify "geen update: de kopie van de database mislukte."; exit 1; }
