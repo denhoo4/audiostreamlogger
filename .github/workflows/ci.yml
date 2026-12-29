@@ -83,3 +83,8 @@ jobs:
             || { echo '::error::worker tests were skipped inside the worker image'; exit 1; }
       - name: Start the whole stack and check it
         run: bash scripts/ci-smoke.sh
+      - name: Start the development stack of scripts/dev.sh
+        run: |
+          bash scripts/dev.sh up
+          bash scripts/dev.sh test recorder
+          bash scripts/dev.sh reset
