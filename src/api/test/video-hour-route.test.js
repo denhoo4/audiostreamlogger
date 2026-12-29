@@ -81,7 +81,7 @@ test('final mp4 hour: url, file and ext follow the real file', async () => {
 test('mixed history: an .mkv hour and an .mp4 hour of one folder each return their own file', async () => {
     fs.writeFileSync(path.join(videoDir, 'vis', 'vis-2026-10-23-13.mkv'), 'x');
     fs.writeFileSync(path.join(videoDir, 'vis', 'vis-2026-10-23-14.mp4'), 'x');
-    const ins = db.prepare("INSERT INTO recordings (stream_folder,date,hour,file_path,status,segment_count,media_type) VALUES ('vis','2026-10-23',?,?,'complete',1,'video')");
+    const ins = db.prepare("INSERT INTO recordings (stream_folder,date,hour,file_path,status,segment_count,duration_seconds,media_type) VALUES ('vis','2026-10-23',?,?,'complete',1,3600,'video')");
     ins.run('13', path.join(videoDir, 'vis', 'vis-2026-10-23-13.mkv'));
     ins.run('14', path.join(videoDir, 'vis', 'vis-2026-10-23-14.mp4'));
     const a = (await get('folder=vis&date=2026-10-23&hour=13')).body;
@@ -101,6 +101,14 @@ test('an mp4 hour that is still recording or has unmerged parts is not final', a
     db.exec('DELETE FROM recordings');
     addRow('vis-2026-10-23-14.mp4', { status: 'partial', segment_count: 2 });
     assert.strictEqual((await get(Q)).body.final, false);
+});
+test('a complete hour the worker has not processed yet is available but not final', async () => {
+    fs.writeFileSync(path.join(videoDir, 'vis', 'vis-2026-10-23-14.mp4'), 'x');
+    addRow('vis-2026-10-23-14.mp4', { duration_seconds: null, av_offset_ms: null });
+    const waiting = (await get(Q)).body;
+    assert.deepStrictEqual([waiting.available, waiting.final, waiting.status], [true, false, 'complete']);
+    db.exec('UPDATE recordings SET duration_seconds = 3600.08, av_offset_ms = 0');
+    assert.strictEqual((await get(Q)).body.final, true);
 });
 test('a .ts file, a recording hour, and unmerged parts are available but not final', async () => {
     fs.writeFileSync(path.join(videoDir, 'vis', 'vis-2026-10-23-14.ts'), 'x');

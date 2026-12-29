@@ -184,6 +184,9 @@ content type would only make the Test misleading. Workaround: use the HLS varian
       `.mkv`/`.aac` as `application/octet-stream`.
 
 ## Recently done
+- 2026-12-29: the player offers the video of an hour only after `videofinalize` has
+  processed it. Before, the hour counted as final when the capture ended, so for about
+  20 to 35 minutes the browser got a fragmented MP4 without an index.
 - 2026-12-28: documentation pass. Closed after checking the production database
   (hours of 2026-12-26 to 28):
   - Item 2, stale `recording` rows: none left, only the current hour has them.

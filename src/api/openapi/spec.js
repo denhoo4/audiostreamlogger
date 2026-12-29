@@ -576,7 +576,8 @@ function buildOpenApiDocument() {
             200: {
                 description:
                     'available=false when the hour has no video file; final=false while the file is still being ' +
-                    'recorded, a .ts file or unmerged parts (the player disables the video switch). ' +
+                    'recorded, not yet processed by the videofinalize job, a .ts file or unmerged parts ' +
+                    '(the player disables the video switch). ' +
                     'av_offset_ms is the start of the audio in the video file: video position = audio position + av_offset_ms/1000.',
                 content: json(
                     z.object({

@@ -327,7 +327,9 @@ one product: same containers, same SQLite database, same UI.
 - **nginx.** `/video/` is served from the read-only `./video` mount with Range
   support and the same `auth_request` as `/audio/`.
 - **Player.** A Mantine switch (Audio / Video) sits above the waveform; the Video
-  option is enabled when `GET /api/video/hour` says the hour is final. A Load click
+  option is enabled when `GET /api/video/hour` says the hour is final:
+  the capture has ended, there is one file, and `videofinalize` has measured its
+  duration (before that the MP4 is still fragmented and has no index). A Load click
   re-arms a default: once the video info of that load says final, the player
   switches to video itself (paused at 0, the waveform audio stays loaded and muted).
   Only Load does this; the 30 s re-poll that finalises an already loaded hour just

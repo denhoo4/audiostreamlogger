@@ -117,8 +117,13 @@ router.get('/hour', requireUser, (req, res) => {
             return res.json(notAvailable);
         }
         const ext = file.slice(file.lastIndexOf('.') + 1);
+        // The recorder marks the row 'complete' when the capture ends, but the file is
+        // then still a fragmented MP4 without an index, which a browser can hardly
+        // open or seek. Only the videofinalize job measures the duration of a video
+        // row, after its remux, so a missing duration means "not processed yet".
+        const processed = row.duration_seconds !== null && row.duration_seconds !== undefined;
         const final =
-            FINAL_EXTS.has(ext) && row.status !== 'recording' && (row.segment_count || 1) <= 1;
+            processed && FINAL_EXTS.has(ext) && row.status !== 'recording' && (row.segment_count || 1) <= 1;
         let size = row.size_bytes;
         try {
             size = fs.statSync(path.join(base, folder, file)).size;
