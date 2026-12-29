@@ -1,5 +1,5 @@
 # Runs the images of the newest release. ASL_VERSION in .env picks another one: a
-# version such as 1.2.0, or `edge` for what is on main. To run your own changes
+# version such as 1.2.0, `beta` for test versions, or `edge` for what is on main. To run your own changes
 # instead, build them: docker compose up -d --build
 services:
   recorder:

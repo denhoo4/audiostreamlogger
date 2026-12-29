@@ -3,16 +3,19 @@ name: Release
 # Gives the images of a commit on main a version number. Nothing is built again: a
 # release is exactly what `edge` already was.
 #
-#   1. Run this workflow with the new version, for example 1.2.0.
+#   1. Run this workflow with the new version: 1.2.0-beta.1 for a test version, 1.2.0
+#      for a stable one. A stable version is exactly the code of its last beta.
+#      scripts/release-plan.sh has the rules.
 #   2. It installs that version from an empty directory, and upgrades the previous
-#      release to it, on Intel/AMD and ARM.
-#   3. The last job waits for approval in the environment `release`. After that the
-#      images get their version tags and `latest`, and the GitHub release appears.
+#      versions to it, on Intel/AMD and ARM.
+#   3. A stable version waits for approval in the environment `release`. A beta does not.
+#   4. The images get their tags, and the version appears on GitHub: a beta as
+#      pre-release, with the image tag `beta`; a stable one with `latest`.
 on:
   workflow_dispatch:
     inputs:
       version:
-        description: Version, for example 1.2.0
+        description: Version, for example 1.2.0-beta.1 or 1.2.0
         required: true
 
 concurrency:
@@ -29,33 +32,28 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 5
     outputs:
-      previous: ${{ steps.check.outputs.previous }}
+      channel: ${{ steps.plan.outputs.channel }}
+      commit: ${{ steps.plan.outputs.commit }}
+      tags: ${{ steps.plan.outputs.tags }}
+      previous: ${{ steps.plan.outputs.previous }}
     steps:
       - uses: actions/checkout@v7
         with:
           fetch-depth: 0
       - name: Check the version and the images
-        id: check
+        id: plan
         env:
           VERSION: ${{ inputs.version }}
         run: |
           set -euo pipefail
-          fail() { echo "::error::$1"; exit 1; }
-          [[ "$VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || fail "use a version such as 1.2.0"
-          previous=$(git tag -l 'v[0-9]*' --sort=-v:refname | sed -n '1s/^v//p')
-          if [ -n "$previous" ]; then
-            [ "$previous" != "$VERSION" ] && [ "$(printf '%s\n' "$previous" "$VERSION" | sort -V | tail -1)" = "$VERSION" ] \
-              || fail "$VERSION is not higher than the last release, $previous"
-          fi
+          bash scripts/release-plan.sh "$VERSION" | tee /tmp/plan
+          cat /tmp/plan >> "$GITHUB_OUTPUT"
+          commit=$(sed -n 's/^commit=//p' /tmp/plan)
           for s in api worker recorder frontend; do
-            docker buildx imagetools inspect "ghcr.io/${GITHUB_REPOSITORY,,}-$s:sha-${GITHUB_SHA::12}" >/dev/null \
-              || fail "the images of this commit are not published yet; wait for Publish images"
+            docker buildx imagetools inspect "ghcr.io/${GITHUB_REPOSITORY,,}-$s:sha-${commit::12}" >/dev/null \
+              || { echo "::error::the images of ${commit::7} are not published yet; wait for Publish images"; exit 1; }
           done
-          echo "previous=$previous" >> "$GITHUB_OUTPUT"
-          {
-            echo "## $VERSION (previous: ${previous:-none})"
-            git log --first-parent --format='- %b' ${previous:+"v$previous.."}HEAD | grep -E '^- .' | head -50 || true
-          } >> "$GITHUB_STEP_SUMMARY"
+          { echo "## $VERSION"; echo '```'; cat /tmp/plan; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
 
   test:
     name: test (${{ matrix.arch }})
@@ -66,21 +64,23 @@ jobs:
       matrix:
         arch: [amd64, arm64]
     env:
+      COMMIT: ${{ needs.prepare.outputs.commit }}
       PREVIOUS: ${{ needs.prepare.outputs.previous }}
     steps:
       - uses: actions/checkout@v7
         with:
           fetch-depth: 0
+          ref: ${{ needs.prepare.outputs.commit }}
       - name: Install in an empty directory
-        run: bash scripts/ci-install.sh "sha-${GITHUB_SHA::12}"
-      - name: Upgrade the previous release
-        if: needs.prepare.outputs.previous != ''
-        run: bash scripts/ci-install.sh "sha-${GITHUB_SHA::12}" "$PREVIOUS"
+        run: bash scripts/ci-install.sh "sha-${COMMIT::12}"
+      - name: Upgrade the previous versions
+        run: |
+          for old in $PREVIOUS; do bash scripts/ci-install.sh "sha-${COMMIT::12}" "$old"; done
 
   release:
     name: release
-    needs: test
-    environment: release
+    needs: [prepare, test]
+    environment: ${{ needs.prepare.outputs.channel }}
     runs-on: ubuntu-latest
     timeout-minutes: 10
     permissions:
@@ -88,12 +88,20 @@ jobs:
       packages: write
     env:
       VERSION: ${{ inputs.version }}
+      CHANNEL: ${{ needs.prepare.outputs.channel }}
+      COMMIT: ${{ needs.prepare.outputs.commit }}
+      TAGS: ${{ needs.prepare.outputs.tags }}
       GH_TOKEN: ${{ github.token }}
     steps:
       - uses: actions/checkout@v7
+        with:
+          ref: ${{ needs.prepare.outputs.commit }}
       - name: Log in to the registry
         run: echo "${{ github.token }}" | docker login ghcr.io -u "${{ github.actor }}" --password-stdin
-      - name: Give the images their version
-        run: bash scripts/image-tag.sh "$VERSION" "${VERSION%.*}" latest
+      - name: Tag the images
+        run: bash scripts/image-tag.sh $TAGS
       - name: Create the GitHub release
-        run: gh release create "v$VERSION" docker-compose.yml --target "$GITHUB_SHA" --title "$VERSION" --generate-notes
+        run: |
+          kind=--latest
+          if [ "$CHANNEL" = beta ]; then kind=--prerelease; fi
+          gh release create "v$VERSION" docker-compose.yml --target "$COMMIT" --title "$VERSION" --generate-notes "$kind"
