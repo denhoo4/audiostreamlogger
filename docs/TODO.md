@@ -263,6 +263,10 @@ content type would only make the Test misleading. Workaround: use the HLS varian
       `.mkv`/`.aac` as `application/octet-stream`.
 
 ## Recently done
+- 2026-12-29: `videofinalize` no longer rewrites a video hour. It adds the index to the
+  recorder's file in place, and `.aac` hours are measured and trimmed by their frame
+  headers. With 11 video streams the hourly jobs took about 64 minutes on an HDD. See
+  *Indexing in place* in ARCHITECTURE.
 - 2026-12-29: StuBru lost about 3 minutes of audio in every hour. Its HLS segments carry
   an extra stream of an unknown type, so ffmpeg kept analysing for about 9 minutes before
   it created the file. A source that `detectSource` cannot identify in 8 s is now recorded

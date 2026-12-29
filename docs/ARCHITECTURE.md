@@ -110,14 +110,15 @@ across all types:
   process may still be writing (the current hour, and the previous hour until
   hour end + overlap + 60 s; the browser decodes the live hour client-side, see
   the peak-file model below). Per file it probes the duration once, **trims** a
-  file longer than `KEEP_MINUTES` + 2 s back to `KEEP_MINUTES` (stream copy via
-  a `.trim-tmp-*` file and a rename; FLAC is re-encoded losslessly so its header
+  file longer than `KEEP_MINUTES` + 2 s back to `KEEP_MINUTES` (a clean
+  raw `.aac` is truncated at a frame border, which writes nothing; otherwise a stream
+  copy via a `.trim-tmp-*` file and a rename; FLAC is re-encoded losslessly so its header
   length is right; a shorter file is never touched or padded), and then
   generates the `audiowaveform` peak file from the trimmed file, so the stored
   duration and the waveform both describe 60 minutes. Existing recordings keep
   their row duration and are not re-probed. A failed trim keeps the original and
-  is retried at the next run. Until the trim (about :05) an hour file is ~5% larger
-  and needs one temporary extra copy on disk.
+  is retried at the next run. Until the trim (about :05) an hour file is ~5% larger;
+  a trim by stream copy needs one temporary extra copy on disk.
 - **videofinalize** — merges, trims and finalises video hours (see *Video logger*).
 - **reconcile** — a two-way disk↔DB sync: inserts missing `recordings` rows, removes
   orphans, and fixes drifted status/segment counts (a folded hour is always
@@ -136,8 +137,10 @@ and **only for new or changed rows**: a `recordings` row is ffprobed only when
 its duration/size is missing or the file's size/mtime changed, and metadata is
 written in batches of 25 short transactions, so the hourly job takes about a
 second instead of minutes. Raw ADTS `.aac` has no container duration, so its
-length is the decoded frame count (`nb_read_frames` × 1024 samples, 2048 for
-HE-AAC) divided by the sample rate; mp3/opus/flac use ffprobe's
+length is the frame count × 1024 samples divided by the sample rate, read from the
+frame headers in one pass (`handlers/adts.js`). A file that is not one clean row of
+frames falls back to the decoded frame count of ffprobe (`nb_read_frames` × 1024,
+2048 for HE-AAC); mp3/opus/flac use ffprobe's
 `format=duration`. A one-off `handlers/aac-duration-backfill.js` can re-measure
 old implausible `.aac` rows.
 
@@ -282,8 +285,8 @@ one product: same containers, same SQLite database, same UI.
   the audio track, copied sample-exact from the same ffmpeg run (two outputs, one
   input, `-c copy`, `-map_metadata 0`, `-fflags +bitexact`). Container design: the
   recorder writes **fragmented MP4** (`+frag_keyframe+empty_moov+delay_moov+default_base_moof`),
-  so a killed ffmpeg leaves a readable file; the worker's finalise pass outputs a
-  **faststart MP4**. When the codecs cannot be muxed into MP4 the recorder and worker
+  so a killed ffmpeg leaves a readable file; the worker's finalise pass makes it a
+  **regular MP4** with one index (see *Indexing in place*). When the codecs cannot be muxed into MP4 the recorder and worker
   fall back to **MKV**. History may mix `.mkv` and `.mp4` hours; an existing `.mkv`
   is never converted. MP4 plays on phones, which was the reason for the switch
   (the earlier MKV decision is in [VIDEO-LOGGER-SPIKE.md](VIDEO-LOGGER-SPIKE.md)).
@@ -309,6 +312,19 @@ one product: same containers, same SQLite database, same UI.
   `.partN` files when codec, size and audio layout match (otherwise the parts
   stay and the run says so), measures `av_offset_ms`, writes width, height, codec
   and duration to the row, and restores a missing audio companion from the video.
+  **Indexing in place** (`handlers/mp4-index.js`): a single fragmented `.mp4` is not
+  rewritten. The media bytes already are in their final order, so the job reads the
+  `moof` boxes, drops the fragments after the cut, appends one `moov` that points at
+  the samples where they are, and turns the old `moov` at the start into the header of
+  one `mdat` around all fragments. This costs a few MB of writes per hour instead of a
+  full read and write of 1 to 3 GB, which an HDD cannot do for many streams within the
+  hour. The steps are ordered and fsynced so that the file is readable after a stop at
+  any point, and the next run finishes it. The result is probed; when that fails, or
+  the layout is not the recorder's, the change is undone and ffmpeg remuxes the file
+  as before (`moov` first). Merged parts, `.ts` and `.mkv` hours always take the ffmpeg
+  route. With an in-place file the `moov` is at the end, so a player needs one extra
+  Range request before it starts. A worker from before this change sees such a file as
+  unfinished and remuxes it once: after a rollback expect one slow run per stored hour.
   Cuts land on keyframes (GOP about 1.9 s on 3FM), so an hour may be a few seconds
   longer or shorter than 60 minutes. A legacy `.ts` becomes `.mp4` when the codecs
   allow it, else `.mkv`.

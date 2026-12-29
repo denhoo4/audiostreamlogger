@@ -390,7 +390,7 @@ await metadataDone;
 
 // ---------- verification per stream
 const report = {};
-function moov(abs) { const b = boxes(abs); return { boxes: b, faststart: b.findIndex((x) => x.startsWith('moov')) >= 0 && b.findIndex((x) => x.startsWith('moov')) < b.findIndex((x) => x.startsWith('mdat')), fragmented: b.some((x) => x.startsWith('moof')) }; }
+function moov(abs) { const b = boxes(abs); return { boxes: b, indexed: b.filter((x) => x.startsWith('moov')).length === 1 && b.some((x) => x.startsWith('mdat')), fragmented: b.some((x) => x.startsWith('moof')) }; }
 async function verifyStream(folder, { expectExt, label, keepCut }) {
     section(`verify ${folder} (${label})`);
     const vfiles = listDir(vdir(folder));
@@ -411,7 +411,7 @@ async function verifyStream(folder, { expectExt, label, keepCut }) {
         const m = moov(path.join(vdir(folder), file));
         r.boxes = m.boxes;
         info(`top-level boxes: ${m.boxes.join(', ')}`);
-        check(m.faststart && !m.fragmented, `${folder}: final MP4 is faststart (moov before mdat) and not fragmented`);
+        check(m.indexed && !m.fragmented, `${folder}: final MP4 has one index and is not fragmented`);
     }
     const errs = decodeErrors(rel);
     check(errs === '', `${folder}: ffmpeg -v error -i file -f null - : ${errs ? errs.slice(0, 300) : 'no errors'}`);
@@ -538,7 +538,7 @@ if (aState) {
     const mob = runBrowser('e2e-video-browser.mjs', { ...env, VIDEO_BROWSER_MOBILE: '1' }, 'mobile switch');
     evidence.browserMobile = mob.out.split('\n').filter((l) => /^(PASS|INFO|FAIL|NOT VERIFIED|ALL)/.test(l));
     const jobs = [
-        { name: 'final loc-h264.mp4 (faststart)', url: `/video/${A}/${aRes.file}`, expect: 'play' },
+        { name: 'final loc-h264.mp4', url: `/video/${A}/${aRes.file}`, expect: 'play' },
         { name: 'final loc-hevc.mp4', url: `/video/loc-hevc/${hRes?.file}`, expect: 'info' },
         { name: 'final loc-mpeg2.mkv', url: `/video/loc-mpeg2/${mRes?.file}`, expect: 'info' },
     ];

@@ -265,7 +265,7 @@ const finals = vfiles.filter((f) => /\.(mkv|mp4)$/.test(f));
 check(finals.length >= 1 && !vfiles.some((f) => f.endsWith('.ts')), 'final video file(s) present, no .ts left');
 const file = finals[0];
 const fileExt = path.extname(file).slice(1);
-// MP4 after finalise must be faststart (moov before mdat) and no longer fragmented (no moof).
+// MP4 after finalise must be regular: one moov (at either end), no moof at the top level.
 function topLevelBoxes(abs) {
     const fd = fs.openSync(abs, 'r');
     const size = fs.fstatSync(fd).size;
@@ -286,7 +286,7 @@ function topLevelBoxes(abs) {
 if (fileExt === 'mp4') {
     const boxes = topLevelBoxes(path.join(vdir, file));
     info(`mp4 top-level boxes: ${boxes.join(',')}`);
-    check(boxes.includes('moov') && boxes.indexOf('moov') < boxes.indexOf('mdat'), 'finalised mp4 is faststart: moov before mdat');
+    check(boxes.filter((b) => b === 'moov').length === 1 && boxes.includes('mdat'), 'finalised mp4 has one moov and an mdat');
     check(!boxes.includes('moof'), 'finalised mp4 is no longer fragmented (no moof)');
     evidence.mp4Boxes = boxes;
 }
