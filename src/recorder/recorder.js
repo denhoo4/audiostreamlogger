@@ -9,7 +9,7 @@ const { reapRemoved } = require('./reap-removed');
 const { isValidFolder, isContainedPath } = require('./folder-utils');
 const recordingsDb = require('./recordings-db');
 const { resolveEncoding, outputOptionsFor, copyOutputOptions } = require('./encoding');
-const { detectSource, isCopyEligible } = require('./detect-source');
+const { detectSource, isCopyEligible, probeInputOptions } = require('./detect-source');
 const { decideStart, scanHour, isStaleEntry, otherKindHasHour, freshItem } = require('./supervise');
 const { cleanupEmptyAttempt } = require('./cleanup-attempt');
 const { bootCleanupAll } = require('./boot-cleanup');
@@ -116,8 +116,13 @@ function spawnFfmpeg(item, outPath, durationSeconds, detected) {
     if (copy) {
         log.info(`recorder: source for ${name} (folder ${folder}) matches configured ${enc.codec} (container ${detected.formatName}); stream-copying without re-encode.`);
     }
+    const probeOptions = probeInputOptions(detected);
+    if (probeOptions.length > 0) {
+        log.info(`recorder: source for ${name} (folder ${folder}) was not identified in time; recording with a bounded probe.`);
+    }
     let command = ffmpeg()
         .input(url)
+        .inputOptions(probeOptions)
         .inputOptions('-rw_timeout', String(INPUT_STALL_TIMEOUT_US))
         .inputOptions('-user_agent', `'${name} Logger'`)
         .duration(durationSeconds);

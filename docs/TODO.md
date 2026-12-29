@@ -184,6 +184,11 @@ content type would only make the Test misleading. Workaround: use the HLS varian
       `.mkv`/`.aac` as `application/octet-stream`.
 
 ## Recently done
+- 2026-12-29: StuBru lost about 3 minutes of audio in every hour. Its HLS segments carry
+  an extra stream of an unknown type, so ffmpeg kept analysing for about 9 minutes before
+  it created the file. A source that `detectSource` cannot identify in 8 s is now recorded
+  with `-probesize 200000`; the ffmpeg command of all other sources is unchanged. The
+  63/60 overlap had hidden the loss (the item 3 hours of ~57 min were this).
 - 2026-12-29: the player offers the video of an hour only after `videofinalize` has
   processed it. Before, the hour counted as final when the capture ended, so for about
   20 to 35 minutes the browser got a fragmented MP4 without an index.

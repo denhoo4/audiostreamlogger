@@ -3,6 +3,7 @@ const assert = require('node:assert');
 const {
     detectSource,
     isCopyEligible,
+    probeInputOptions,
     parseFfprobeJson,
 } = require('./detect-source');
 
@@ -131,4 +132,14 @@ test('isCopyEligible: null detected / missing input is NOT copy-eligible', () =>
     assert.strictEqual(isCopyEligible('aac', undefined), false);
     assert.strictEqual(isCopyEligible(null, { codec: 'aac', formatName: 'adts' }), false);
     assert.strictEqual(isCopyEligible('aac', { codec: 'aac', formatName: null }), false);
+});
+
+test('probeInputOptions: an identified source keeps the ffmpeg defaults', () => {
+    assert.deepStrictEqual(probeInputOptions({ codec: 'aac', formatName: 'hls' }), []);
+    assert.deepStrictEqual(probeInputOptions({ codec: 'mp3', formatName: null }), []);
+});
+
+test('probeInputOptions: a source that was not identified in time gets a bounded probe', () => {
+    assert.deepStrictEqual(probeInputOptions(null), ['-probesize', '200000']);
+    assert.deepStrictEqual(probeInputOptions(undefined), ['-probesize', '200000']);
 });

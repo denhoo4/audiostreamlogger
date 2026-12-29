@@ -31,6 +31,25 @@ const COPY_ELIGIBLE = {
     aac: new Set(['aac', 'adts']),
 };
 
+// ffmpeg reads up to 5 MB (its default probesize) while any stream in the input is
+// still unidentified. An audio-only HLS source with an extra data stream of an
+// unknown type (StuBru, 128 kbps) never satisfies it, so ffmpeg created the output
+// file about 9 minutes late and lost about 3 minutes of audio per recording.
+// About 12 s of 128 kbps audio is plenty to identify the codec.
+const BOUNDED_PROBE_BYTES = 200 * 1000;
+
+/**
+ * ffmpeg INPUT options that bound the source analysis, or [] to keep ffmpeg's
+ * defaults. Only a source that detectSource could not identify in time gets the
+ * bound; for every other source the command stays as it was.
+ *
+ * @param {{codec:string, formatName:string|null}|null|undefined} detected
+ * @returns {string[]}
+ */
+function probeInputOptions(detected) {
+    return detected ? [] : ['-probesize', String(BOUNDED_PROBE_BYTES)];
+}
+
 /** Split an ffprobe format_name into lowercased, trimmed, non-empty tokens. */
 function formatTokens(formatName) {
     if (typeof formatName !== 'string') {
@@ -168,6 +187,7 @@ async function detectSource(url, { runFfprobe = defaultRunFfprobe } = {}) {
 module.exports = {
     detectSource,
     isCopyEligible,
+    probeInputOptions,
     parseFfprobeJson,
     defaultRunFfprobe,
     COPY_ELIGIBLE,
