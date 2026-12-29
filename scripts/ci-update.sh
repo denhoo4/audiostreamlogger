@@ -126,6 +126,33 @@ ok "the recorder waits for its window"
 update --now
 [ "$(id recorder)" != "$recorder" ] || fail "--now did not replace the recorder"
 ok "--now replaces the recorder"
+
+# The handover, with a moment close by instead of the start of the next hour.
+export HANDOVER_TEST_SECONDS=45
+recorder=$(id recorder)
+publish recorder 'LABEL test=handover'
+update
+[ "$(id recorder | wc -l)" = 1 ] || fail "there is not exactly one recorder after the handover"
+[ "$(id recorder)" != "$recorder" ] || fail "the handover did not replace the recorder"
+ok "a new recorder took over from the running one"
+recorder=$(id recorder)
+publish recorder 'CMD ["node", "-e", "process.exit(1)"]'
+if update; then fail "a recorder that does not start was reported as fine"; fi
+[ "$(id recorder)" = "$recorder" ] || fail "a recorder that does not start replaced the running one"
+[ "$(docker inspect -f '{{.RestartCount}}' "$recorder")" = 0 ] || fail "the running recorder was restarted"
+ok "the running recorder stays when the new one does not start"
+publish recorder 'LABEL test=interrupted'
+(cd "$ROOT/install" && exec scripts/update.sh) & pid=$!
+for _ in $(seq 30); do [ "$(id recorder | wc -l)" = 2 ] && break; sleep 1; done
+[ "$(id recorder | wc -l)" = 2 ] || fail "the new recorder does not run next to the old one"
+kill -9 "$pid"; wait "$pid" 2>/dev/null || true
+rmdir "$ROOT/install/.update/lock"
+update
+[ "$(id recorder | wc -l)" = 1 ] || fail "an interrupted handover left two recorders"
+[ "$(id recorder)" != "$recorder" ] || fail "the update after an interrupted handover did not finish"
+ok "an interrupted handover is cleaned up"
+unset HANDOVER_TEST_SECONDS
+
 all() { id api; id recorder; id worker; id frontend; }
 before=$(all)
 (cd "$ROOT/install" && docker compose up -d --remove-orphans 2>/dev/null)

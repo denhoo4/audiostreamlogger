@@ -93,8 +93,8 @@ the recording of the current hour is cut, so do it just after the hour. Copy
 `data/app.db` first if you want to be able to go back.
 
 In a clone, `scripts/update.sh` does all of that by itself: it follows the releases,
-copies the database, replaces the recorder only at a quiet moment and puts the old
-version back when the new one does not work. Run it every five minutes from cron; the
+copies the database, lets a new recorder take over at the start of an hour without
+cutting a recording, and puts the old version back when the new one does not work. Run it every five minutes from cron; the
 top of the script lists the settings.
 
 To run your own changes, see [CONTRIBUTING.md](CONTRIBUTING.md), or build the images in
@@ -126,8 +126,8 @@ front of the `frontend` port, set `COOKIE_SECURE=true`, and set
 Manager). Keep proxy caching of assets off: audio and video are login-gated. Disk use
 depends on the number of streams, their codecs and the retention window;
 Settings -> Recordings & health shows a storage estimate. Recreating the
-recorder container cuts the current hour, so redeploy it only when its source
-changed: see the selective-restart snippet in [docs/HANDOVER.md](docs/HANDOVER.md).
+recorder container by hand cuts the current hour, so redeploy it only when its source
+changed, or let `scripts/update.sh` do it without a gap: see the selective-restart snippet in [docs/HANDOVER.md](docs/HANDOVER.md).
 
 ## Adding streams
 

@@ -5,6 +5,7 @@ const os = require('node:os');
 const path = require('node:path');
 const { EventEmitter } = require('node:events');
 const { createVideoRecorder, parseVideoTestSecs, redact } = require('./video-recorder');
+const { currentHourStamp } = require('./time-helpers');
 
 const SECRET = 'https://cdn.example.test/live/master.m3u8?token=SECRET123';
 const DETECTED = { videoCodec: 'h264', width: 1920, height: 1080, audioCodec: 'aac', audioExt: 'aac' };
@@ -351,4 +352,26 @@ test('mkv fallback: mpeg2video/ac3 source still writes .mkv with the old options
     assert.ok(calls.some((c) => c[0] === 'output' && c[1].endsWith('3fm-2026-10-23-14.mkv')));
     assert.deepStrictEqual(calls.find((c) => c[0] === 'outputOptions')[1], ['-c', 'copy', '-map_metadata', '0', '-fflags', '+bitexact']);
     assert.deepStrictEqual(t.db.find((r) => r[0] === 'start'), ['start', '3fm', '2026-10-23-14', 'mkv']);
+});
+
+test('starts nothing while another recorder does this hour, also when that changes during the probe', async () => {
+    let mine = false;
+    const t = setup({ mayStart: () => mine, detectVideo: async () => { mine = false; return DETECTED; } });
+    await t.rec.startIfIdle(ITEM);
+    assert.strictEqual(t.running.size, 0);
+    mine = true;
+    await t.rec.startIfIdle(ITEM);
+    assert.deepStrictEqual([t.cmds.length, t.running.size, t.db.length], [0, 0, 0]);
+});
+
+test('the recorder that is finishing leaves the previous hour running', async () => {
+    const t = setup({ mayStart: () => false });
+    const command = new FakeCommand();
+    // Whether its window has passed is judged by the real clock, so use the real hour.
+    const entry = { command, intentionalStop: false, stamp: currentHourStamp(new Date()) };
+    t.running.set('3fm', entry);
+    await t.rec.startIfIdle(ITEM);
+    assert.strictEqual(t.tails.get('3fm'), entry);
+    assert.strictEqual(command.killed, null);
+    assert.strictEqual(t.cmds.length, 0);
 });
