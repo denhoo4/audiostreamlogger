@@ -167,6 +167,11 @@ function assertRegularMp4(f, label) {
 }
 const dummyNext = (dir, hour) => fs.writeFileSync(path.join(dir, `tv-2026-10-23-${hour}.mkv`), 'next hour exists');
 const duration = (f) => Number(probe(f, 'format=duration').format.duration);
+/** Real length of a raw .aac: its header has none, and ffprobe only estimates one from the bitrate (0.6 s off in a minute). */
+function aacDuration(f) {
+    const s = JSON.parse(execFileSync('ffprobe', ['-v', 'error', '-count_packets', '-show_entries', 'stream=nb_read_packets,sample_rate', '-of', 'json', f]).toString()).streams[0];
+    return (Number(s.nb_read_packets) * 1024) / Number(s.sample_rate);
+}
 
 test('needsFaststart tells a fragmented recorder mp4 from a faststart one', { skip }, () => {
     const dir = fs.mkdtempSync(path.join(tmp, 'frag-'));
@@ -206,7 +211,7 @@ test('a 63 s fragmented .mp4 with a timestamp jump is trimmed to ~60 s and becom
     const aac = path.join(audioDir, 'tv-audio', `tv-audio-${stamp}.aac`);
     assert.ok(fs.existsSync(aac), out);
     assert.strictEqual(decodeErrors(aac), '');
-    assert.ok(Math.abs(duration(aac) - duration(f)) < 0.6, `audio ${duration(aac)} vs video ${duration(f)}`);
+    assert.ok(Math.abs(aacDuration(aac) - duration(f)) < 0.6, `audio ${aacDuration(aac)} vs video ${duration(f)}`);
     // A second run leaves the finished file alone (idempotent).
     const before = fs.statSync(f);
     const again = await run();
