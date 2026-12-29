@@ -237,12 +237,14 @@ hand_over() {
     fi
     log "the new recorder is ready and takes over at $(date -d "@$at" +%H:%M 2>/dev/null || date -r "$at" +%H:%M)"
 
-    # Decide before the overlap ends: until then the old one can go on without a gap.
+    # When it goes wrong, the old one starts the new hour late and the worker cuts the
+    # overlap off, so decide soon: at once when nothing is written, and otherwise after
+    # the time that a slow video stream needs.
     while [ "$(date +%s)" -lt $((at + 60)) ]; do sleep 5; done
     while :; do
         after=$(written "$new") || after='0 0'
         if enough "$before" "$after" && handover "$1" "process.exit(r && r.to === '$to' && alive('$to') ? 0 : 1)"; then break; fi
-        if [ "$(date +%s)" -ge $((at + 140)) ]; then
+        if [ "$(date +%s)" -ge $((at + 140)) ] || { [ "$after" = '0 0' ] && [ "$before" != '0 0' ]; }; then
             log "the new recorder does not record well (audio and video streams before: $before, now: $after)"
             undo_hand_over "$1" "$new"
             return 1

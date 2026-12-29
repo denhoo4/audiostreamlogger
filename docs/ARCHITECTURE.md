@@ -73,8 +73,9 @@ Records every configured stream with ffmpeg. The model is deliberately simple:
   ffmpeg, ffprobe, writable directories); if it does not, or if it gives no sign of life
   for 45 s, the old one records on, also after the hour. A minute after the hour
   `update.sh` also checks that files of the new hour are growing for at least half of the
-  audio and half of the video streams. If not, before the overlap ends, it removes the
-  new recorder and the old one takes the hour back. Only the recorder that has to record
+  audio and half of the video streams. If nothing is written at all, or still too little
+  after 2 minutes and 20 seconds, it removes the new recorder and the old one takes the
+  hour back. That hour then misses its first 1 to 2.5 minutes. Only the recorder that has to record
   writes `recorder_last_heartbeat` and `streams.resolver_state`. With
   `RECORD_MINUTES=60` there is no overlap, so the normal small gap at the hour stays.
   A recorder without `handover.js` (1.0.2 and older) is still replaced a few minutes
