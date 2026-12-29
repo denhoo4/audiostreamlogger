@@ -1,0 +1,99 @@
+name: Release
+
+# Gives the images of a commit on main a version number. Nothing is built again: a
+# release is exactly what `edge` already was.
+#
+#   1. Run this workflow with the new version, for example 1.2.0.
+#   2. It installs that version from an empty directory, and upgrades the previous
+#      release to it, on Intel/AMD and ARM.
+#   3. The last job waits for approval in the environment `release`. After that the
+#      images get their version tags and `latest`, and the GitHub release appears.
+on:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: Version, for example 1.2.0
+        required: true
+
+concurrency:
+  group: release
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+jobs:
+  prepare:
+    name: prepare
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      previous: ${{ steps.check.outputs.previous }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+      - name: Check the version and the images
+        id: check
+        env:
+          VERSION: ${{ inputs.version }}
+        run: |
+          set -euo pipefail
+          fail() { echo "::error::$1"; exit 1; }
+          [[ "$VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || fail "use a version such as 1.2.0"
+          previous=$(git tag -l 'v[0-9]*' --sort=-v:refname | sed -n '1s/^v//p')
+          if [ -n "$previous" ]; then
+            [ "$previous" != "$VERSION" ] && [ "$(printf '%s\n' "$previous" "$VERSION" | sort -V | tail -1)" = "$VERSION" ] \
+              || fail "$VERSION is not higher than the last release, $previous"
+          fi
+          for s in api worker recorder frontend; do
+            docker buildx imagetools inspect "ghcr.io/${GITHUB_REPOSITORY,,}-$s:sha-${GITHUB_SHA::12}" >/dev/null \
+              || fail "the images of this commit are not published yet; wait for Publish images"
+          done
+          echo "previous=$previous" >> "$GITHUB_OUTPUT"
+          {
+            echo "## $VERSION (previous: ${previous:-none})"
+            git log --first-parent --format='- %b' ${previous:+"v$previous.."}HEAD | grep -E '^- .' | head -50 || true
+          } >> "$GITHUB_STEP_SUMMARY"
+
+  test:
+    name: test (${{ matrix.arch }})
+    needs: prepare
+    runs-on: ${{ matrix.arch == 'arm64' && 'ubuntu-24.04-arm' || 'ubuntu-latest' }}
+    timeout-minutes: 15
+    strategy:
+      matrix:
+        arch: [amd64, arm64]
+    env:
+      PREVIOUS: ${{ needs.prepare.outputs.previous }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+      - name: Install in an empty directory
+        run: bash scripts/ci-install.sh "sha-${GITHUB_SHA::12}"
+      - name: Upgrade the previous release
+        if: needs.prepare.outputs.previous != ''
+        run: bash scripts/ci-install.sh "sha-${GITHUB_SHA::12}" "$PREVIOUS"
+
+  release:
+    name: release
+    needs: test
+    environment: release
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write
+      packages: write
+    env:
+      VERSION: ${{ inputs.version }}
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/checkout@v7
+      - name: Log in to the registry
+        run: echo "${{ github.token }}" | docker login ghcr.io -u "${{ github.actor }}" --password-stdin
+      - name: Give the images their version
+        run: bash scripts/image-tag.sh "$VERSION" "${VERSION%.*}" latest
+      - name: Create the GitHub release
+        run: gh release create "v$VERSION" docker-compose.yml --target "$GITHUB_SHA" --title "$VERSION" --generate-notes

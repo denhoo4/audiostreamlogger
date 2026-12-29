@@ -1,8 +1,10 @@
 import type { ReactNode } from "react";
-import { Box, Container, Group, Title } from "@mantine/core";
+import { Anchor, Box, Container, Group, Text, Title } from "@mantine/core";
 import type { MantineSize } from "@mantine/core";
 import { DEFAULT_APP_TITLE } from "./useAppTitle";
 import classes from "./AppLayout.module.css";
+
+const SOURCE_URL = "https://github.com/denhoo4/audiostreamlogger";
 
 /**
  * Shared layout shell for both routes (the player in App.tsx and the admin
@@ -60,6 +62,13 @@ export default function AppLayout({
       </Box>
       <Container size={size} py="lg">
         {children}
+        {/* The AGPL asks for this link. If you change the code, link to yours. */}
+        <Text component="footer" size="xs" c="dimmed" ta="center" mt="xl">
+          <Anchor href={SOURCE_URL} target="_blank" rel="noreferrer" inherit c="dimmed">
+            Source code
+          </Anchor>{" "}
+          (AGPL-3.0)
+        </Text>
       </Container>
     </Box>
   );

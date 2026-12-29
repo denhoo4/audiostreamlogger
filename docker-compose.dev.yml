@@ -9,17 +9,21 @@ x-dev-volumes: &dev-volumes
   - ./.dev/data:/usr/src/app/data
 services:
   recorder:
+    image: !reset null
     restart: "no"
     volumes: *dev-volumes
   worker:
+    image: !reset null
     restart: "no"
     volumes: *dev-volumes
   api:
+    image: !reset null
     restart: "no"
     environment:
       - ADMIN_PASSWORD=developer
     volumes: *dev-volumes
   frontend:
+    image: !reset null
     restart: "no"
     volumes:
       - ./.dev/audio:/usr/src/app/audio:ro

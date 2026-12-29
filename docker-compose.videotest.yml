@@ -12,6 +12,7 @@
 # mounted. The frontend is published on 127.0.0.1 only.
 services:
   recorder:
+    image: !reset null
     volumes:
       - ${VIDEOTEST_ROOT:-/tmp/asl-videotest}/audio:/usr/src/app/audio
       - ${VIDEOTEST_ROOT:-/tmp/asl-videotest}/video:/usr/src/app/video
@@ -25,6 +26,7 @@ services:
     extra_hosts:
       - "host.docker.internal:host-gateway"
   worker:
+    image: !reset null
     volumes:
       - ${VIDEOTEST_ROOT:-/tmp/asl-videotest}/audio:/usr/src/app/audio
       - ${VIDEOTEST_ROOT:-/tmp/asl-videotest}/video:/usr/src/app/video
@@ -36,6 +38,7 @@ services:
       # Test only: treat the current hour as finished so jobs process it now.
       - TEST_TREAT_HOURS_CLOSED=1
   api:
+    image: !reset null
     environment:
       - ADMIN_PASSWORD=${ADMIN_PASSWORD:-test-admin-password}
     volumes:
@@ -45,6 +48,7 @@ services:
     extra_hosts:
       - "host.docker.internal:host-gateway"
   frontend:
+    image: !reset null
     volumes:
       - ${VIDEOTEST_ROOT:-/tmp/asl-videotest}/audio:/usr/src/app/audio:ro
       - ${VIDEOTEST_ROOT:-/tmp/asl-videotest}/video:/usr/src/app/video:ro

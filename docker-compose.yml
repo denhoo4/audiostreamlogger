@@ -1,5 +1,9 @@
+# Runs the images of the newest release. ASL_VERSION in .env picks another one: a
+# version such as 1.2.0, or `edge` for what is on main. To run your own changes
+# instead, build them: docker compose up -d --build
 services:
   recorder:
+    image: ghcr.io/denhoo4/audiostreamlogger-recorder:${ASL_VERSION:-latest}
     build:
       context: .
       dockerfile: Dockerfile.recorder
@@ -42,6 +46,7 @@ services:
       start_period: 120s
 
   worker:
+    image: ghcr.io/denhoo4/audiostreamlogger-worker:${ASL_VERSION:-latest}
     build:
       context: .
       dockerfile: Dockerfile.worker
@@ -81,6 +86,7 @@ services:
       start_period: 30s
 
   api:
+    image: ghcr.io/denhoo4/audiostreamlogger-api:${ASL_VERSION:-latest}
     build:
       context: .
       dockerfile: Dockerfile.api
@@ -115,6 +121,7 @@ services:
       start_period: 15s
 
   frontend:
+    image: ghcr.io/denhoo4/audiostreamlogger-frontend:${ASL_VERSION:-latest}
     build:
       context: .
       dockerfile: Dockerfile.frontend
