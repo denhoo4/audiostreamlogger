@@ -1,10 +1,16 @@
 name: CI
 
-# Run on every push and pull request. The backend/frontend jobs run the exact
-# commands documented in docs/TESTING.md; docker-build catches image breakage.
+# Run on every pull request and on every push to main. The backend/frontend jobs
+# run the exact commands documented in docs/TESTING.md; the images job catches
+# image breakage, runs the ffmpeg tests and starts the whole stack once.
 on:
   push:
+    branches: [main]
   pull_request:
+
+# The jobs only read the code. Pull requests from forks get no more than this.
+permissions:
+  contents: read
 
 jobs:
   backend:
@@ -57,12 +63,23 @@ jobs:
         continue-on-error: true
         run: npm run test:coverage
 
-  docker-build:
-    name: docker-build
+  images:
+    name: images
     runs-on: ubuntu-latest
+    timeout-minutes: 20
     steps:
       - uses: actions/checkout@v7
       - name: Validate the compose file
-        run: docker compose config
+        run: docker compose config --quiet
       - name: Build all four service images
         run: docker compose build
+      # 30 worker tests need ffmpeg/audiowaveform and skip themselves in the plain
+      # Node job above. The worker image has both, so nothing may be skipped here.
+      - name: Run all worker tests in the worker image
+        shell: bash
+        run: |
+          docker compose run --rm --no-deps -T -e TZ=UTC worker npm test | tee /tmp/worker-tests.log
+          grep -qE '^(ℹ|#) skipped 0$' /tmp/worker-tests.log \
+            || { echo '::error::worker tests were skipped inside the worker image'; exit 1; }
+      - name: Start the whole stack and check it
+        run: bash scripts/ci-smoke.sh
