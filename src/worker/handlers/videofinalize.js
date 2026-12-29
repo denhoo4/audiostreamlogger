@@ -12,7 +12,7 @@
  *  - a recording longer than KEEP_MINUTES + 2 s is cut to KEEP_MINUTES, unless
  *    the keep-63 fallback applies (the next hour started but has no file);
  *  - the recorder's fragmented .mp4 is remuxed once to a regular .mp4 with
- *    +faststart (moov before mdat); a legacy .ts becomes .mp4 when every stream
+ *    the moov before the mdat (one pass, +faststart as fallback); a legacy .ts becomes .mp4 when every stream
  *    is mp4 compatible, else .mkv. A recorder .mkv (older hours, or the codec
  *    fallback) stays .mkv, and an hour that mixes .mkv with .mp4 parts becomes
  *    one .mkv (mixed history, no mp4 remux of old hours);
@@ -43,6 +43,10 @@ const { needsFaststart } = require('./mp4-layout');
 
 // Cut only above keep + this many seconds (the user accepts a few seconds either way).
 const TRIM_TOLERANCE_SECONDS = 2;
+// Room reserved for the moov of a finalised .mp4, per second of recording. Measured
+// need: about 0.9 KB/s for 50 fps h264 + aac. The unused rest stays as a free box.
+const MOOV_BYTES_PER_SECOND = 3000;
+const MOOV_MIN_BYTES = 1000000;
 const MP4_AUDIO_CODECS = new Set(['aac', 'mp3', 'ac3', 'eac3', 'opus']);
 const MP4_VIDEO_CODECS = new Set(['h264', 'hevc']);
 const AUDIO_COMPANION_EXT = { aac: '.aac', mp3: '.mp3' };
@@ -126,6 +130,24 @@ function hourHasFile(names, stamp) {
         const p = parseRecordingParts(n);
         return p !== null && p.stamp === stamp;
     });
+}
+
+/**
+ * Run an ffmpeg remux to `tmp`. An .mp4 is written in one pass with a reserved
+ * moov, which halves the disk writes of +faststart; when that fails (for example
+ * a reservation that is too small) the +faststart variant is tried once.
+ */
+async function remux(exec, buildArgs, tmp, { container, seconds, cut }) {
+    if (container === 'mp4' && seconds) {
+        const moovSize = Math.max(MOOV_MIN_BYTES, Math.ceil(seconds * MOOV_BYTES_PER_SECOND));
+        try {
+            await exec('ffmpeg', buildArgs({ keepSeconds: cut, container, moovSize }));
+            return;
+        } catch {
+            fs.rmSync(tmp, { force: true });
+        }
+    }
+    await exec('ffmpeg', buildArgs({ keepSeconds: cut, container }));
 }
 
 async function finalizeHour(ctx, folder, stamp, files, names) {
@@ -239,12 +261,10 @@ async function finalizeHour(ctx, folder, stamp, files, names) {
                     .map((p) => `file '${p.replace(/'/g, "'\\''")}'`)
                     .join('\n');
                 fs.writeFileSync(listPath, `${list}\n`);
-                await exec('ffmpeg', ffmpegConcatArgs(listPath, tmp, { keepSeconds: cut, container }));
+                await remux(exec, (o) => ffmpegConcatArgs(listPath, tmp, o), tmp, { container, seconds: cut ?? sumDuration, cut });
             } else {
-                await exec(
-                    'ffmpeg',
-                    ffmpegVideoFinalizeArgs(path.join(folderPath, sources[0].name), tmp, { keepSeconds: cut, container })
-                );
+                const src = path.join(folderPath, sources[0].name);
+                await remux(exec, (o) => ffmpegVideoFinalizeArgs(src, tmp, o), tmp, { container, seconds: cut ?? sumDuration, cut });
             }
             if (!fs.existsSync(tmp) || fs.statSync(tmp).size === 0) {
                 throw new Error('ffmpeg produced no output');

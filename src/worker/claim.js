@@ -1,25 +1,33 @@
 /**
- * Single-job claim + busy=skip (design §2.4, FR-2.3/FR-2.4).
+ * Single-job claim with a queue of one job per type.
  *
- * The worker runs each claimed job synchronously to completion inside a tick and
- * ticks never overlap (design §2.3), so at the start of a tick nothing is
- * `running`. The busy=skip semantic is therefore evaluated across the WHOLE
- * pending set each tick: the oldest pending job is claimed and run, and every
- * other job that was pending at that instant is marked `skipped` ("skipped,
- * busy") — not deferred or serialized (FR-2.4).
+ * The worker runs one job at a time and ticks never overlap, so at the start of a
+ * tick nothing is `running`. The oldest pending job is claimed. Pending jobs of
+ * other types stay pending and run on the next ticks, oldest first: a long job no
+ * longer cancels the hourly run of another type (the cleaner did not run for 17
+ * hours because of that). Only a second pending job of a type that is already
+ * waiting is marked `skipped` ("skipped, busy"), so the queue never holds more than
+ * one job per type.
  */
 const { withBusyRetry } = require('./db');
 
 /**
  * Pure tick plan. `pending` is the oldest-first list of pending job rows.
- *   []        -> { claim: null, skip: [] }   (idle)
- *   [A]       -> { claim: A,    skip: [] }    (one runs, nothing skipped)
- *   [A,B,C]   -> { claim: A,    skip: [B,C] } (A runs, B and C skipped as busy)
+ *   []               -> { claim: null, skip: [] }
+ *   [A1, B2, C3]     -> { claim: 1, skip: [] }     (B and C wait)
+ *   [A1, B2, A3, B4] -> { claim: 1, skip: [3, 4] } (duplicates of a waiting type)
  */
 function planTick({ pending }) {
     if (pending.length === 0) return { claim: null, skip: [] };
-    const [first, ...rest] = pending;
-    return { claim: first.id, skip: rest.map((j) => j.id) };
+    const seen = new Set();
+    const skip = [];
+    for (const job of pending) {
+        if (seen.has(job.type)) {
+            skip.push(job.id);
+        }
+        seen.add(job.type);
+    }
+    return { claim: pending[0].id, skip };
 }
 
 /**

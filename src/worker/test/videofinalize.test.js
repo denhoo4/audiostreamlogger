@@ -125,7 +125,8 @@ test('a legacy .ts with h264+aac becomes .mp4 with faststart and the .ts is remo
     put(`tv-${STAMP}.ts`);
     await run(makeExec({ [`tv-${STAMP}.ts`]: P({ duration: 180 }) }), { keepSeconds: 60 });
     const trim = calls.find((c) => c.bin === 'ffmpeg');
-    assert.strictEqual(trim.args[trim.args.indexOf('-movflags') + 1], '+faststart');
+    assert.ok(Number(trim.args[trim.args.indexOf('-moov_size') + 1]) >= 1000000);
+    assert.ok(!trim.args.includes('-movflags'));
     assert.deepStrictEqual(listing(), [`tv-${STAMP}.mp4`]);
     assert.strictEqual(row().file_path, `tv/tv-${STAMP}.mp4`);
     assert.strictEqual(row().duration_seconds, 60);
@@ -251,7 +252,8 @@ test('a fragmented .mp4 (moov then moof) is remuxed once to a faststart .mp4 eve
     await run(makeExec({ [`tv-${STAMP}.mp4`]: P({ duration: 1800 }) }));
     const ff = calls.find((c) => c.bin === 'ffmpeg');
     assert.ok(ff, 'remuxed');
-    assert.strictEqual(ff.args[ff.args.indexOf('-movflags') + 1], '+faststart');
+    assert.ok(Number(ff.args[ff.args.indexOf('-moov_size') + 1]) >= 1000000);
+    assert.ok(!ff.args.includes('-movflags'));
     assert.deepStrictEqual(listing(), [`tv-${STAMP}.mp4`]);
     assert.strictEqual(row().file_path, `tv/tv-${STAMP}.mp4`);
     assert.strictEqual(db.prepare("SELECT video_container FROM streams WHERE folder='tv'").get().video_container, 'mp4');
@@ -263,7 +265,8 @@ test('.mp4 parts are concatenated into one .mp4 with faststart', async () => {
     await run(makeExec({ [`tv-${STAMP}.mp4`]: P({ duration: 1000 }), [`tv-${STAMP}.part2.mp4`]: P({ duration: 1000 }) }));
     const concat = calls.find((c) => c.bin === 'ffmpeg');
     assert.ok(concat.args.includes('concat'));
-    assert.strictEqual(concat.args[concat.args.indexOf('-movflags') + 1], '+faststart');
+    assert.ok(Number(concat.args[concat.args.indexOf('-moov_size') + 1]) >= 1000000);
+    assert.ok(!concat.args.includes('-movflags'));
     assert.deepStrictEqual(listing(), [`tv-${STAMP}.mp4`]);
 });
 test('an hour with an .mkv part and a .part2.mp4 becomes one .mkv without faststart', async () => {
@@ -300,4 +303,21 @@ test('an already faststart measured .mp4 is skipped, a fragmented one with the s
     db.prepare('UPDATE recordings SET size_bytes = ?').run(frag.length);
     await run(makeExec({ [`tv-${STAMP}.mp4`]: P({ duration: 3600 }) }));
     assert.ok(calls.some((c) => c.bin === 'ffmpeg'));
+});
+
+test('a failed one-pass .mp4 write falls back to +faststart once', async () => {
+    putNext();
+    put(`tv-${STAMP}.mp4`);
+    const inner = makeExec({ [`tv-${STAMP}.mp4`]: P() });
+    const out = await run(async (bin, args) => {
+        if (bin === 'ffmpeg' && args.includes('-moov_size')) {
+            fs.writeFileSync(args[args.length - 1], 'broken');
+            throw new Error('reserved_moov_size is too small');
+        }
+        return inner(bin, args);
+    });
+    const ff = calls.filter((c) => c.bin === 'ffmpeg');
+    assert.strictEqual(ff[0].args[ff[0].args.indexOf('-movflags') + 1], '+faststart');
+    assert.match(out, /1 finalised \(1 trimmed\).* 0 error\(s\)/);
+    assert.strictEqual(fs.readFileSync(path.join(videoDir, 'tv', `tv-${STAMP}.mp4`), 'utf8'), 'final');
 });

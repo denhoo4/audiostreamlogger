@@ -142,7 +142,9 @@ HE-AAC) divided by the sample rate; mp3/opus/flac use ffprobe's
 old implausible `.aac` rows.
 
 The worker replaces the old standalone `cleaner` + `peakfilegenerator` containers.
-A job that would overlap a running one is skipped ("skipped, busy"); the poll
+The worker runs one job at a time. Jobs of other types wait and run one after
+another, oldest first; only a second waiting job of the same type is skipped
+("skipped, busy"). The poll
 loop ticks every 3 s, the heartbeat runs on its own timer, and shutdown waits up
 to 10 s for the running job. A job still `running` at the next boot is marked
 failed ("worker restarted mid-job"); the next scheduled run catches up.

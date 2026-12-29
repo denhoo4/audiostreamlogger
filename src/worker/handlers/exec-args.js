@@ -130,6 +130,15 @@ function ffmpegTrimArgs(src, tmp, keepSeconds, ext) {
     return ['-y', '-v', 'error', '-i', src, '-map', '0:a', '-t', String(keepSeconds), '-c', codec, tmp];
 }
 /**
+ * Both variants put the moov before the mdat. '+faststart' writes the file and
+ * then rewrites it completely to make room for the moov; a reserved moov
+ * (`moovSize` bytes) is filled in at the end, so the file is written once.
+ * ffmpeg fails when the reservation is too small.
+ */
+function mp4LayoutArgs(moovSize) {
+    return moovSize ? ['-moov_size', String(moovSize)] : ['-movflags', '+faststart'];
+}
+/**
  * argv to remux (and optionally cut) one video file by stream copy (video
  * logger). Keeps every stream and the source metadata; `-fflags +bitexact`
  * keeps the muxer from adding an encoder tag. keepSeconds (or null) is an OUTPUT
@@ -137,12 +146,12 @@ function ffmpegTrimArgs(src, tmp, keepSeconds, ext) {
  * input may be the recorder's fragmented MP4). The first keepSeconds are kept;
  * the start is never touched.
  */
-function ffmpegVideoFinalizeArgs(src, tmp, { keepSeconds = null, container = 'mkv' } = {}) {
+function ffmpegVideoFinalizeArgs(src, tmp, { keepSeconds = null, container = 'mkv', moovSize = null } = {}) {
     return [
         '-y', '-v', 'error', '-i', src,
         '-map', '0', '-c', 'copy', '-map_metadata', '0', '-fflags', '+bitexact',
         ...(keepSeconds ? ['-t', String(keepSeconds)] : []),
-        ...(container === 'mp4' ? ['-movflags', '+faststart'] : []),
+        ...(container === 'mp4' ? mp4LayoutArgs(moovSize) : []),
         '-avoid_negative_ts', 'make_zero',
         tmp,
     ];
@@ -182,12 +191,12 @@ function ffmpegAudioExtractArgs(src, tmp, ext) {
  * result in the same pass. Stream copy, all streams, source metadata kept.
  * Fragmented MP4 parts (same codecs) concat fine; 'mp4' adds +faststart.
  */
-function ffmpegConcatArgs(listPath, tmp, { keepSeconds = null, container = 'mkv' } = {}) {
+function ffmpegConcatArgs(listPath, tmp, { keepSeconds = null, container = 'mkv', moovSize = null } = {}) {
     return [
         '-y', '-v', 'error', '-f', 'concat', '-safe', '0', '-i', listPath,
         '-map', '0', '-c', 'copy', '-map_metadata', '0', '-fflags', '+bitexact',
         ...(keepSeconds ? ['-t', String(keepSeconds)] : []),
-        ...(container === 'mp4' ? ['-movflags', '+faststart'] : []),
+        ...(container === 'mp4' ? mp4LayoutArgs(moovSize) : []),
         '-avoid_negative_ts', 'make_zero',
         tmp,
     ];
