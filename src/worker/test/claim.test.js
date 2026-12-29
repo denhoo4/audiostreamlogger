@@ -13,9 +13,12 @@ test('planTick: a single pending job is claimed, nothing skipped', () => {
     });
 });
 
-test('planTick: oldest is claimed, the rest are skipped as busy', () => {
-    assert.deepStrictEqual(
-        planTick({ pending: [{ id: 1 }, { id: 2 }, { id: 3 }] }),
-        { claim: 1, skip: [2, 3] }
-    );
+test('planTick: other job types wait, they are not skipped', () => {
+    const pending = [{ id: 1, type: 'cleaner' }, { id: 2, type: 'peakfilegenerator' }, { id: 3, type: 'videofinalize' }];
+    assert.deepStrictEqual(planTick({ pending }), { claim: 1, skip: [] });
+});
+
+test('planTick: a second job of a waiting type is skipped as busy', () => {
+    const pending = [{ id: 1, type: 'cleaner' }, { id: 2, type: 'videofinalize' }, { id: 3, type: 'cleaner' }, { id: 4, type: 'videofinalize' }];
+    assert.deepStrictEqual(planTick({ pending }), { claim: 1, skip: [3, 4] });
 });

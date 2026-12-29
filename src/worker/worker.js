@@ -163,7 +163,7 @@ async function runClaimedJob(db, job) {
     }
 }
 
-/** One poll tick: claim oldest pending, skip the rest, run the claimed job. */
+/** One poll tick: claim the oldest pending job, skip duplicates of a waiting type, run the claimed job. */
 async function tickOnce(db) {
     const pending = db
         .prepare(

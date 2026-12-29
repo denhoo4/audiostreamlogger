@@ -53,3 +53,12 @@ test('ffmpegConcatArgs: concat demuxer, copy, optional cut in the same pass', ()
     assert.strictEqual(args[args.length - 1], '/t/o.mkv');
     assert.ok(!ffmpegConcatArgs('l', 'o', { keepSeconds: null }).includes('-t'));
 });
+
+test('mp4 with a moovSize reserves the moov instead of +faststart, mkv ignores it', () => {
+    for (const build of [ffmpegVideoFinalizeArgs, ffmpegConcatArgs]) {
+        const args = build('in', 'out.mp4', { keepSeconds: 60, container: 'mp4', moovSize: 1000000 });
+        assert.strictEqual(args[args.indexOf('-moov_size') + 1], '1000000');
+        assert.ok(!args.includes('-movflags'));
+        assert.ok(!build('in', 'out.mkv', { container: 'mkv', moovSize: 1000000 }).includes('-moov_size'));
+    }
+});
