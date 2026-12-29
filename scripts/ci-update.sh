@@ -83,6 +83,7 @@ cat > "$ROOT/install/.env" <<ENV
 COMPOSE_PROJECT_NAME=$PROJECT
 PORT=19773
 SESSION_SECRET=ci-update-secret
+UPDATE_CHANNEL=main
 RECORDER_UPDATE_HOUR=$(((10#$(date +%H) + 12) % 24))
 UPDATE_TIMEOUT=60
 ENV
@@ -125,3 +126,23 @@ ok "the recorder waits for its window"
 update --now
 [ "$(id recorder)" != "$recorder" ] || fail "--now did not replace the recorder"
 ok "--now replaces the recorder"
+
+# The same install, now following releases.
+sed -i 's/^UPDATE_CHANNEL=.*/UPDATE_CHANNEL=release/' "$ROOT/install/.env"
+all() { id api; id recorder; id worker; id frontend; }
+before=$(all)
+update
+[ "$(all)" = "$before" ] || fail "something was replaced while there is no release"
+git -C "$ROOT/work" tag v1.9.0 HEAD~1
+git -C "$ROOT/work" push -q origin v1.9.0
+update
+[ "$(all)" = "$before" ] || fail "a release that is older than the running version was installed"
+publish api 'LABEL test=five'
+update
+[ "$(all)" = "$before" ] || fail "a commit that is not a release was installed"
+git -C "$ROOT/work" tag v1.10.0
+git -C "$ROOT/work" push -q origin v1.10.0
+update
+[ "$(git -C "$ROOT/install" describe --tags)" = v1.10.0 ] || fail "the new release was not installed"
+[ "$(all)" != "$before" ] || fail "the api of the new release does not run"
+ok "follows releases, and never goes back to an older one"

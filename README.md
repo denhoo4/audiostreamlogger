@@ -35,25 +35,27 @@ nginx 1.29).
 
 ## Install and run
 
-1. Clone the repo:
+You need Docker with Compose v2, on a 64-bit Intel/AMD or ARM machine.
+
+1. Make a directory with the compose file of the newest release:
 
    ```sh
-   git clone https://github.com/denhoo4/audiostreamlogger.git
-   cd audiostreamlogger
+   mkdir audiostreamlogger && cd audiostreamlogger
+   curl -fLO https://github.com/denhoo4/audiostreamlogger/releases/latest/download/docker-compose.yml
    ```
 
-2. Copy the env template and adjust it:
+   A clone of this repository works too, and you need one for automatic updates.
 
-   ```sh
-   cp .env.example .env
-   ```
+2. Optional: put settings in a file `.env` in that directory.
 
    Variables read by Docker Compose (`.env` is gitignored):
 
    | Variable | Default | Meaning |
    | --- | --- | --- |
+   | `ASL_VERSION` | `latest` | Version to run: a release such as `1.2.0`, or `edge` for what is on `main`. |
    | `PORT` | `9703` | Host port the web UI is published on. |
-   | `SESSION_SECRET` | insecure dev secret | Signs the admin session cookie. Set a real value; if it is empty the api falls back to a dev secret and logs a warning. |
+   | `SESSION_SECRET` | random | Signs the admin session cookie. Without it the api makes a random secret on its first start, in `data/session-secret`. |
+   | `ADMIN_PASSWORD` | `admin` | Password of the admin account on a new install. Not read after that. |
    | `COOKIE_SECURE` | `false` | Set to `true` once you serve over HTTPS (admin cookie only; the player cookie follows the configured public base URL). |
    | `RECORD_MINUTES` | `63` | Minutes the recorder runs ffmpeg per hourly file (60-70). The 3 extra minutes overlap into the next hour; the worker's peakfile job cuts every file back to `KEEP_MINUTES`. `60` turns the overlap off. |
    | `KEEP_MINUTES` | `60` | Minutes kept per file after the trim (worker). Shorter hours are never padded. |
@@ -63,24 +65,40 @@ nginx 1.29).
    (`docker-compose.e2e.yml`). It is **off by default and must never be set in
    production**.
 
-3. Build and start the stack:
+3. Start it:
 
    ```sh
-   docker compose up -d --build
+   docker compose up -d
    ```
-
-   (Drop `-d` to follow the logs in the foreground; `Ctrl+C` then stops it.)
-   After pulling new code, run the same command again: it rebuilds and recreates
-   what changed. Always rebuild the whole stack after a frontend or api change.
 
 4. Open the web UI at `http://localhost:9703` (or whatever `PORT` you set).
 
 5. The admin screen is at `/settings`. On a fresh database it is seeded with a
-   single admin account — username `admin`, password `admin`. Change that password
-   immediately, before someone with better taste in passwords does it for you.
+   single admin account: username `admin`, password `admin` (or your
+   `ADMIN_PASSWORD`). With the default password you can only choose a new one, so
+   do that right after the first start, before someone else does it for you.
 
 Stop the stack with `docker compose down`. Recordings and the database live in
 bind mounts (`./audio`, `./video`, `./data`) and stay put.
+
+### Updating
+
+```sh
+docker compose pull
+docker compose up -d
+```
+
+This replaces only the services whose image changed. If that includes the recorder,
+the recording of the current hour is cut, so do it just after the hour. Copy
+`data/app.db` first if you want to be able to go back.
+
+In a clone, `scripts/update.sh` does all of that by itself: it follows the releases,
+copies the database, replaces the recorder only at a quiet moment and puts the old
+version back when the new one does not work. Run it every five minutes from cron; the
+top of the script lists the settings.
+
+To run your own changes, see [CONTRIBUTING.md](CONTRIBUTING.md), or build the images in
+a clone with `docker compose up -d --build`.
 
 ### Running on a server
 

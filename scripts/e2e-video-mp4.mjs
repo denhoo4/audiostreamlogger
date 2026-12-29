@@ -155,7 +155,7 @@ info(`date ${new Date().toString()}`);
 const httpServer = spawn('python3', ['-m', 'http.server', String(HLS_PORT), '--bind', '0.0.0.0', '--directory', path.join(ROOT, 'hls')], { stdio: 'ignore' });
 process.on('exit', () => { try { httpServer.kill(); } catch { /* done */ } for (const n of ['h264', 'hevc', 'mpeg2']) dockerKill(n); });
 {
-    const res = await http('POST', '/auth/login', { username: process.env.ASL_ADMIN_USER || 'admin', password: process.env.ASL_ADMIN_PASSWORD || 'admin' });
+    const res = await http('POST', '/auth/login', { username: process.env.ASL_ADMIN_USER || 'admin', password: process.env.ASL_ADMIN_PASSWORD || 'test-admin-password' });
     check(res.status === 200, `admin login (${res.status})`);
     cookie = (res.headers.getSetCookie?.() || []).map((c) => c.split(';')[0]).join('; ');
 }

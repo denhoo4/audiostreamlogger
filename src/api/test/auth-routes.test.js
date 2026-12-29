@@ -50,7 +50,7 @@ before(async () => {
     };
 
     applySchema(db);
-    await seedAdmin(db); // admin / admin
+    await seedAdmin(db, 'test-password');
 
     // Require AFTER the db cache injection so auth/service.js binds the temp DB.
     const authRouter = require('../routes/auth');
@@ -144,7 +144,7 @@ test('login sets a session cookie and reports authenticated', async () => {
     const jar = makeJar();
     const login = await reqJson(jar, 'POST', '/auth/login', {
         username: 'admin',
-        password: 'admin',
+        password: 'test-password',
     });
     assert.strictEqual(login.status, 200);
     assert.strictEqual(login.body.authenticated, true);
@@ -159,7 +159,7 @@ test('login sets a session cookie and reports authenticated', async () => {
 
 test('GET /auth/me reports authenticated after login', async () => {
     const jar = makeJar();
-    await reqJson(jar, 'POST', '/auth/login', { username: 'admin', password: 'admin' });
+    await reqJson(jar, 'POST', '/auth/login', { username: 'admin', password: 'test-password' });
     const me = await reqJson(jar, 'GET', '/auth/me');
     assert.strictEqual(me.status, 200);
     assert.strictEqual(me.body.authenticated, true);
@@ -168,7 +168,7 @@ test('GET /auth/me reports authenticated after login', async () => {
 
 test('logout invalidates the session (subsequent /auth/me is anonymous)', async () => {
     const jar = makeJar();
-    await reqJson(jar, 'POST', '/auth/login', { username: 'admin', password: 'admin' });
+    await reqJson(jar, 'POST', '/auth/login', { username: 'admin', password: 'test-password' });
 
     const out = await reqJson(jar, 'POST', '/auth/logout');
     assert.strictEqual(out.status, 200);
@@ -201,8 +201,8 @@ test('login rejects a missing username/password with 400', async () => {
 
 test('change-password requires auth (401 when anonymous)', async () => {
     const res = await reqJson(null, 'POST', '/auth/change-password', {
-        currentPassword: 'admin',
-        newPassword: 'admin2',
+        currentPassword: 'test-password',
+        newPassword: 'admin-two',
     });
     assert.strictEqual(res.status, 401);
     assert.strictEqual(res.body.error, 'authentication required');
@@ -210,7 +210,7 @@ test('change-password requires auth (401 when anonymous)', async () => {
 
 test('change-password rejects a wrong current password with 400', async () => {
     const jar = makeJar();
-    await reqJson(jar, 'POST', '/auth/login', { username: 'admin', password: 'admin' });
+    await reqJson(jar, 'POST', '/auth/login', { username: 'admin', password: 'test-password' });
     const res = await reqJson(jar, 'POST', '/auth/change-password', {
         currentPassword: 'not-the-password',
         newPassword: 'whatever',
@@ -221,10 +221,10 @@ test('change-password rejects a wrong current password with 400', async () => {
 
 test('change-password happy path: new password works, old one 401s', async () => {
     const jar = makeJar();
-    await reqJson(jar, 'POST', '/auth/login', { username: 'admin', password: 'admin' });
+    await reqJson(jar, 'POST', '/auth/login', { username: 'admin', password: 'test-password' });
 
     const changed = await reqJson(jar, 'POST', '/auth/change-password', {
-        currentPassword: 'admin',
+        currentPassword: 'test-password',
         newPassword: 'admin-new',
     });
     assert.strictEqual(changed.status, 200);
@@ -243,13 +243,65 @@ test('change-password happy path: new password works, old one 401s', async () =>
     const jar3 = makeJar();
     const bad = await reqJson(jar3, 'POST', '/auth/login', {
         username: 'admin',
-        password: 'admin',
+        password: 'test-password',
     });
     assert.strictEqual(bad.status, 401);
 
     // Restore the seeded password so suite ordering stays independent.
     await reqJson(jar2, 'POST', '/auth/change-password', {
         currentPassword: 'admin-new',
-        newPassword: 'admin',
+        newPassword: 'test-password',
     });
+});
+
+test('the default password only gives access to choosing a new one', async () => {
+    const { requireAuth } = require('../auth/middleware');
+    const { hashPassword } = require('../auth/service');
+    const setHash = async (pw) =>
+        db.prepare("UPDATE users SET password_hash = ? WHERE username = 'admin'").run(await hashPassword(pw));
+    // What requireAuth says to the session of this jar.
+    const gate = (jar) => {
+        const sid = decodeURIComponent(jar.cookie.split('=')[1]).slice(2).split('.')[0];
+        const row = db.prepare('SELECT * FROM sessions WHERE sid = ?').get(sid);
+        let status = 200;
+        const res = { status: (s) => ((status = s), res), json: () => res };
+        requireAuth({ session: JSON.parse(row.sess) }, res, () => {});
+        return status;
+    };
+
+    await setHash('admin');
+    try {
+        const jar = makeJar();
+        const login = await reqJson(jar, 'POST', '/auth/login', { username: 'admin', password: 'admin' });
+        assert.strictEqual(login.body.mustChangePassword, true);
+        assert.strictEqual((await reqJson(jar, 'GET', '/auth/me')).body.mustChangePassword, true);
+        assert.strictEqual(gate(jar), 403);
+
+        const change = (newPassword) =>
+            reqJson(jar, 'POST', '/auth/change-password', { currentPassword: 'admin', newPassword });
+        assert.strictEqual((await change('admin')).status, 400, 'the default password is no new password');
+        assert.strictEqual((await change('a-new-password')).status, 200);
+        assert.strictEqual((await reqJson(jar, 'GET', '/auth/me')).body.mustChangePassword, false);
+        assert.strictEqual(gate(jar), 200);
+    } finally {
+        await setHash('test-password');
+    }
+});
+
+test('seedAdmin uses ADMIN_PASSWORD on a new database only', async () => {
+    const { verifyPassword } = require('../auth/service');
+    const hash = () => fresh.prepare('SELECT password_hash h FROM users').get().h;
+    const fresh = new DatabaseSync(':memory:');
+    applySchema(fresh);
+    process.env.ADMIN_PASSWORD = 'from-the-environment';
+    try {
+        await seedAdmin(fresh);
+        assert.ok(await verifyPassword(hash(), 'from-the-environment'));
+        process.env.ADMIN_PASSWORD = 'changed-later';
+        await seedAdmin(fresh);
+        assert.ok(await verifyPassword(hash(), 'from-the-environment'));
+    } finally {
+        delete process.env.ADMIN_PASSWORD;
+        fresh.close();
+    }
 });

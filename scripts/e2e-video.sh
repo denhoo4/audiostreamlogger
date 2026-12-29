@@ -146,7 +146,7 @@ export ASL_ENV_FILE="$ROOT/.env"
 export ASL_FALLBACK_URL="$FALLBACK_URL"
 export ASL_EVIDENCE_DIR="$EVIDENCE_DIR"
 export ASL_ADMIN_USER="${ADMIN_USER:-admin}"
-export ASL_ADMIN_PASSWORD="${ADMIN_PASSWORD:-admin}"
+export ASL_ADMIN_PASSWORD="${ADMIN_PASSWORD:-test-admin-password}"
 mkdir -p "$EVIDENCE_DIR/screens"
 
 say "API, ffprobe and nginx checks"

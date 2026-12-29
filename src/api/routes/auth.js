@@ -6,15 +6,22 @@
  */
 const express = require('express');
 const router = express.Router();
-const { requireAuth } = require('../auth/middleware');
+const { requireSession } = require('../auth/middleware');
 const {
     getUserByUsername,
     verifyPassword,
     changePassword,
 } = require('../auth/service');
+const { DEFAULT_PASSWORD } = require('../db/seed');
 
-// Minimal new-password policy: reject empty / trivially short passwords.
-const MIN_PASSWORD_LENGTH = 4;
+// Also rules out the default password.
+const MIN_PASSWORD_LENGTH = 8;
+
+const authState = (session) => ({
+    authenticated: true,
+    username: session.username,
+    mustChangePassword: Boolean(session.mustChangePassword),
+});
 
 // POST /auth/login — verify credentials and open a session.
 router.post('/login', async (req, res) => {
@@ -44,7 +51,8 @@ router.post('/login', async (req, res) => {
             }
             req.session.userId = user.id;
             req.session.username = user.username;
-            return res.json({ authenticated: true, username: user.username });
+            req.session.mustChangePassword = password === DEFAULT_PASSWORD;
+            return res.json(authState(req.session));
         });
     } catch (err) {
         console.error('auth: login error:', err);
@@ -70,19 +78,19 @@ router.post('/logout', (req, res) => {
 // GET /auth/me — current auth state; never errors on a missing session.
 router.get('/me', (req, res) => {
     if (req.session && req.session.userId) {
-        return res.json({ authenticated: true, username: req.session.username });
+        return res.json(authState(req.session));
     }
     return res.json({ authenticated: false });
 });
 
 // POST /auth/change-password — requires auth; verify current, then update hash.
-router.post('/change-password', requireAuth, async (req, res) => {
+router.post('/change-password', requireSession, async (req, res) => {
     const { currentPassword, newPassword } = req.body || {};
     if (typeof currentPassword !== 'string' || typeof newPassword !== 'string') {
         return res.status(400).json({ error: 'current and new password required' });
     }
     if (newPassword.length < MIN_PASSWORD_LENGTH) {
-        return res.status(400).json({ error: 'new password too short' });
+        return res.status(400).json({ error: `new password must have at least ${MIN_PASSWORD_LENGTH} characters` });
     }
 
     try {
@@ -96,6 +104,7 @@ router.post('/change-password', requireAuth, async (req, res) => {
         }
 
         await changePassword(user.id, newPassword);
+        req.session.mustChangePassword = false;
         console.log(`auth: password changed for ${user.username}`);
         return res.json({ ok: true });
     } catch (err) {

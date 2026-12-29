@@ -9,7 +9,8 @@
 #   scripts/update.sh --check    only say what would change
 #
 # What it does:
-#   1. Looks for a new commit on main whose images are published.
+#   1. Looks for a new release, or with UPDATE_CHANNEL=main for a new commit on main
+#      whose images are published.
 #   2. Copies the database to data/backups (the last five are kept).
 #   3. Replaces only the services that changed: api, worker, frontend, recorder.
 #      The worker waits until no job runs. The recorder waits for its window, just
@@ -19,6 +20,7 @@
 #      is not put back; the copy is there if you need it.
 #
 # Settings, all optional, in .env:
+#   UPDATE_CHANNEL        "release" (default) or "main"
 #   RECORDER_UPDATE_HOUR  hour (0-23, time of this machine) in which the recorder may
 #                         be replaced, or "any". Default 4.
 #   TELEGRAM_BOT_TOKEN, TELEGRAM_CHAT_ID   send a message after an update or a failure
@@ -152,6 +154,24 @@ remove_old_images() {
 
 image_repo() { echo "$(setting ASL_REGISTRY ghcr.io/denhoo4/audiostreamlogger)-$1"; }
 upper() { echo "$1" | tr '[:lower:]' '[:upper:]'; }
+# The name people know a version by: its release, else the short commit.
+name_of() { git describe --tags --exact-match "$1" 2>/dev/null || echo "$1" | cut -c1-7; }
+
+# The commit to run. Prints nothing when there is no release yet.
+newest() {
+    local tag
+    git fetch -q --tags origin main
+    if [ "$(setting UPDATE_CHANNEL release)" = main ]; then git rev-parse origin/main; return; fi
+    tag=$(git tag -l 'v[0-9]*' --sort=-v:refname | sed -n 1p)
+    if [ -n "$tag" ]; then git rev-parse "$tag^{commit}"; fi
+}
+
+# The commit that runs now, or nothing on a machine without containers.
+current() {
+    if [ -f "$STATE/good" ]; then commit_of "$STATE/good"; return; fi
+    if [ -n "$(docker compose ps -aq 2>/dev/null)" ]; then git rev-parse HEAD; fi
+}
+
 commit_of() { sed -n 's/^# commit //p' "$1"; }
 
 # Writes the exact images of <commit> to <file>. Fails when they are not published.
@@ -169,7 +189,7 @@ roll_back() {
     local bad=$1 failed=$2 s back
     echo "$bad" > "$STATE/failed"
     if [ ! -f "$STATE/good" ]; then
-        notify "versie $(echo "$bad" | cut -c1-7) start niet goed ($failed). Er is geen vorige versie om terug te zetten."
+        notify "versie $(name_of "$bad") start niet goed ($failed). Er is geen vorige versie om terug te zetten."
         return 1
     fi
     back=$(commit_of "$STATE/good")
@@ -177,17 +197,17 @@ roll_back() {
     cp "$STATE/good" "$STATE/target"
     for s in $SERVICES; do
         if changed "$STATE/target" "$s" && ! start "$STATE/target" "$s"; then
-            notify "versie $(echo "$bad" | cut -c1-7) ging fout ($failed) en terugzetten lukte niet voor $s. Kijk hier zelf naar."
+            notify "versie $(name_of "$bad") ging fout ($failed) en terugzetten lukte niet voor $s. Kijk hier zelf naar."
             return 1
         fi
     done
-    notify "versie $(echo "$bad" | cut -c1-7) ging fout ($failed). De vorige versie $(echo "$back" | cut -c1-7) draait weer."
+    notify "versie $(name_of "$bad") ging fout ($failed). De vorige versie $(name_of "$back") draait weer."
     return 1
 }
 
 main() {
-    local mode=${1:-} target s todo='' waiting='' done_now='' backup tries
-    case "$mode" in '' | --now | --check) ;; *) sed -n '2,13p' "$0" | sed 's/^# \{0,1\}//'; exit 2 ;; esac
+    local mode=${1:-} target s todo='' waiting='' done_now='' backup tries output now
+    case "$mode" in '' | --now | --check) ;; *) sed -n '2,10p' "$0" | sed 's/^# \{0,1\}//'; exit 2 ;; esac
     # cron has a short PATH; Docker Desktop and Homebrew live here.
     export PATH="$PATH:/usr/local/bin:/opt/homebrew/bin"
     local platform
@@ -200,12 +220,18 @@ main() {
     mkdir "$STATE/lock" 2>/dev/null || { log "another update is still running"; exit 0; }
     trap 'rmdir "$STATE/lock" 2>/dev/null || true' EXIT
 
-    git fetch -q origin main
-    target=$(git rev-parse origin/main)
+    target=$(newest)
+    if [ -z "$target" ]; then log "there is no release yet"; exit 0; fi
+    # An older version may not understand the database of a newer one.
+    now=$(current)
+    if [ -n "$now" ] && [ "$now" != "$target" ] && git merge-base --is-ancestor "$target" "$now"; then
+        if [ "$mode" = --check ]; then log "running: $(name_of "$now"), newer than the newest release $(name_of "$target")"; fi
+        exit 0
+    fi
     if [ "$(cat "$STATE/failed" 2>/dev/null)" = "$target" ]; then exit 0; fi
 
     if [ "$mode" = --check ]; then
-        log "running: $(commit_of "$STATE/good" 2>/dev/null | cut -c1-7), newest: $(echo "$target" | cut -c1-7)"
+        log "running: $([ -z "$now" ] || name_of "$now"), newest: $(name_of "$target")"
         exit 0
     fi
 
@@ -213,7 +239,7 @@ main() {
         if [ -n "$(git status --porcelain --untracked-files=no)" ]; then
             log "this checkout has local changes, not updating"; exit 1
         fi
-        write_pins "$target" "$STATE/target.next" || { log "images of $(echo "$target" | cut -c1-7) are not published (yet)"; exit 0; }
+        write_pins "$target" "$STATE/target.next" || { log "images of $(name_of "$target") are not published (yet)"; exit 0; }
         git checkout -q --detach "$target"
         mv "$STATE/target.next" "$STATE/target"
     fi
@@ -222,8 +248,9 @@ main() {
         if changed "$STATE/target" "$s"; then todo="$todo $s"; fi
     done
     if [ -n "$todo" ]; then
-        # Everything first, so a service is down only for the restart itself.
-        compose "$STATE/target" pull -q
+        # Everything first, so a service is down only for the restart itself. Without
+        # output: a waiting recorder brings us here every five minutes.
+        output=$(compose "$STATE/target" pull -q 2>&1) || { log "could not download the images: $output"; exit 1; }
         for s in $todo; do
             if [ "$mode" != --now ] && [ -n "$(container "$STATE/target" "$s")" ]; then
                 if [ "$s" = recorder ] && ! in_recorder_window; then waiting="$waiting $s"; continue; fi
@@ -244,14 +271,14 @@ main() {
     fi
 
     if [ -n "$waiting" ]; then
-        if [ -n "$done_now" ]; then notify "versie $(echo "$target" | cut -c1-7):$done_now bijgewerkt. Wacht op een goed moment:$waiting."; fi
+        if [ -n "$done_now" ]; then notify "versie $(name_of "$target"):$done_now bijgewerkt. Wacht op een goed moment:$waiting."; fi
         exit 0
     fi
     if [ "$(commit_of "$STATE/good" 2>/dev/null)" != "$target" ]; then
         cp "$STATE/target" "$STATE/good"
         rm -f "$STATE/failed"
         remove_old_images
-        notify "versie $(echo "$target" | cut -c1-7) draait. Bijgewerkt:${done_now:- niets, alleen de versie}."
+        notify "versie $(name_of "$target") draait. Bijgewerkt:${done_now:- niets, alleen de versie}."
     fi
 }
 

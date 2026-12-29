@@ -218,7 +218,7 @@ await check((await page.locator('#downloadvideobutton').getAttribute('download')
 await page.goto(`${BASE}/settings`);
 // Throwaway admin of the isolated DB only.
 await page.getByLabel('Username').fill(process.env.ASL_ADMIN_USER || 'admin');
-await page.getByLabel('Password').fill(process.env.ASL_ADMIN_PASSWORD || 'admin');
+await page.getByLabel('Password').fill(process.env.ASL_ADMIN_PASSWORD || 'test-admin-password');
 await page.getByRole('button', { name: 'Sign in' }).click();
 await page.getByText(state.stream).first().waitFor({ timeout: 20000 });
 await check(true, 'streams admin lists the video stream after admin sign-in');

@@ -11,13 +11,18 @@ import {
 import { ApiError, changePassword } from "../api";
 import { Panel } from "../ui";
 
+interface ChangePasswordFormProps {
+  /** Called after the password was changed. */
+  onChanged?: () => void;
+}
+
 /**
  * Current/new password form -> changePassword(). Restyled to the Mantine
  * AI-Studio house style (Panel + Mantine PasswordInput/Button/Alert); it stays
  * a real <form onSubmit>, keeps the current-password/new-password autoComplete
  * hints and the <h2> heading verbatim.
  */
-export default function ChangePasswordForm() {
+export default function ChangePasswordForm({ onChanged }: ChangePasswordFormProps) {
   const [currentPassword, setCurrentPassword] = useState("");
   const [newPassword, setNewPassword] = useState("");
   const [error, setError] = useState<string | null>(null);
@@ -34,6 +39,7 @@ export default function ChangePasswordForm() {
       setSuccess(true);
       setCurrentPassword("");
       setNewPassword("");
+      onChanged?.();
     } catch (err) {
       setError(
         err instanceof ApiError ? err.message : "Could not change password",
@@ -58,6 +64,7 @@ export default function ChangePasswordForm() {
             />
             <PasswordInput
               label="New password"
+              description="At least 8 characters"
               value={newPassword}
               autoComplete="new-password"
               onChange={(e) => setNewPassword(e.currentTarget.value)}

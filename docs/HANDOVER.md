@@ -69,8 +69,8 @@ recorder and worker run as root, so that works.
   touch repo-root `./audio`, `./video` or `./data`. Smoke tests use a throwaway temp
   dir, an alternate port, and `-p <project>`, and tear down with `docker compose down`
   (no `-v`).
-- `.env` is gitignored; `.env.example` is the committed template. The running stack
-  needs a real `SESSION_SECRET` or it falls back to a dev secret with a warning.
+- `.env` is gitignored; `.env.example` is the committed template. Without a
+  `SESSION_SECRET` the api makes a random one in `data/session-secret`.
   Never print or paste `.env` contents or client secrets; refer to key names.
 
 ## Docker gotchas

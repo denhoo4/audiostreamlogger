@@ -37,7 +37,7 @@ async function admin() {
     await page.goto(`${BASE}/settings`);
     if (await page.getByLabel('Username').count()) {
         await page.getByLabel('Username').fill('admin');
-        await page.getByLabel('Password').fill('admin');
+        await page.getByLabel('Password').fill('test-admin-password');
         await page.getByRole('button', { name: 'Sign in' }).click();
     }
     await page.getByText('Conv A2V').first().waitFor({ timeout: 20000 });

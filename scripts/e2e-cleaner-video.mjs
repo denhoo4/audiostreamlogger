@@ -39,7 +39,7 @@ function stamp(hoursAgo) {
 }
 // ---- login, disable every schedule so only the manual run touches the files
 {
-    const r = await http('POST', '/auth/login', { username: 'admin', password: 'admin' });
+    const r = await http('POST', '/auth/login', { username: 'admin', password: 'test-admin-password' });
     check(r.status === 200, `login (${r.status})`);
     cookie = (r.res.headers.getSetCookie?.() || []).map((c) => c.split(';')[0]).join('; ');
     const all = (await http('GET', '/api/jobs/schedules')).data || [];

@@ -16,7 +16,7 @@ const manifest = require('../auth/route-classes');
 before(async () => {
     t = createTempDb('asl-routeclass-');
     stubDbModule(t.db);
-    await seedAdmin(t.db);
+    await seedAdmin(t.db, 'test-password');
     const { createApp } = require('../app');
     app = createApp({ db: t.db, sessionSecret: 'test-secret' });
     await new Promise((r) => {
@@ -28,7 +28,7 @@ before(async () => {
     const res = await fetch(`${base}/auth/login`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ username: 'admin', password: 'admin' }),
+        body: JSON.stringify({ username: 'admin', password: 'test-password' }),
     });
     adminCookie = res.headers.get('set-cookie').split(';')[0];
 });
@@ -70,7 +70,7 @@ test('walker output equals the manifest exactly (incl. /healthz and docs)', () =
 
 test('a raw app.get added later is caught', () => {
     const { createApp } = require('../app');
-    const other = createApp({ db: t.db });
+    const other = createApp({ db: t.db, sessionSecret: 'test-secret' });
     other.get('/sneaky', (q, s) => s.end());
     assert.throws(() => walkApp(other), /raw app/);
 });

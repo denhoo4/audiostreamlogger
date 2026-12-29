@@ -15,6 +15,7 @@ x-test-volumes: &test-volumes
   - /tmp/asl-videotest-conv/data:/usr/src/app/data
 services:
   recorder:
+    image: !reset null
     volumes: *test-volumes
     environment:
       - TZ=Europe/Amsterdam
@@ -24,6 +25,7 @@ services:
     extra_hosts:
       - "host.docker.internal:host-gateway"
   worker:
+    image: !reset null
     volumes: *test-volumes
     environment:
       - TZ=Europe/Amsterdam
@@ -31,16 +33,19 @@ services:
       - KEEP_MINUTES=${KEEP_MINUTES:-1}
       - TEST_TREAT_HOURS_CLOSED=1
   api:
+    image: !reset null
     volumes: *test-volumes
     environment:
       - TZ=Europe/Amsterdam
       - SESSION_SECRET=${SESSION_SECRET:-conv-test-session-secret}
       - COOKIE_SECURE=false
       - TRUST_PROXY_HOPS=1
+      - ADMIN_PASSWORD=${ADMIN_PASSWORD:-test-admin-password}
       - ALLOW_PRIVATE_SOURCE_HOSTS=host.docker.internal
     extra_hosts:
       - "host.docker.internal:host-gateway"
   frontend:
+    image: !reset null
     volumes:
       - /tmp/asl-videotest-conv/audio:/usr/src/app/audio:ro
       - /tmp/asl-videotest-conv/video:/usr/src/app/video:ro
