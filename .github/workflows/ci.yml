@@ -97,3 +97,7 @@ jobs:
           bash scripts/dev.sh up
           bash scripts/dev.sh test recorder
           bash scripts/dev.sh reset
+      # Only once: this tests the script, not the images.
+      - name: Update, defer, fail and roll back with scripts/update.sh
+        if: matrix.name == 'images'
+        run: bash scripts/ci-update.sh
