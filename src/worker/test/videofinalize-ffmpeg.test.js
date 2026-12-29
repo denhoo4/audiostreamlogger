@@ -5,7 +5,7 @@ const assert = require('node:assert');
 const os = require('node:os');
 const path = require('node:path');
 const fs = require('node:fs');
-const { spawnSync, execFileSync } = require('node:child_process');
+const { spawnSync, execFileSync, execFile } = require('node:child_process');
 const { DatabaseSync } = require('node:sqlite');
 const { runVideoFinalize } = require('../handlers/videofinalize');
 
@@ -285,4 +285,38 @@ test('mp4 keeps the source stream language tag and adds no format encoder tag', 
     assert.ok(info.streams.some((s) => s.codec_type === 'audio' && s.tags && s.tags.language === 'nld'));
     assert.strictEqual(info.format.tags && info.format.tags.encoder, undefined);
     assertRegularMp4(f, 'tags');
+});
+
+test('ffmpeg killed halfway leaves every original untouched and the next run finishes the hour', { skip }, async () => {
+    const dir = path.join(videoDir, 'tv');
+    for (const n of fs.readdirSync(dir)) fs.rmSync(path.join(dir, n), { force: true });
+    const frag = ['-movflags', '+frag_keyframe+empty_moov+delay_moov+default_base_moof'];
+    const src = path.join(dir, `tv-${STAMP}.mp4`);
+    const part = path.join(dir, `tv-${STAMP}.part2.mp4`);
+    gen(src, 40, frag);
+    gen(part, 30, frag);
+    fs.writeFileSync(path.join(dir, 'tv-2026-10-23-11.mkv'), 'next hour exists');
+    const before = [fs.readFileSync(src), fs.readFileSync(part)];
+    let killed = 0;
+    // -re slows the real ffmpeg down, so that it is writing when it is killed.
+    const execFileAsync = (bin, args) =>
+        new Promise((resolve, reject) => {
+            const slow = bin === 'ffmpeg' ? ['-re', ...args] : args;
+            const child = execFile(bin, slow, { encoding: 'utf8' }, (err, stdout) => (err ? reject(err) : resolve(stdout)));
+            if (bin === 'ffmpeg') {
+                setTimeout(() => { killed += 1; child.kill('SIGKILL'); }, 1500);
+            }
+        });
+    const out = await runVideoFinalize(db, { videoDir, audioDir, now: NOW, keepSeconds: 60, overlapSeconds: 180, execFileAsync });
+    assert.strictEqual(killed, 2, 'one-pass write and its fallback were both killed');
+    assert.match(out, /Error finalising/);
+    assert.ok(fs.readFileSync(src).equals(before[0]));
+    assert.ok(fs.readFileSync(part).equals(before[1]));
+    // A worker that is killed itself leaves its temp file behind.
+    fs.writeFileSync(path.join(dir, `.trim-tmp-tv-${STAMP}.mp4`), before[0].subarray(0, 5000));
+    const again = await run();
+    assert.match(again, /1 finalised \(1 trimmed\)/);
+    assert.deepStrictEqual(fs.readdirSync(dir).filter((n) => n.includes(STAMP)), [`tv-${STAMP}.mp4`]);
+    const dur = Number(probe(src, 'format=duration').format.duration);
+    assert.ok(Math.abs(dur - 60) <= 2.5, `duration ${dur}`);
 });

@@ -47,6 +47,8 @@ const TRIM_TOLERANCE_SECONDS = 2;
 // need: about 0.9 KB/s for 50 fps h264 + aac. The unused rest stays as a free box.
 const MOOV_BYTES_PER_SECOND = 3000;
 const MOOV_MIN_BYTES = 1000000;
+// A new file shorter than this share of the expected length never replaces the originals.
+const MIN_WRITTEN_RATIO = 0.98;
 const MP4_AUDIO_CODECS = new Set(['aac', 'mp3', 'ac3', 'eac3', 'opus']);
 const MP4_VIDEO_CODECS = new Set(['h264', 'hevc']);
 const AUDIO_COMPANION_EXT = { aac: '.aac', mp3: '.mp3' };
@@ -269,7 +271,12 @@ async function finalizeHour(ctx, folder, stamp, files, names) {
             if (!fs.existsSync(tmp) || fs.statSync(tmp).size === 0) {
                 throw new Error('ffmpeg produced no output');
             }
-            await probeVideo(exec, tmp);
+            // The originals are only replaced by a file that is readable and complete.
+            const written = await probeVideo(exec, tmp);
+            const expected = cut ?? sumDuration;
+            if (expected !== null && !(written.duration >= expected * MIN_WRITTEN_RATIO - TRIM_TOLERANCE_SECONDS)) {
+                throw new Error(`output is ${written.duration}s, expected about ${expected}s`);
+            }
             fs.renameSync(tmp, finalPath);
         } catch (e) {
             fs.rmSync(tmp, { force: true });

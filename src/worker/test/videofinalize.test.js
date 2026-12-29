@@ -57,7 +57,12 @@ function makeExec(probes, { failFfmpeg = false } = {}) {
             // the output takes over the probe description of the (first) input
             const src = path.basename(args[inIdx + 1]);
             const list = src.startsWith('.trim-tmp-list') ? null : probes[src];
-            const first = list || Object.values(probes)[0];
+            const first = { ...(list || Object.values(probes)[0]) };
+            // concat: the output is as long as all listed parts together
+            if (src.startsWith('.trim-tmp-list')) {
+                const names = [...fs.readFileSync(args[inIdx + 1], 'utf8').matchAll(/file '(.+)'/g)].map((m) => path.basename(m[1]));
+                first.duration = names.reduce((t, n) => t + probes[n].duration, 0);
+            }
             const desc = { ...first, duration: args.includes('-t') ? Number(args[args.indexOf('-t') + 1]) : first.duration };
             probes[path.basename(out)] = desc;
             probes[path.basename(out).replace(/^\.trim-tmp-/, '')] = desc;
@@ -320,4 +325,22 @@ test('a failed one-pass .mp4 write falls back to +faststart once', async () => {
     assert.strictEqual(ff[0].args[ff[0].args.indexOf('-movflags') + 1], '+faststart');
     assert.match(out, /1 finalised \(1 trimmed\).* 0 error\(s\)/);
     assert.strictEqual(fs.readFileSync(path.join(videoDir, 'tv', `tv-${STAMP}.mp4`), 'utf8'), 'final');
+});
+
+test('a new file that is too short never replaces the original', async () => {
+    putNext();
+    put(`tv-${STAMP}.mp4`, 'original');
+    const inner = makeExec({ [`tv-${STAMP}.mp4`]: P() });
+    const out = await run(async (bin, args) => {
+        const res = await inner(bin, args);
+        const file = path.basename(args[args.length - 1]);
+        if (bin === 'ffprobe' && file.startsWith('.trim-tmp-') && args.join(' ').includes('format=duration')) {
+            return JSON.stringify({ ...JSON.parse(res), format: { duration: '1200' } });
+        }
+        return res;
+    });
+    assert.match(out, /output is 1200s, expected about 3600s/);
+    assert.match(out, /1 error\(s\)/);
+    assert.deepStrictEqual(listing(), [`tv-${STAMP}.mp4`]);
+    assert.strictEqual(fs.readFileSync(path.join(videoDir, 'tv', `tv-${STAMP}.mp4`), 'utf8'), 'original');
 });
