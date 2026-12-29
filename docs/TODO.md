@@ -98,6 +98,42 @@ Decisions:
 - Player: the selection and download button exist in video mode too (same selection
   as in audio mode). The endpoint needs to accept video files from `video/<folder>/`.
 
+### 8c. Separate retention for audio and video (new feature, requested 2026-12-29)
+Keep the audio of a video stream for a different time than its video. Example: **audio
+2 weeks (336 h), video 24 hours**. New feature, so build and test it in the test
+environment first, not directly in production.
+
+How it works now: a video stream has one `streams.retention_hours` (empty = global
+`log_retention`). The cleaner applies it to `video/<folder>/` and also to the audio in
+`audio/<folder>-audio/`: `resolveStreamOverrides` in `src/worker/handlers/cleaner.js` uses
+`COALESCE(parent, own)` for the derived audio stream. A shorter video retention therefore
+always deletes the audio too.
+
+What has to change:
+- [ ] **Database and API:** a nullable `audio_retention_hours` on the video stream
+      (guarded migration in `src/api/db/schema.js`; 1 to 8760). Empty = same as the video,
+      so nothing changes for existing streams after an update. Include it in
+      `services/streams.js`, `validate-stream.js`, the routes, the OpenAPI spec and the
+      JSON backup and import (`lib/backup.js`, `routes/backup.js`).
+- [ ] **Cleaner:** separate thresholds for the audio and the video root; the derived audio
+      uses the new value first. Decide what applies to old hours in `audio/<folder>/` and
+      `video/<folder>/` of a stream that was converted between audio and video. Update
+      `scripts/cleaner-dryrun.sh` / `.js` if needed.
+- [ ] **Audio shorter than video:** `repairDerivedAudio` in `videofinalize.js` extracts
+      missing audio from the video again, so expired audio would come back every hour. The
+      hour list is also built from the audio folders only (`services/browse.js`), so
+      such video hours would disappear from the player. Either solve both, or only allow
+      an audio retention that is at least as long as the video retention (simplest, and
+      enough for the example).
+- [ ] **Settings:** a second field "Audio retention (hours)" in the editor of a video
+      stream, and both values in the table (`StreamTable.tsx`).
+- [ ] **Storage estimate:** `/api/analysis/storage-estimate` gives the derived audio the
+      retention of its video stream; use the new value.
+- [ ] **Player:** check an hour whose video is gone but whose audio remains: it must load
+      with waveform in audio mode, without an error or an offer to download the video.
+- [ ] **Tests and docs:** cleaner tests (video gone, audio and its `recordings` row kept),
+      migration, backup round trip, UI; update `README.md` and `docs/ARCHITECTURE.md`.
+
 ### 9. Verifications only a person can do
 - [ ] **Mobile current-hour seek (on-device check).** The live hour is a growing,
       header-less file whose media duration is unknown on mobile; the client now passes
