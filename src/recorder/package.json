@@ -8,7 +8,7 @@
         "test": "node --test",
         "test:coverage": "node --test --experimental-test-coverage"
     },
-    "license": "MIT",
+    "license": "AGPL-3.0-only",
     "dependencies": {
         "fluent-ffmpeg": "^2.1.3",
         "node-cron": "^4.6.0"

@@ -3,7 +3,7 @@
   "private": true,
   "version": "0.1.0",
   "description": "Generic job worker for audiostreamlogger: runs the cleaner and peakfilegenerator jobs.",
-  "license": "MIT",
+  "license": "AGPL-3.0-only",
   "main": "worker.js",
   "scripts": {
     "test": "node --test",

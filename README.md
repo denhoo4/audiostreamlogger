@@ -262,7 +262,19 @@ The longer-form docs live in [`docs/`](docs/):
 Run the suites with `node --test` per backend service and `vitest` for the
 frontend — inside Docker, since the host has no Node. See
 [docs/TESTING.md](docs/TESTING.md) for the exact commands and the unit-vs-integration
-split. CI (`.github/workflows/ci.yml`) runs the same on every push and PR and builds
-all four images.
+split. CI (`.github/workflows/ci.yml`) runs the same on every PR and every push to `main`,
+builds all four images, runs the worker suite inside its image and starts the whole
+stack once (`scripts/ci-smoke.sh`).
+
+## License
+
+Copyright (C) Dennis Hoogeveen. Licensed under the GNU Affero General Public
+License, version 3 only ([LICENSE](LICENSE)). In short: you may run, change and
+share it, but if you distribute a changed version, or let others use one over a
+network, you must offer them its source under the same license.
+
+The npm dependencies keep their own licenses. The images also contain separate
+programs with their own licenses, such as ffmpeg and
+[audiowaveform](https://github.com/bbc/audiowaveform) (GPL-3.0).
 
 Good luck!

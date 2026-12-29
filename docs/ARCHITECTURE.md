@@ -592,10 +592,13 @@ the images install deps with `npm ci` against the committed lockfiles.
 
 ## Continuous integration & dependency updates
 
-- `.github/workflows/ci.yml` runs on every push and pull request: it installs
-  and tests each backend service (matrix over api/worker/recorder on Node 26),
-  builds + tests the frontend, and runs `docker compose build` of all four
-  services. Coverage runs report-only (non-blocking).
+- `.github/workflows/ci.yml` runs on every pull request and every push to `main`:
+  it installs and tests each backend service (matrix over api/worker/recorder on
+  Node 26), builds + tests the frontend, and builds all four images. The `images`
+  job then runs the worker suite inside the worker image, where ffmpeg and
+  audiowaveform exist, and fails if any test is skipped. Last,
+  `scripts/ci-smoke.sh` starts the whole stack on an empty database and checks it.
+  Coverage runs report-only (non-blocking).
 - `.github/dependabot.yml` opens weekly update PRs for the npm dependencies in
   each service, the Docker base images, and the GitHub Actions. **Base-image
   updates arrive as PRs**: `node:26-bookworm` and `nginx:1.29-bookworm` get
