@@ -339,9 +339,8 @@ Operational notes that still bite in practice:
   server that uses the same port): never bind 9703 and never touch repo-root `./audio` or `./data`. Smoke
   tests use a throwaway temp dir, an alternate port, and `-p <project>`, and tear down
   with `docker compose down` (no `-v`).
-- `.env` is gitignored; `.env.example` is the committed template. The running stack
-  needs a real `SESSION_SECRET` or it falls back to an insecure dev secret with a
-  warning. Behind a TLS proxy set
+- `.env` is gitignored; `.env.example` is the committed template. Without a
+  `SESSION_SECRET` the api makes a random one in `data/session-secret`. Behind a TLS proxy set
   `TRUST_PROXY_HOPS=2` and `COOKIE_SECURE=true`.
 - **`AUTH_ALLOW_DISCOVERY_OVERRIDE` is test-only** (set by `docker-compose.e2e.yml`);
   never set it in production.

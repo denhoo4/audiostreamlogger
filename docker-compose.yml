@@ -91,7 +91,10 @@ services:
       - ./data:/usr/src/app/data
     environment:
       - TZ=Europe/Amsterdam
-      - SESSION_SECRET=${SESSION_SECRET:-dev-insecure-session-secret-change-me}
+      # Without one, the api makes a random secret in ./data/session-secret.
+      - SESSION_SECRET=${SESSION_SECRET:-}
+      # Password of the first admin account. Only read on an empty database.
+      - ADMIN_PASSWORD=${ADMIN_PASSWORD:-}
       - COOKIE_SECURE=${COOKIE_SECURE:-false}
       # Number of reverse-proxy hops in front of the api (nginx = 1; with an
       # external TLS proxy in front of nginx use 2). See docs/AUTH-SETUP.md.

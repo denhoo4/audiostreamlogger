@@ -37,6 +37,7 @@ services:
       - SESSION_SECRET=${SESSION_SECRET:-conv-test-session-secret}
       - COOKIE_SECURE=false
       - TRUST_PROXY_HOPS=1
+      - ADMIN_PASSWORD=${ADMIN_PASSWORD:-test-admin-password}
       - ALLOW_PRIVATE_SOURCE_HOSTS=host.docker.internal
     extra_hosts:
       - "host.docker.internal:host-gateway"

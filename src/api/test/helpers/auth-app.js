@@ -8,7 +8,7 @@ const { seedAdmin } = require('../../db/seed');
 async function bootApp({ clock, env = {}, fetchImpl } = {}) {
     const t = createTempDb('asl-authapp-');
     stubDbModule(t.db);
-    await seedAdmin(t.db);
+    await seedAdmin(t.db, 'test-password');
     const { createApp } = require('../../app');
     const app = createApp({ db: t.db, sessionSecret: 'test-secret', clock, env, fetchImpl });
     const server = await new Promise((resolve) => {
@@ -43,7 +43,7 @@ async function bootApp({ clock, env = {}, fetchImpl } = {}) {
     };
 
     async function adminLogin() {
-        const r = await req('/auth/login', { method: 'POST', json: { username: 'admin', password: 'admin' } });
+        const r = await req('/auth/login', { method: 'POST', json: { username: 'admin', password: 'test-password' } });
         return cookieOf(r.setCookie, 'connect.sid');
     }
 

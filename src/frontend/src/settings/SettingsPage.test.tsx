@@ -39,7 +39,11 @@ class FakeEventSource {
 
 /** A permissive fetch stub: /auth/me returns the configured auth state, every
  *  other endpoint returns a benign empty body so child components settle. */
-function stubFetch(authState: { authenticated: boolean; username?: string }) {
+function stubFetch(authState: {
+  authenticated: boolean;
+  username?: string;
+  mustChangePassword?: boolean;
+}) {
   vi.stubGlobal(
     "fetch",
     vi.fn((input: RequestInfo | URL) => {
@@ -116,6 +120,20 @@ describe("SettingsPage auth gate", () => {
     cleanup();
     vi.unstubAllGlobals();
     vi.restoreAllMocks();
+  });
+
+  it("shows only the password form after a login with the default password", async () => {
+    const state = { authenticated: true, username: "admin", mustChangePassword: true };
+    stubFetch(state);
+    renderWithMantine(<SettingsPage />);
+
+    fireEvent.change(await screen.findByLabelText("Current password"), { target: { value: "admin" } });
+    fireEvent.change(screen.getByLabelText("New password"), { target: { value: "my-own-password" } });
+    expect(screen.queryByRole("tab", { name: "Streams" })).toBeNull();
+
+    state.mustChangePassword = false;
+    fireEvent.click(screen.getByRole("button", { name: "Change password" }));
+    expect(await screen.findByRole("tab", { name: "Streams" })).toBeInTheDocument();
   });
 
   it("renders the login form when /auth/me says anonymous", async () => {

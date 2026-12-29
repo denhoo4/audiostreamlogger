@@ -53,7 +53,8 @@ nginx 1.29).
    | Variable | Default | Meaning |
    | --- | --- | --- |
    | `PORT` | `9703` | Host port the web UI is published on. |
-   | `SESSION_SECRET` | insecure dev secret | Signs the admin session cookie. Set a real value; if it is empty the api falls back to a dev secret and logs a warning. |
+   | `SESSION_SECRET` | random | Signs the admin session cookie. Without it the api makes a random secret on its first start, in `data/session-secret`. |
+   | `ADMIN_PASSWORD` | `admin` | Password of the admin account on a new install. Not read after that. |
    | `COOKIE_SECURE` | `false` | Set to `true` once you serve over HTTPS (admin cookie only; the player cookie follows the configured public base URL). |
    | `RECORD_MINUTES` | `63` | Minutes the recorder runs ffmpeg per hourly file (60-70). The 3 extra minutes overlap into the next hour; the worker's peakfile job cuts every file back to `KEEP_MINUTES`. `60` turns the overlap off. |
    | `KEEP_MINUTES` | `60` | Minutes kept per file after the trim (worker). Shorter hours are never padded. |
@@ -76,8 +77,9 @@ nginx 1.29).
 4. Open the web UI at `http://localhost:9703` (or whatever `PORT` you set).
 
 5. The admin screen is at `/settings`. On a fresh database it is seeded with a
-   single admin account — username `admin`, password `admin`. Change that password
-   immediately, before someone with better taste in passwords does it for you.
+   single admin account: username `admin`, password `admin` (or your
+   `ADMIN_PASSWORD`). With the default password you can only choose a new one, so
+   do that right after the first start, before someone else does it for you.
 
 Stop the stack with `docker compose down`. Recordings and the database live in
 bind mounts (`./audio`, `./video`, `./data`) and stay put.

@@ -2,13 +2,18 @@
  * Idempotent admin seeding.
  *
  * seedAdmin(db) inserts a single `admin` user with an Argon2id hash of the
- * password 'admin' the first time it runs. It never inserts a second admin and
- * never overwrites an existing hash, so restarting the api is safe. There is no
- * env override for the seeded credentials (see design §2.1 / FR-2).
+ * password ADMIN_PASSWORD, or 'admin' without it, the first time it runs. It never
+ * inserts a second admin and never overwrites an existing hash, so restarting the
+ * api is safe, and changing ADMIN_PASSWORD later has no effect.
+ *
+ * Whoever signs in with DEFAULT_PASSWORD can only choose a new password
+ * (auth/middleware.js).
  */
 const argon2 = require('argon2');
 
-async function seedAdmin(db) {
+const DEFAULT_PASSWORD = 'admin';
+
+async function seedAdmin(db, password = process.env.ADMIN_PASSWORD || DEFAULT_PASSWORD) {
     const existing = db
         .prepare('SELECT id FROM users WHERE username = ?')
         .get('admin');
@@ -16,10 +21,10 @@ async function seedAdmin(db) {
         return;
     }
 
-    const passwordHash = await argon2.hash('admin', { type: argon2.argon2id });
+    const passwordHash = await argon2.hash(password, { type: argon2.argon2id });
     db.prepare(
         'INSERT INTO users (username, password_hash) VALUES (?, ?)'
     ).run('admin', passwordHash);
 }
 
-module.exports = { seedAdmin };
+module.exports = { seedAdmin, DEFAULT_PASSWORD };

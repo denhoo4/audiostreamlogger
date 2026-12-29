@@ -39,7 +39,7 @@ add_stream() {
 seed_streams() {
     [ ! -f .dev/data/.seeded ] || return 0
     curl -fsS -o /dev/null -c .dev/cookies -H 'Content-Type: application/json' \
-        -d '{"username":"admin","password":"admin"}' "$BASE/auth/login"
+        -d '{"username":"admin","password":"developer"}' "$BASE/auth/login"
     add_stream "NPO 3FM" npo-3fm "https://www.npo3fm.nl/live"
     add_stream "Radio 538" radio-538 "https://playerservices.streamtheworld.com/api/livestream-redirect/RADIO538.mp3"
     rm -f .dev/cookies
@@ -75,7 +75,7 @@ case "${1:-}" in
     up)
         compose up -d --build --wait --wait-timeout 300
         seed_streams
-        echo "Running at $BASE (admin screen: $BASE/settings, admin / admin)" ;;
+        echo "Running at $BASE (admin screen: $BASE/settings, admin / developer)" ;;
     logs) shift; compose logs -f --tail=100 "$@" ;;
     down) compose down --remove-orphans ;;
     reset)

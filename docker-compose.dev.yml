@@ -2,7 +2,7 @@
 #
 # Everything the stack writes goes to ./.dev, so it never touches the recordings
 # or the database in ./audio, ./video and ./data. The web UI only listens on this
-# machine, because the admin password is still the default one.
+# machine, because the admin password is in this file.
 x-dev-volumes: &dev-volumes
   - ./.dev/audio:/usr/src/app/audio
   - ./.dev/video:/usr/src/app/video
@@ -16,6 +16,8 @@ services:
     volumes: *dev-volumes
   api:
     restart: "no"
+    environment:
+      - ADMIN_PASSWORD=developer
     volumes: *dev-volumes
   frontend:
     restart: "no"

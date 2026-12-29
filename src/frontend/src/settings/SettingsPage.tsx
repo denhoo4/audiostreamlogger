@@ -43,6 +43,7 @@ const TABS: { id: TabId; label: string }[] = [
 export default function SettingsPage() {
   const [checking, setChecking] = useState(true);
   const [authenticated, setAuthenticated] = useState(false);
+  const [mustChangePassword, setMustChangePassword] = useState(false);
   const [username, setUsername] = useState<string | undefined>(undefined);
   const [activeTab, setActiveTab] = useState<TabId>("streams");
 
@@ -74,6 +75,7 @@ export default function SettingsPage() {
     try {
       const me = await getAuthMe();
       setAuthenticated(me.authenticated);
+      setMustChangePassword(me.mustChangePassword === true);
       setUsername(me.username);
     } catch (err) {
       console.error("Could not check auth state:", err);
@@ -88,10 +90,10 @@ export default function SettingsPage() {
     void checkAuth();
   }, [checkAuth]);
   useEffect(() => {
-    if (authenticated) void loadAuthSettings();
+    if (authenticated && !mustChangePassword) void loadAuthSettings();
     // Only (re)load when the admin session changes.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [authenticated]);
+  }, [authenticated, mustChangePassword]);
 
   const handleLogout = useCallback(async () => {
     try {
@@ -116,6 +118,19 @@ export default function SettingsPage() {
       <main className="settings-page">
         <h1>Settings</h1>
         <LoginForm onLoggedIn={checkAuth} />
+      </main>
+    );
+  }
+
+  if (mustChangePassword) {
+    return (
+      <main className="settings-page">
+        <h1>Settings</h1>
+        <Alert color="yellow" variant="light" mb="md" role="status">
+          You signed in with the default password, which anyone can look up. Choose your
+          own password to continue.
+        </Alert>
+        <ChangePasswordForm onChanged={checkAuth} />
       </main>
     );
   }

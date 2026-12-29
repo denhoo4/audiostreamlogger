@@ -36,6 +36,8 @@ services:
       # Test only: treat the current hour as finished so jobs process it now.
       - TEST_TREAT_HOURS_CLOSED=1
   api:
+    environment:
+      - ADMIN_PASSWORD=${ADMIN_PASSWORD:-test-admin-password}
     volumes:
       - ${VIDEOTEST_ROOT:-/tmp/asl-videotest}/audio:/usr/src/app/audio
       - ${VIDEOTEST_ROOT:-/tmp/asl-videotest}/video:/usr/src/app/video

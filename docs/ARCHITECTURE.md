@@ -534,8 +534,10 @@ is bind-mounted so the DB survives rebuilds; only `data/.gitkeep` is tracked in
 git.
 
 Host-level configuration lives in `.env` (copied from `.env.example`): `PORT`
-(published web port, default 9703), `SESSION_SECRET` (cookie signing secret; an
-insecure dev fallback is used with a warning if unset), `COOKIE_SECURE` (admin
+(published web port, default 9703), `SESSION_SECRET` (cookie signing secret;
+if unset, the api makes a random one in `data/session-secret`), `ADMIN_PASSWORD`
+(first admin password; with the default one, `requireAuth` answers 403 until it is
+changed), `COOKIE_SECURE` (admin
 cookie only), and `TRUST_PROXY_HOPS` (reverse proxies in front of the api:
 1 = frontend nginx only, 2 with a TLS proxy in front; see AUTH-SETUP.md),
 `RECORD_MINUTES`/`KEEP_MINUTES` (defaults 63/60) and `ALLOW_PRIVATE_SOURCE_HOSTS`

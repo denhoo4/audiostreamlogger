@@ -21,17 +21,18 @@ const { createOidc } = require('./auth/oidc');
 const { createAppAuthRouter, createInternalRouter } = require('./routes/app-auth');
 const { createAdminAuthRouter } = require('./routes/admin-auth');
 
-const DEV_FALLBACK_SECRET = 'dev-insecure-session-secret-change-me';
-
 /**
  * @param {object} opts
  * @param {import('node:sqlite').DatabaseSync} opts.db
- * @param {string} [opts.sessionSecret]
+ * @param {string} opts.sessionSecret
  * @param {NodeJS.ProcessEnv} [opts.env]
  * @param {() => number} [opts.clock]
  * @param {typeof fetch} [opts.fetchImpl]
  */
 function createApp({ db, sessionSecret, env = process.env, clock = Date.now, fetchImpl = globalThis.fetch }) {
+    if (!sessionSecret) {
+        throw new Error('sessionSecret is required');
+    }
     const app = express();
     const hops = Number(env.TRUST_PROXY_HOPS ?? 1);
     app.set('trust proxy', Number.isInteger(hops) && hops >= 0 ? hops : 1);
@@ -62,7 +63,6 @@ function createApp({ db, sessionSecret, env = process.env, clock = Date.now, fet
     // subrequests never touch the admin session store.
     mount('/', internalRouter);
 
-    const secret = sessionSecret && sessionSecret.trim() ? sessionSecret : DEV_FALLBACK_SECRET;
     const SqliteStore = require('./auth/session-store')(session);
     use(
         session({
@@ -70,7 +70,7 @@ function createApp({ db, sessionSecret, env = process.env, clock = Date.now, fet
                 client: db,
                 expired: { clear: true, intervalMs: 15 * 60 * 1000 },
             }),
-            secret,
+            secret: sessionSecret,
             resave: false,
             saveUninitialized: false,
             rolling: false,
@@ -115,4 +115,4 @@ function createApp({ db, sessionSecret, env = process.env, clock = Date.now, fet
     return app;
 }
 
-module.exports = { createApp, DEV_FALLBACK_SECRET };
+module.exports = { createApp };

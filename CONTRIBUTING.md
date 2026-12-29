@@ -13,7 +13,7 @@ Linux or a Mac. No Node, ffmpeg or access to any server is needed.
    ```
 
 3. Open <http://127.0.0.1:9713>. The admin screen is at `/settings`, with user `admin`
-   and password `admin`.
+   and password `developer`.
 
 The stack records two test streams. It has its own database and recordings in `.dev/`
 and does not touch a real install on the same machine.

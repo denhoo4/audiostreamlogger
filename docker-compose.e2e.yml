@@ -13,6 +13,7 @@ services:
   api:
     environment:
       - AUTH_ALLOW_DISCOVERY_OVERRIDE=1
+      - ADMIN_PASSWORD=${ADMIN_PASSWORD:-test-admin-password}
   mock-idp:
     build:
       context: .

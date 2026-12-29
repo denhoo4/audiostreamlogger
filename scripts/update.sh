@@ -186,7 +186,7 @@ roll_back() {
 }
 
 main() {
-    local mode=${1:-} target s todo='' waiting='' done_now='' backup tries
+    local mode=${1:-} target s todo='' waiting='' done_now='' backup tries output
     case "$mode" in '' | --now | --check) ;; *) sed -n '2,13p' "$0" | sed 's/^# \{0,1\}//'; exit 2 ;; esac
     # cron has a short PATH; Docker Desktop and Homebrew live here.
     export PATH="$PATH:/usr/local/bin:/opt/homebrew/bin"
@@ -222,8 +222,9 @@ main() {
         if changed "$STATE/target" "$s"; then todo="$todo $s"; fi
     done
     if [ -n "$todo" ]; then
-        # Everything first, so a service is down only for the restart itself.
-        compose "$STATE/target" pull -q
+        # Everything first, so a service is down only for the restart itself. Without
+        # output: a waiting recorder brings us here every five minutes.
+        output=$(compose "$STATE/target" pull -q 2>&1) || { log "could not download the images: $output"; exit 1; }
         for s in $todo; do
             if [ "$mode" != --now ] && [ -n "$(container "$STATE/target" "$s")" ]; then
                 if [ "$s" = recorder ] && ! in_recorder_window; then waiting="$waiting $s"; continue; fi
