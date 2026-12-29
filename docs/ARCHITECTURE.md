@@ -592,13 +592,21 @@ the images install deps with `npm ci` against the committed lockfiles.
 
 ## Continuous integration & dependency updates
 
-- `.github/workflows/ci.yml` runs on every pull request and every push to `main`:
+- `.github/workflows/ci.yml` runs on every pull request, and through `publish.yml` on
+  every push to `main`:
   it installs and tests each backend service (matrix over api/worker/recorder on
   Node 26), builds + tests the frontend, and builds all four images. The `images`
   job then runs the worker suite inside the worker image, where ffmpeg and
   audiowaveform exist, and fails if any test is skipped. Last,
   `scripts/ci-smoke.sh` starts the whole stack on an empty database and checks it.
-  Coverage runs report-only (non-blocking).
+  Coverage runs report-only (non-blocking). The `images` job runs on Intel/AMD and on
+  ARM.
+- `.github/workflows/publish.yml` publishes the images of `main` to the GitHub
+  Container Registry as `ghcr.io/denhoo4/audiostreamlogger-<service>:edge`, for both
+  platforms, after all checks passed. Each image also has a tag made from the files
+  that go into it (`scripts/image-lib.sh`). When those files did not change, `edge`
+  stays the same image, so an update leaves that service, above all the recorder,
+  running. Run the workflow by hand with `rebuild` to pick up base image updates.
 - `.github/dependabot.yml` opens weekly update PRs for the npm dependencies in
   each service, the Docker base images, and the GitHub Actions. **Base-image
   updates arrive as PRs**: `node:26-bookworm` and `nginx:1.29-bookworm` get
