@@ -39,8 +39,9 @@ Records every configured stream with ffmpeg. The model is deliberately simple:
   restarts the stream immediately, so the hour rollover has no gap.
 - An attempt that captures no audio (missing/empty file, no audio stream) is
   removed and consumes no part number, so a dead URL leaves nothing behind. The check
-  is an ffprobe of up to 120 s, because a finished video hour on an HDD takes ~24 s; a
-  failed or timed-out probe also counts as empty (see TODO 1b).
+  is an ffprobe of up to 120 s, because a finished video hour on an HDD takes ~24 s.
+  Files of 256 MB and larger are probed one at a time. A probe that times out or is
+  killed keeps the file; only a file that ffprobe itself rejects is removed.
 - Every ffmpeg input has an input stall timeout (`-rw_timeout`, 20 s, which also
   covers HLS playlist/segment fetches) so a silent source ends the process and the
   loop restarts it. A previous-hour ffmpeg that is still alive after its overlap

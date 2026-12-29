@@ -27,12 +27,6 @@ are both enabled and in use, and "Require login for the player" is ON. Not confi
       real providers (approval flow, blocked user, refused tenant, sign out).
 
 ### 1b. Recorder and worker robustness (found 2026-12-28)
-- [ ] **A probe error still deletes a recording.** `cleanupEmptyAttempt`
-      (`src/recorder/cleanup-attempt.js`) removes the file on every ffprobe failure
-      except a missing ffprobe binary, so also on a timeout. With the old 5 s limit
-      complete MP4 hours (~1.1 GB on an HDD, ~24 s to probe) were lost; commit
-      `68c9ff2` raised it to 120 s. Better: treat a timeout as "cannot judge, keep the
-      file", and add a regression test for it.
 - [ ] **Deleting a stream during the waveform job fails that job.** The folder list is
       read once; when a folder disappears before its turn, `readdirSync` in
       `peakfilegenerator.js` throws ENOENT and the remaining folders wait for the next
@@ -202,8 +196,14 @@ content type would only make the Test misleading. Workaround: use the HLS varian
   - Item 7, new streams: Beijing Music Radio 97.4, Radio Mirchi and Z100 New York are
     added and record full hours.
   - The 63/60 recording: hours are 3600 s in production.
+- 2026-12-29: finished video hours are no longer deleted when the empty-attempt probe
+  times out. With five video streams ending together, the parallel probes on one HDD
+  all passed the 120 s limit and every video hour from 2026-12-28 22:00 through
+  2026-12-29 09:00 was removed (NPO Radio 2 from 21:00; the audio companions were
+  kept). Now an interrupted probe keeps the file, and files of 256 MB and larger are
+  probed one at a time.
 - 2026-12-28: the probe timeout of the empty-attempt check went from 5 s to 120 s
-  (`68c9ff2`), because complete video hours on an HDD were removed; see item 1b.
+  (`68c9ff2`), because complete video hours on an HDD were removed; see the entry above.
 - 2026-12-22: video is recorded as fragmented MP4 and finalised to faststart MP4, with
   MKV as fallback (`82e37ac`); see HISTORY.
 - 2026-12-22 (`4a85a2e`): Streams
