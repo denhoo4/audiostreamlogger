@@ -144,7 +144,7 @@ test('current-hour slot is never in updates even when drifted', () => {
     assert.strictEqual(plan.removes.length, 0);
 });
 
-test("status 'recording' slot is never in updates even when drifted", () => {
+test("status 'recording' slot is never in updates when the current hour is unknown", () => {
     const existing = [row('radio1', '2026-10-23', '09', { status: 'recording' })];
     const files = [
         scanned('radio1', '2026-10-23', '09', 1),
@@ -152,6 +152,17 @@ test("status 'recording' slot is never in updates even when drifted", () => {
     ];
     const plan = reconcilePlan(existing, files);
     assert.strictEqual(plan.updates.length, 0, "'recording' row is never restatused");
+});
+
+test("a stale 'recording' row with a file -> complete, but not during the overlap", () => {
+    const existing = [
+        row('radio1', '2026-12-31', '23', { status: 'recording' }),
+        row('radio1', '2026-12-31', '22', { status: 'recording' }),
+    ];
+    const files = [scanned('radio1', '2026-12-31', '23', 1), scanned('radio1', '2026-12-31', '22', 1)];
+    const plan = reconcilePlan(existing, files, { currentStamp: '2027-01-01-00' });
+    assert.deepStrictEqual(plan.updates.map((u) => [u.hour, u.status]), [['22', 'complete']]);
+    assert.strictEqual(plan.removes.length, 0);
 });
 
 test('matching both sides -> empty inserts/removes/updates (idempotent)', () => {

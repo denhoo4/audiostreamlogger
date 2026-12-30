@@ -42,9 +42,10 @@
  * Design decision 3 — current-hour / 'recording' guard: the slot that is actively
  * being recorded is mid-write — its files and derived status are in flux — so it
  * is NEVER removed and NEVER restatused. A slot is guarded when its 'date-hour'
- * equals options.currentStamp OR (for `updates` only) when its existingRow.status
- * === 'recording'. A 'recording' row of a PAST hour that has no file on disk is
- * stale and IS removed; with a file it is still never restatused. Guarded slots
+ * equals options.currentStamp. For `updates` a 'recording' row of the hour before is
+ * guarded too, because recordings overlap into the next hour. An older 'recording'
+ * row is stale (the recorder was stopped before it could finish the row): with a
+ * file it becomes 'complete', without one it is removed. Guarded slots
  * are excluded from `removes` / `updates` (a brand-new slot for the current hour
  * can still be inserted — there is no row to disturb yet).
  */
@@ -105,6 +106,7 @@ function foldScannedFiles(scannedFiles) {
  */
 function reconcilePlan(existingRows, scannedFiles, options = {}) {
     const currentStamp = options.currentStamp ?? null;
+    const previousStamp = previousHourStamp(currentStamp);
 
     const existingByKey = new Map();
     for (const row of existingRows || []) {
@@ -134,7 +136,7 @@ function reconcilePlan(existingRows, scannedFiles, options = {}) {
 
         // Present on both sides. Guard the actively-recording slot: never
         // restatus a mid-write hour (design decision 3).
-        if (isGuardedSlot(slot, row, currentStamp)) {
+        if (isGuardedSlot(slot, row, currentStamp, previousStamp)) {
             continue;
         }
 
@@ -175,20 +177,28 @@ function reconcilePlan(existingRows, scannedFiles, options = {}) {
     return { inserts, removes, updates };
 }
 
+/** The hour before a 'YYYY-MM-DD-HH' stamp, or null. */
+function previousHourStamp(stamp) {
+    const m = /^(\d{4})-(\d{2})-(\d{2})-(\d{2})$/.exec(String(stamp));
+    if (!m) {
+        return null;
+    }
+    const before = new Date(Date.UTC(+m[1], +m[2] - 1, +m[3], +m[4] - 1));
+    return before.toISOString().slice(0, 13).replace('T', '-');
+}
+
 /**
- * A slot is guarded (never removed, never restatused) when it is the actively
- * recorded hour: its 'date-hour' equals currentStamp, or the DB row's status is
- * 'recording'. `slot` supplies date/hour; `row` supplies status (may be null for
- * a disk-only slot, which then only matches on currentStamp).
+ * A slot is guarded (never removed, never restatused) when it is being recorded:
+ * its 'date-hour' equals currentStamp, or `row` (null on the remove side) still
+ * says 'recording' for the hour before. Without a currentStamp every 'recording'
+ * row is guarded.
  */
-function isGuardedSlot(slot, row, currentStamp) {
-    if (row && row.status === 'recording') {
+function isGuardedSlot(slot, row, currentStamp, previousStamp) {
+    const stamp = `${slot.date}-${slot.hour}`;
+    if (row && row.status === 'recording' && (!currentStamp || stamp === previousStamp)) {
         return true;
     }
-    if (currentStamp && `${slot.date}-${slot.hour}` === currentStamp) {
-        return true;
-    }
-    return false;
+    return Boolean(currentStamp) && stamp === currentStamp;
 }
 
 module.exports = { reconcilePlan };
