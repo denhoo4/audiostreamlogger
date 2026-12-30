@@ -18,6 +18,8 @@ const { createVideoRecorder, parseVideoTestSecs } = require('./video-recorder');
 const { detectVideo } = require('./detect-video');
 const { resolveStreamUrl } = require('./resolvers');
 const { createAttemptTracker, redact: redactUrls } = require('./start-attempt');
+const { createHandover } = require('./handover');
+const { selfCheck } = require('./self-check');
 
 // Last-resort process-level safety net: a single stray async rejection must never
 // kill the recorder (a dead recorder records nothing for every stream). These
@@ -42,7 +44,7 @@ let recordingsHandle = null;
 try {
     recordingsHandle = recordingsDb.openDb();
 } catch (err) {
-    log.error('recorder: recordings DB not ready at boot, recordings rows disabled until restart:', err.message);
+    log.error('recorder: recordings DB not ready at boot, trying again later:', err.message);
 }
 function dbWrite(label, fn) {
     if (!recordingsHandle) {
@@ -55,6 +57,16 @@ function dbWrite(label, fn) {
     }
 }
 
+// Decides whether this recorder may start recordings while update.sh replaces it.
+const handover = createHandover({
+    getDb: () => {
+        recordingsHandle = recordingsHandle || recordingsDb.openDb();
+        return recordingsHandle;
+    },
+    withBusyRetry: recordingsDb.withBusyRetry,
+    log,
+});
+
 // Heartbeat touched at boot and on every 60s supervision pass; the compose
 // healthcheck checks its freshness.
 const HEARTBEAT = '/tmp/heartbeat';
@@ -63,6 +75,10 @@ function writeHeartbeat() {
         fs.writeFileSync(HEARTBEAT, new Date().toISOString());
     } catch (err) {
         log.error('recorder: failed to write heartbeat:', err);
+    }
+    // For the monitor of the api: only the recorder that has to record counts.
+    if (handover.mine()) {
+        dbWrite('heartbeat', (db) => recordingsDb.writeHeartbeat(db));
     }
 }
 
@@ -176,7 +192,12 @@ function killStale(command) {
 // retry), persist the resolver state, 1/2/5/10 minute backoff, failure counter.
 const attempts = createAttemptTracker({
     resolveStreamUrl: (item) => resolveStreamUrl(item),
-    saveState: (folder, state) => dbWrite('resolver-state', (db) => recordingsDb.saveResolverState(db, { folder, state })),
+    // The recorder that is finishing must not overwrite the state of the next one.
+    saveState: (folder, state) => {
+        if (handover.mine()) {
+            dbWrite('resolver-state', (db) => recordingsDb.saveResolverState(db, { folder, state }));
+        }
+    },
     log,
 });
 // Video streams (kind=video) are handled by video-recorder.js.
@@ -189,6 +210,7 @@ const videoRecorder = createVideoRecorder({
     overlapSeconds: OVERLAP_SECONDS,
     testSecs: VIDEO_TEST_SECS,
     isShuttingDown: () => shuttingDown,
+    mayStart: () => handover.mine(),
     killStale,
     dbWrite,
     recordingsDb,
@@ -278,6 +300,9 @@ async function startIfIdle(item) {
             tails.set(folder, existing);
         }
     }
+    if (!handover.mine()) {
+        return; // the other recorder does this hour
+    }
     // Converted stream: never write into an hour the video kind already owns.
     if (hourBelongsToVideo(folder, currentHourStamp(new Date()), item.name)) {
         return;
@@ -301,7 +326,7 @@ async function startIfIdle(item) {
         }
         // Bounded (<=8s) source probe; resolves null on any failure -> transcode.
         const detected = await detectSource(url);
-        if (shuttingDown) {
+        if (shuttingDown || !handover.mine()) {
             return;
         }
         if (running.get(folder) !== entry) {
@@ -426,11 +451,39 @@ function reapTails() {
     }
 }
 
+// Every REAP_INTERVAL_MS and at each hour change: is this still the recorder that has
+// to record? The previous hour always runs on to its normal end.
+let wasMine = true;
+let ready = false;
+function handoverTick() {
+    if (shuttingDown) {
+        return;
+    }
+    handover.sync({ active: running.size + tails.size, ready });
+    const mine = handover.mine();
+    if (mine === wasMine) {
+        return;
+    }
+    wasMine = mine;
+    if (mine) {
+        log.info('recorder: this recorder records from now on.');
+        startAll('handover');
+        return;
+    }
+    log.info('recorder: another recorder records from now on; this one starts nothing new.');
+    const stamp = currentHourStamp(new Date());
+    for (const entry of running.values()) {
+        if (entry.stamp === stamp && entry.command) {
+            entry.intentionalStop = true;
+            killStale(entry.command);
+        }
+    }
+}
+
 // The 60s supervision pass: re-read streams (picks up added/edited ones), start
 // any that are not running, and write the heartbeat.
 function superviseTick() {
     writeHeartbeat();
-    dbWrite('heartbeat', (db) => recordingsDb.writeHeartbeat(db));
     try {
         reapTails();
         reapRemovedTick();
@@ -443,7 +496,6 @@ function superviseTick() {
 // Hourly cron tick at the recorder minute: same startIfIdle path as the loop.
 function recordingTick() {
     writeHeartbeat();
-    dbWrite('heartbeat', (db) => recordingsDb.writeHeartbeat(db));
     try {
         log.info(`Hourly tick at ${String(new Date().getHours()).padStart(2, '0')}:${currentMinute.toString().padStart(2, '0')}.`);
         startAll('hourly');
@@ -455,7 +507,10 @@ function recordingTick() {
 let task = cron.schedule(`${currentMinute} * * * *`, recordingTick);
 // With an overlap nothing ends at :00 any more, so start the new hour explicitly.
 // startIfIdle is idempotent; this may coincide with the recorder_minute tick.
-let rolloverTask = cron.schedule('0 * * * *', () => startAll('rollover'));
+let rolloverTask = cron.schedule('0 * * * *', () => {
+    handoverTick();
+    startAll('rollover');
+});
 
 // Hot-reschedule: re-read recorder_minute from the DB and replace the cron task
 // when it changed (first re-reads sooner, then every 5 minutes).
@@ -519,6 +574,7 @@ function shutdown(signal) {
         clearInterval(reapTimer);
         reapTimer = null;
     }
+    handover.leave();
     for (const [folder, entry] of running) {
         // No command yet = still inside the source probe; startIfIdle bails itself.
         if (!entry.command) {
@@ -567,7 +623,12 @@ process.on('SIGTERM', () => shutdown('SIGTERM'));
 process.on('SIGINT', () => shutdown('SIGINT'));
 
 // --- Boot ---------------------------------------------------------------------
+handoverTick();
 writeHeartbeat();
+selfCheck([AUDIO_BASE, VIDEO_BASE]).then(
+    () => { ready = true; },
+    (err) => log.error('recorder: self check failed, not taking over from another recorder:', err.message)
+);
 try {
     const swept = bootCleanupAll({ audioBase: AUDIO_BASE, videoBase: VIDEO_BASE }, readStreams());
     if (swept.dirs || swept.files) {
@@ -577,5 +638,8 @@ try {
     log.error('recorder: boot cleanup failed (continuing):', err);
 }
 superviseTimer = setInterval(superviseTick, SUPERVISE_INTERVAL_MS);
-reapTimer = setInterval(reapRemovedTick, REAP_INTERVAL_MS);
+reapTimer = setInterval(() => {
+    handoverTick();
+    reapRemovedTick();
+}, REAP_INTERVAL_MS);
 superviseTick();

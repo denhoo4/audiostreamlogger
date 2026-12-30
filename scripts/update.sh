@@ -12,8 +12,10 @@
 #   1. Looks for a new version in the channel of this install.
 #   2. Copies the database to data/backups (the last five are kept).
 #   3. Replaces only the services that changed: api, worker, frontend, recorder.
-#      The worker waits for a moment between two jobs. The recorder waits for its window, just
-#      after the overlap with the previous hour has ended.
+#      The worker waits for a moment between two jobs. The recorder waits for the start of
+#      an hour: the new one starts that hour while the old one finishes the previous hour,
+#      so no recording is cut. When the running recorder is too old for that, it is replaced
+#      a few minutes after the hour, which costs every stream some seconds.
 #   4. Checks that each service is healthy, and that recordings are written again.
 #   5. If not, puts the last good version back and skips the bad one. The database
 #      is not put back; the copy is there if you need it.
@@ -22,7 +24,7 @@
 #   UPDATE_CHANNEL        "release" (default): stable versions only
 #                         "beta": test versions too, and every stable version
 #                         "edge": every commit on main ("main" means the same)
-#   RECORDER_UPDATE_HOUR  hour (0-23, time of this machine) in which the recorder may
+#   RECORDER_UPDATE_HOUR  hour (0-23, time of this machine) at which the recorder may
 #                         be replaced, or "any". Default 4.
 #   TELEGRAM_BOT_TOKEN, TELEGRAM_CHAT_ID   send a message after an update or a failure
 #   ASL_PLATFORM          for example linux/amd64, to run other images than this
@@ -75,7 +77,7 @@ compose() {
     docker compose "$@"
 }
 
-container() { compose "$1" ps -a -q "$2" | head -1; }
+container() { compose "$1" ps -a -q --no-trunc "$2" | head -1; }
 
 # Does the running container differ from what <pins> says?
 changed() {
@@ -140,6 +142,142 @@ in_recorder_window() {
     minute=$((10#$(date +%M)))
     if [ "$hour" != any ] && [ "$((10#$(date +%H)))" != "$((10#$hour))" ]; then return 1; fi
     [ "$minute" -ge "$first" ] && [ "$minute" -lt $((first + 10)) ]
+}
+
+# The new recorder needs a few minutes to start before the hour in which it takes over.
+in_handover_window() {
+    local hour minute
+    if [ -n "$(setting HANDOVER_TEST_SECONDS '')" ]; then return 0; fi
+    hour=$(setting RECORDER_UPDATE_HOUR 4)
+    minute=$((10#$(date +%M)))
+    if [ "$hour" != any ] && [ $(((10#$(date +%H) + 1) % 24)) != "$((10#$hour))" ]; then return 1; fi
+    [ "$minute" -ge 50 ] && [ "$minute" -lt 57 ]
+}
+
+# Does the running recorder know how to hand over (src/recorder/handover.js)?
+can_hand_over() { compose "$1" exec -T recorder test -f handover.js 2>/dev/null; }
+
+# handover <pins> <javascript>: runs with the shared row r, in the api container.
+handover() {
+    in_db "$1" "
+        const key = 'recorder_handover';
+        const found = db.prepare('SELECT value FROM app_config WHERE key = ?').get(key);
+        const r = found ? JSON.parse(found.value) : null;
+        const beat = (id) => (r && r.beats && r.beats[id]) || { t: 0, n: 0 };
+        const alive = (id) => Date.now() - beat(id).t < 45000;
+        $2"
+}
+
+# handover_until <pins> <time> <javascript condition>
+handover_until() {
+    while ! handover "$1" "process.exit($3 ? 0 : 1)"; do
+        if [ "$(date +%s)" -ge "$2" ]; then return 1; fi
+        sleep 5
+    done
+}
+
+name_in_row() { docker inspect -f '{{.Config.Hostname}}' "$1"; }
+
+# How many streams of the current hour were written to in the last 30 seconds?
+# Prints a number for audio and one for video.
+written() {
+    docker exec "$1" sh -c 'for d in audio video; do
+        find "/usr/src/app/$d" -type f -name "*-$(date +%Y-%m-%d-%H).*" ! -name "*.json" -newermt "-30 seconds" \
+            | sed "s/\.part[0-9]*\././" | sort -u | wc -l
+    done' | xargs
+}
+
+# Stops the new recorder. The old one sees that and records on.
+undo_hand_over() {
+    docker rm -f "$2" >/dev/null 2>&1 || true
+    handover "$1" "db.prepare('DELETE FROM app_config WHERE key = ?').run(key)" \
+        || log "could not remove the handover from the database"
+}
+
+# finish_hand_over <pins> <old> <new>: the new recorder records, wait for the old one.
+finish_hand_over() {
+    local from
+    from=$(name_in_row "$2")
+    # After the overlap it still checks its files, which takes a while for video.
+    handover_until "$1" $(($(date +%s) + 2700)) "!alive('$from') || beat('$from').n === 0" \
+        || log "the old recorder did not finish in time, stopping it"
+    docker stop "$2" >/dev/null
+    docker rm "$2" >/dev/null
+    handover "$1" "db.prepare('DELETE FROM app_config WHERE key = ?').run(key)" \
+        || log "could not remove the handover from the database"
+}
+
+# hand_over <pins> recorder: runs the new recorder next to the old one, which goes on
+# until the new one has taken over at the start of the hour. Returns 2 when nothing was
+# tried, and 1 when the new recorder is no good; the old one then simply records on.
+hand_over() {
+    local old new from to at before after test
+    old=$(container "$1" recorder)
+    from=$(name_in_row "$old")
+    at=$((($(date +%s) / 3600 + 1) * 3600))
+    test=$(setting HANDOVER_TEST_SECONDS '')
+    if [ -n "$test" ]; then at=$(($(date +%s) + test)); fi
+    handover "$1" "db.prepare('INSERT OR REPLACE INTO app_config (key, value) VALUES (?, ?)')
+        .run(key, JSON.stringify({ at: ${at}000, from: '$from', to: null, beats: {} }))" || return 2
+    if ! handover_until "$1" $(($(date +%s) + 60)) "alive('$from')"; then
+        log "the running recorder does not answer, not replacing it now"
+        handover "$1" "db.prepare('DELETE FROM app_config WHERE key = ?').run(key)" || true
+        return 2
+    fi
+    before=$(written "$old")
+
+    compose "$1" up -d --no-build --no-deps --no-recreate --scale recorder=2 recorder || true
+    new=$(compose "$1" ps -a -q --no-trunc recorder | grep -v "^$old" | head -1)
+    if [ -z "$new" ]; then log "the new recorder could not be created"; undo_hand_over "$1" ''; return 1; fi
+    to=$(name_in_row "$new")
+    if ! handover_until "$1" $((at - 15)) "r && r.to === '$to' && alive('$to')"; then
+        log "the new recorder was not ready before the hour"
+        undo_hand_over "$1" "$new"
+        return 1
+    fi
+    log "the new recorder is ready and takes over at $(date -d "@$at" +%H:%M 2>/dev/null || date -r "$at" +%H:%M)"
+
+    # When it goes wrong, the old one starts the new hour late and the worker cuts the
+    # overlap off, so decide soon: at once when nothing is written, and otherwise after
+    # the time that a slow video stream needs.
+    while [ "$(date +%s)" -lt $((at + 60)) ]; do sleep 5; done
+    while :; do
+        after=$(written "$new") || after='0 0'
+        if enough "$before" "$after" && handover "$1" "process.exit(r && r.to === '$to' && alive('$to') ? 0 : 1)"; then break; fi
+        if [ "$(date +%s)" -ge $((at + 140)) ] || { [ "$after" = '0 0' ] && [ "$before" != '0 0' ]; }; then
+            log "the new recorder does not record well (audio and video streams before: $before, now: $after)"
+            undo_hand_over "$1" "$new"
+            return 1
+        fi
+        sleep 5
+    done
+    log "the new recorder records (audio and video streams before: $before, now: $after)"
+    finish_hand_over "$1" "$old" "$new"
+}
+
+# enough '<audio> <video>' '<audio> <video>': at least half of the streams of each kind?
+# Not all of them: a station can be off the air.
+enough() {
+    set -- $1 $2
+    [ $(($3 * 2)) -ge "$1" ] && [ $(($4 * 2)) -ge "$2" ]
+}
+
+# An update that was interrupted halfway leaves two recorders.
+settle_recorders() {
+    local ids id from='' old='' new=''
+    ids=$(compose "$1" ps -a -q --no-trunc recorder)
+    if [ "$(echo "$ids" | wc -l)" -ne 2 ]; then return 0; fi
+    from=$(handover "$1" "if (r) console.log(r.from)") || return 1
+    for id in $ids; do
+        if [ "$(name_in_row "$id")" = "$from" ]; then old=$id; else new=$id; fi
+    done
+    if [ -z "$old" ] || [ -z "$new" ]; then log "there are two recorders, stop one of them yourself"; return 1; fi
+    log "finishing the interrupted replacement of the recorder"
+    if handover "$1" "const to = '$(name_in_row "$new")'; process.exit(r.to === to && Date.now() > r.at && alive(to) ? 0 : 1)"; then
+        finish_hand_over "$1" "$old" "$new"
+    else
+        undo_hand_over "$1" "$new"
+    fi
 }
 
 # start <pins> <service>: replaces one service and checks it.
@@ -254,7 +392,7 @@ roll_back() {
 }
 
 main() {
-    local mode=${1:-} target s todo='' waiting='' done_now='' backup output now
+    local mode=${1:-} target s todo='' waiting='' done_now='' backup output now how result
     case "$mode" in '' | --now | --check) ;; *) sed -n '2,10p' "$0" | sed 's/^# \{0,1\}//'; exit 2 ;; esac
     # cron has a short PATH; Docker Desktop and Homebrew live here.
     export PATH="$PATH:/usr/local/bin:/opt/homebrew/bin"
@@ -267,6 +405,8 @@ main() {
     find "$STATE/lock" -maxdepth 0 -mmin +120 -exec rmdir {} \; 2>/dev/null || true
     mkdir "$STATE/lock" 2>/dev/null || { log "another update is still running"; exit 0; }
     trap 'rmdir "$STATE/lock" 2>/dev/null || true' EXIT
+
+    if [ "$mode" != --check ] && [ -f "$STATE/target" ]; then settle_recorders "$STATE/target" || exit 1; fi
 
     target=$(newest)
     if [ -z "$target" ]; then log "there is no release yet"; exit 0; fi
@@ -301,8 +441,16 @@ main() {
         # output: a waiting recorder brings us here every five minutes.
         output=$(compose "$STATE/target" pull -q 2>&1) || { log "could not download the images: $output"; exit 1; }
         for s in $todo; do
+            how=start
             if [ "$mode" != --now ] && [ -n "$(container "$STATE/target" "$s")" ]; then
-                if [ "$s" = recorder ] && ! in_recorder_window; then waiting="$waiting $s"; continue; fi
+                if [ "$s" = recorder ]; then
+                    if can_hand_over "$STATE/target"; then
+                        how=hand_over
+                        if ! in_handover_window; then waiting="$waiting $s"; continue; fi
+                    elif ! in_recorder_window; then
+                        waiting="$waiting $s"; continue
+                    fi
+                fi
                 if [ "$s" = worker ] && ! worker_idle "$STATE/target"; then waiting="$waiting $s"; continue; fi
             fi
             if [ -z "$done_now" ]; then
@@ -310,7 +458,10 @@ main() {
                 if [ -n "$backup" ]; then log "database copied to data/backups/$backup"; fi
             fi
             log "updating $s"
-            start "$STATE/target" "$s" || { roll_back "$target" "$s"; exit 1; }
+            result=0
+            "$how" "$STATE/target" "$s" || result=$?
+            if [ "$result" = 2 ]; then waiting="$waiting $s"; continue; fi
+            if [ "$result" != 0 ]; then roll_back "$target" "$s"; exit 1; fi
             done_now="$done_now $s"
         done
     fi

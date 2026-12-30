@@ -63,6 +63,24 @@ Records every configured stream with ffmpeg. The model is deliberately simple:
   `app_config.recorder_last_heartbeat` for the Telegram monitor. The compose
   healthcheck marks the container healthy while the heartbeat is younger than
   300 s.
+- **Handover to a new version** (`handover.js`). `scripts/update.sh` starts the new
+  recorder as a second container of the same service, 3 to 10 minutes before the hour.
+  At the hour the new one starts the new hour; the old one starts nothing any more, but
+  its ffmpegs run on to the normal end of the previous hour, 3 minutes later. So every
+  hour is written by one recorder, in one file. They agree through the row
+  `app_config.recorder_handover` (the moment, who hands over to whom, and a sign of life
+  of both every 5 s). The new recorder only signs up after a self check (`self-check.js`:
+  ffmpeg, ffprobe, writable directories); if it does not, or if it gives no sign of life
+  for 45 s, the old one records on, also after the hour. A minute after the hour
+  `update.sh` also checks that files of the new hour are growing for at least half of the
+  audio and half of the video streams. If nothing is written at all, or still too little
+  after 2 minutes and 20 seconds, it removes the new recorder and the old one takes the
+  hour back. That hour then misses its first 1 to 2.5 minutes. Only the recorder that has to record
+  writes `recorder_last_heartbeat` and `streams.resolver_state`. With
+  `RECORD_MINUTES=60` there is no overlap, so the normal small gap at the hour stays.
+  A recorder without `handover.js` (1.0.2 and older) is still replaced a few minutes
+  after the hour, with a gap. The second container cannot be made when a
+  `docker-compose.local.yml` sets `container_name` for the recorder.
 - At boot it sweeps leftovers of the old fragment model (`.inprogress/`, `.live/`,
   `.finalize.*`, `.live-tmp.*`) from the configured stream folders.
 
@@ -526,7 +544,8 @@ in the SQLite database at `./data/app.db`:
   `default_stream_folder` the player preselects, the `favicon`, the manual
   `country_order` (a JSON array of ISO alpha-2 codes the player and admin Streams
   table honour), and the worker's informational heartbeat/status rows (the
-  recorder also writes `recorder_last_heartbeat`), and the Telegram settings (`telegram_enabled`,
+  recorder also writes `recorder_last_heartbeat`, and `recorder_handover` while a new
+  version takes over), and the Telegram settings (`telegram_enabled`,
   `telegram_bot_token` (secret, write-only, not in either backup download),
   `telegram_chat_id`, `telegram_events`), and the frontend-login settings:
 

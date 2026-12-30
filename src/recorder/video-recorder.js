@@ -43,6 +43,8 @@ function createVideoRecorder({
     overlapSeconds = 0,
     testSecs = null,
     isShuttingDown = () => false,
+    // False while another recorder does this hour (handover.js).
+    mayStart = () => true,
     killStale = () => {},
     dbWrite,
     recordingsDb,
@@ -124,6 +126,9 @@ function createVideoRecorder({
                 tails.set(folder, existing);
             }
         }
+        if (!mayStart()) {
+            return;
+        }
         attempts.noteKind(item);
         if (attempts.blocked(folder)) {
             return;
@@ -146,7 +151,7 @@ function createVideoRecorder({
                 return;
             }
             const detected = await detectVideo(url);
-            if (isShuttingDown() || running.get(folder) !== entry) {
+            if (isShuttingDown() || !mayStart() || running.get(folder) !== entry) {
                 return;
             }
             if (!detected) {
