@@ -37,6 +37,14 @@ function sleepSync(ms) {
 }
 
 /**
+ * True for SQLITE_BUSY: another process holds the lock. node:sqlite puts only
+ * "database is locked" in the message and the number in errcode.
+ */
+function isBusyError(err) {
+    return (err.errcode & 0xff) === 5 || /SQLITE_BUSY/i.test(err.message);
+}
+
+/**
  * Run `fn`, retrying on SQLITE_BUSY up to BUSY_MAX_ATTEMPTS with a short
  * synchronous sleep between attempts. Any non-busy error (or a busy error on the
  * final attempt) is re-thrown.
@@ -46,7 +54,7 @@ function withBusyRetry(fn) {
         try {
             return fn();
         } catch (err) {
-            if (!/SQLITE_BUSY/i.test(err.message) || attempt === BUSY_MAX_ATTEMPTS - 1) {
+            if (!isBusyError(err) || attempt === BUSY_MAX_ATTEMPTS - 1) {
                 throw err;
             }
             sleepSync(BUSY_SLEEP_MS);

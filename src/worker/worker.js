@@ -15,7 +15,7 @@
  */
 const fs = require('fs');
 const log = require('./log');
-const { openDb, withBusyRetry, sleepSync } = require('./db');
+const { openDb, withBusyRetry, isBusyError, sleepSync } = require('./db');
 const { planTick, applyPlan } = require('./claim');
 const { runCleaner } = require('./handlers/cleaner');
 const { runPeakfileGenerator } = require('./handlers/peakfilegenerator');
@@ -108,7 +108,7 @@ function writeTerminal(db, id, status, output) {
             ).run(status, output, id);
             return;
         } catch (err) {
-            if (!/SQLITE_BUSY/i.test(err.message) || attempt === TERMINAL_MAX_ATTEMPTS - 1) {
+            if (!isBusyError(err) || attempt === TERMINAL_MAX_ATTEMPTS - 1) {
                 throw err;
             }
             sleepSync(TERMINAL_SLEEP_MS);
