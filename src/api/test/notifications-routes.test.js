@@ -90,7 +90,7 @@ test('all routes are 401 when anonymous', async () => {
     assert.strictEqual((await testChannel('telegram')).status, 401);
 });
 
-test('GET defaults: nothing set up, all events on, quiet at night, reminders on', async () => {
+test('GET defaults: nothing set up, all events on, no quiet hours, reminders on', async () => {
     const r = await call('GET', N);
     assert.strictEqual(r.status, 200);
     const empty = { set: false, hint: '' };
@@ -102,7 +102,7 @@ test('GET defaults: nothing set up, all events on, quiet at night, reminders on'
         },
         rules: {
             events: { stream_down: true, source_failing: true, hour_missing: true, disk_high: true, job_failed: true, recorder_stale: true },
-            quiet: { enabled: true, start: '23:00', end: '08:00' },
+            quiet: { enabled: false, start: '23:00', end: '08:00' },
             reminders: true,
         },
         open: [],
@@ -156,7 +156,7 @@ test('rules: partial updates, validation, and the events of an older install', a
     assert.strictEqual((await call('GET', N)).body.rules.events.job_failed, false);
     const r = await call('PUT', `${N}/rules`, { events: { disk_high: false }, quiet: { start: '22:30' } });
     assert.strictEqual(r.status, 200);
-    assert.deepStrictEqual(r.body.rules.quiet, { enabled: true, start: '22:30', end: '08:00' });
+    assert.deepStrictEqual(r.body.rules.quiet, { enabled: false, start: '22:30', end: '08:00' });
     assert.strictEqual(r.body.rules.events.disk_high, false);
     assert.strictEqual(r.body.rules.events.job_failed, false);
     assert.strictEqual(r.body.rules.events.stream_down, true);

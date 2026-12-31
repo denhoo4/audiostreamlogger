@@ -84,7 +84,7 @@ const allFields = Object.values(CHANNELS).flatMap((c) => Object.values(c.fields)
 const SECRET_KEYS = allFields.filter((f) => f.secret).map((f) => f.key);
 
 const TIME_RE = /^([01]\d|2[0-3]):[0-5]\d$/;
-const DEFAULT_QUIET = { enabled: true, start: '23:00', end: '08:00' };
+const DEFAULT_QUIET = { enabled: false, start: '23:00', end: '08:00' };
 const isObject = (v) => Boolean(v) && typeof v === 'object' && !Array.isArray(v);
 
 /** Validate a (partial) rules object. Returns { field, error } or null. */

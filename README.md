@@ -242,8 +242,8 @@ the steps to set it up:
 You choose the events: a stream that stopped recording, a failing source, a missing
 hour, a disk that is more than 85% full, a failed job and a recorder that does not
 respond. There is one message per problem, one when it is solved, and at most one
-reminder a day while it lasts. In the quiet hours (23:00 to 08:00 unless you change it)
-messages arrive without sound. The message texts are in Dutch.
+reminder a day while it lasts. Messages make a sound day and night; switch on the quiet
+hours to get them without sound at night. The message texts are in Dutch.
 
 The keys are stored in the database, never shown again, and left out of both backup
 downloads.
