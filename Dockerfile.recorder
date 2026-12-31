@@ -38,6 +38,7 @@ COPY src/recorder/start-attempt.js ./
 COPY src/recorder/reap-removed.js ./
 COPY src/recorder/handover.js ./
 COPY src/recorder/self-check.js ./
+COPY src/recorder/stall-watch.js ./
 COPY src/recorder/resolvers/ ./resolvers/
 
 FROM base

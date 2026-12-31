@@ -52,6 +52,9 @@ function videoOutputOptions(detected) {
             opts.push('-bsf:a', 'aac_adtstoasc');
         }
         opts.push('-movflags', '+frag_keyframe+empty_moov+delay_moov+default_base_moof', '-flush_packets', '1', '-f', 'mp4');
+    } else {
+        // stall-watch.js needs to see the file grow.
+        opts.push('-flush_packets', '1');
     }
     return opts;
 }

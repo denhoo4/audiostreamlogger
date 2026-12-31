@@ -227,6 +227,10 @@ Lessons worth keeping in mind when touching the recorder:
   `-t` only counts media time, so a stalled input never ended and `running` kept the
   stream blocked. Inputs now carry `-rw_timeout` (20 s) and a previous-hour ffmpeg is
   killed at the next start. Do not remove either.
+- **An ffmpeg can hang while it still receives data (2026-12-31).** A video stream wrote
+  nothing for 15 minutes and `-rw_timeout` did not end it; the cause is not certain.
+  `stall-watch.js` now restarts a recording whose files stop growing. It relies on
+  `-flush_packets 1` on every output: keep that, or silent streams look stalled.
 - **The fragment model is gone (branch `simple-recorder`).** `.inprogress`
   fragments, the `state.json` sidecar, `buildTimeline`/`finalize-*`, `.live`
   previews and silence padding were replaced by an hourly start, a 60 s supervision
