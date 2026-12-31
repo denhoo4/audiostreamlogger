@@ -102,7 +102,7 @@ CREATE TABLE IF NOT EXISTS recordings (
 );
 `;
 
-// Persisted de-duplication state for the Telegram notifier (notify/monitor.js):
+// Persisted de-duplication state for the notifications (notify/monitor.js):
 // one row per incident key, so an api restart never re-sends an alert. An
 // incident is "open" while resolved_at IS NULL; one-shot kinds are inserted
 // already resolved.
@@ -114,6 +114,28 @@ CREATE TABLE IF NOT EXISTS notification_incidents (
   notified_at TEXT,
   resolved_at TEXT,
   last_detail TEXT
+);
+`;
+
+// The messages of the notification center and, per channel, what became of them
+// (notify/outbox.js). Kept for 30 days.
+const NOTIFICATIONS_TABLE = `
+CREATE TABLE IF NOT EXISTS notifications (
+  id         INTEGER PRIMARY KEY AUTOINCREMENT,
+  created_at TEXT NOT NULL,
+  kind       TEXT NOT NULL,
+  op         TEXT NOT NULL,
+  text       TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS notification_deliveries (
+  notification_id INTEGER NOT NULL,
+  channel         TEXT    NOT NULL,
+  status          TEXT    NOT NULL CHECK (status IN ('pending','sent','failed')),
+  attempts        INTEGER NOT NULL DEFAULT 0,
+  next_attempt_at TEXT,
+  sent_at         TEXT,
+  error           TEXT,
+  PRIMARY KEY (notification_id, channel)
 );
 `;
 const RECORDINGS_FOLDER_DATE_INDEX = `
@@ -499,6 +521,7 @@ function applySchema(db) {
     db.exec(RECORDINGS_FOLDER_DATE_INDEX);
     db.exec(RECORDINGS_DATE_INDEX);
     db.exec(NOTIFICATION_INCIDENTS_TABLE);
+    db.exec(NOTIFICATIONS_TABLE);
     migrateAppUsers(db);
 }
 

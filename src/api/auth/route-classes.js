@@ -63,9 +63,10 @@ module.exports = {
     'GET /api/analysis/gaps': 'admin',
     'GET /api/analysis/stream-health': 'admin',
     'GET /api/analysis/storage-estimate': 'admin',
-    'GET /api/telegram': 'admin',
-    'PUT /api/telegram': 'admin',
-    'POST /api/telegram/test': 'admin',
+    'GET /api/notifications': 'admin',
+    'PUT /api/notifications/rules': 'admin',
+    'PUT /api/notifications/channels/:id': 'admin',
+    'POST /api/notifications/channels/:id/test': 'admin',
 
     'GET /api/admin/auth/settings': 'admin',
     'PUT /api/admin/auth/settings': 'admin',

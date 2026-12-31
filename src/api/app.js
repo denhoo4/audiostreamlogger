@@ -96,7 +96,7 @@ function createApp({ db, sessionSecret, env = process.env, clock = Date.now, fet
     mount('/api/analysis', require('./routes/analysis'));
     mount('/api/branding', require('./routes/branding'));
     mount('/api/backup', require('./routes/backup'));
-    mount('/api/telegram', require('./routes/telegram'));
+    mount('/api/notifications', require('./routes/notifications'));
     mount('/util', require('./routes/util'));
 
     // OpenAPI docs (admin only): Swagger UI at /api/docs, spec at /api/docs.json.

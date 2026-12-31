@@ -9,13 +9,28 @@ function fmtTime(date) {
     }).format(date);
 }
 
+/** "14:05" today, "30-12 14:05" for another day. */
+function fmtSince(date, now) {
+    const day = (d) =>
+        new Intl.DateTimeFormat('nl-NL', { timeZone: TZ, day: '2-digit', month: '2-digit' }).format(d);
+    return day(date) === day(now) ? fmtTime(date) : `${day(date)} ${fmtTime(date)}`;
+}
+
 function list(names) {
     return names.map((n) => `• ${n}`).join('\n');
 }
 
+/** Problems that stay open until they are solved, as a line in the daily reminder. */
+const PROBLEM = {
+    stream_down: (p) => `${p.name} neemt niet op`,
+    source_failing: (p) => `Bron van ${p.name} mislukt`,
+    disk_high: (p) => (p.pct ? `Schijf is voor ${p.pct}% vol` : 'Schijf is bijna vol'),
+    recorder_stale: () => 'Recorder reageert niet',
+};
+
 const messages = {
-    test: () =>
-        '[test] ✅ Testbericht van AudioStreamLogger. Telegram-meldingen werken.',
+    test: (channel) =>
+        `[test] ✅ Testbericht van AudioStreamLogger. Meldingen via ${channel} werken.`,
     streamsDown: (names) =>
         names.length === 1
             ? `🔴 Stream ${names[0]} ligt al 10+ minuten uit`
@@ -38,6 +53,13 @@ const messages = {
     recorderStale: (since) =>
         `🫀 Recorder reageert niet meer sinds ${fmtTime(since)}`,
     recorderRecovered: () => '🫀 Recorder reageert weer',
+    /** problems: [{ kind, name, pct, openedAt: Date }] */
+    reminder: (problems, now) =>
+        `⏰ Nog niet opgelost:\n${list(
+            problems.map((p) => `${PROBLEM[p.kind](p)} (sinds ${fmtSince(p.openedAt, now)})`)
+        )}`,
+    /** A message that could not be delivered right away says when it was true. */
+    late: (text, createdAt) => `${text}\n(melding van ${fmtTime(createdAt)})`,
 };
 
 module.exports = { messages, fmtTime };

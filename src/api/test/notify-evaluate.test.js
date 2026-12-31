@@ -138,3 +138,18 @@ test('source_failing closes silently when the event is off or the stream is gone
     const gone = evaluate(base({ streams: [], incidents }));
     assert.deepStrictEqual(gone.map((a) => [a.op, a.silent]), [['resolve', true]]);
 });
+
+test('one problem, one alert: a failing source is not also down, and its hours are not also missing', () => {
+    const streams = [{ folder: 'a', name: 'Alpha', createdAtMs: HOUR_START - 5 * HOUR, failures: 4 }];
+    const prev = { date: '2026-10-23', hour: '11', startMs: HOUR_START - HOUR, present: new Set() };
+    const down = base({ streams, lastActivityMs: { a: null } });
+    assert.deepStrictEqual(evaluate(down).map((a) => a.kind), ['source_failing']);
+    const failing = new Map([['source_failing:a', { kind: 'source_failing', resolved_at: null }]]);
+    assert.deepStrictEqual(evaluate({ ...down, prev, incidents: failing }), []);
+    // Reported as down first: the failing source adds nothing new.
+    const isDown = new Map([['stream_down:a', { kind: 'stream_down', resolved_at: null }]]);
+    assert.deepStrictEqual(evaluate({ ...down, prev, incidents: isDown }), []);
+    // The source event is off: the stream is reported as down.
+    const off = evaluate({ ...down, events: { ...ALL_ON, source_failing: false } });
+    assert.deepStrictEqual(off.map((a) => a.kind), ['stream_down']);
+});

@@ -28,13 +28,17 @@ before(async () => {
         microsoft: { clientId: 'ms-client-id', clientSecret: 'MSECRET-sentinel-bbbb' },
     });
     h.db.prepare("INSERT INTO app_config (key,value) VALUES ('telegram_bot_token','123456:TGTOKEN-sentinel-cccc')").run();
+    const secret = h.db.prepare('INSERT INTO app_config (key,value) VALUES (?,?)');
+    secret.run('pushover_user_key', 'POUSER-sentinel-ffff');
+    secret.run('pushover_api_token', 'POTOKEN-sentinel-gggg');
+    secret.run('healthchecks_ping_url', 'https://hc-ping.com/HCURL-sentinel-hhhh');
     h.db.prepare("INSERT INTO app_oidc_flows VALUES ('statehash','google','NONCE-sentinel-dddd','VERIFIER-sentinel-eeee','binderhash','/',?)").run(Date.now() + 1e6);
     const tokenHash = h.db.prepare('SELECT token_hash FROM app_user_sessions').get().token_hash;
     const userHash = h.db.prepare('SELECT password_hash FROM app_users').get().password_hash;
     sentinels = [
         'GSECRET-sentinel-aaaa', 'MSECRET-sentinel-bbbb', 'TGTOKEN-sentinel-cccc', 'NONCE-sentinel-dddd',
         'VERIFIER-sentinel-eeee', userPass, tokenHash, sess.token, userHash, 'sentinel-domain.example',
-        'google-client-id', 'ms-client-id',
+        'google-client-id', 'ms-client-id', 'POUSER-sentinel-ffff', 'POTOKEN-sentinel-gggg', 'HCURL-sentinel-hhhh',
     ];
 });
 after(async () => {
@@ -93,7 +97,7 @@ test('the temp scrub directory is removed after the download', async () => {
 test('JSON export carries no auth_* key or value; import cannot write them', async () => {
     const exp = await (await fetch(`${h.base}/api/backup/export`, { headers: { Cookie: admin } })).text();
     for (const s of sentinels) assert.ok(!exp.includes(s), s);
-    assert.ok(!/auth_|telegram/.test(exp));
+    assert.ok(!/auth_|telegram|pushover|healthchecks/.test(exp));
     const res = await fetch(`${h.base}/api/backup/import`, {
         method: 'POST',
         headers: { Cookie: admin, 'Content-Type': 'application/json' },

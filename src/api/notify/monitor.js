@@ -1,9 +1,10 @@
 /**
- * Telegram notification monitor. Runs in the api process on a 60 s timer,
- * reads state from the DB and the audio volume, evaluates incidents (see
- * evaluate.js), sends Dutch alerts through the send-only Telegram client and
- * persists incident state in notification_incidents so a restart never
- * re-sends an alert.
+ * Notification monitor. Runs in the api process on a 60 s timer, reads state
+ * from the DB and the audio volume, evaluates incidents (see evaluate.js), puts
+ * Dutch messages in the outbox (outbox.js, which sends them) and persists incident
+ * state in notification_incidents so a restart never re-sends an alert. After a
+ * good pass it pings Healthchecks (healthchecks.js), so that goes quiet when the
+ * api, the database or this monitor is broken.
  *
  * A monitor failure must never affect the API: every tick is wrapped and only
  * logs a (token-free) message.
@@ -11,8 +12,10 @@
 const fs = require('fs');
 const path = require('path');
 const log = require('../lib/log');
-const { readTelegramConfig } = require('./config');
-const { sendTelegram, defaultHttpClient } = require('./telegram');
+const { readNotifyConfig, isQuiet } = require('./config');
+const { defaultHttpClient } = require('./http');
+const { enqueue, flush, prune } = require('./outbox');
+const { pingIfDue } = require('./healthchecks');
 const { evaluate } = require('./evaluate');
 const { messages } = require('./messages');
 const { stateFor } = require('../lib/resolvers/state');
@@ -59,7 +62,7 @@ function filesForStamp(deps, folder, stamp) {
     return out;
 }
 
-function collectState(deps, cfg) {
+function collectState(deps, rules) {
     const { db } = deps;
     const nowMs = deps.now();
     const hourStartMs = Math.floor(nowMs / HOUR_MS) * HOUR_MS; // UTC-hour aligned; Amsterdam offsets are whole hours
@@ -99,7 +102,7 @@ function collectState(deps, cfg) {
 
     // Previous hour is only judged once merges have had time to run (after :15).
     let prev = null;
-    if (new Date(nowMs).getMinutes() >= PREV_HOUR_CHECK_MINUTE && cfg.events.hour_missing) {
+    if (new Date(nowMs).getMinutes() >= PREV_HOUR_CHECK_MINUTE && rules.events.hour_missing) {
         const startMs = hourStartMs - HOUR_MS;
         const p = slotParts(startMs);
         const rows = db
@@ -135,13 +138,14 @@ function collectState(deps, cfg) {
 
     const incidents = new Map(
         db
-            .prepare('SELECT key, kind, resolved_at FROM notification_incidents')
+            .prepare('SELECT key, kind, opened_at, notified_at, resolved_at FROM notification_incidents')
             .all()
             .map((r) => [r.key, r])
     );
     return {
         nowMs,
-        events: cfg.events,
+        events: rules.events,
+        remind: rules.reminders && !isQuiet(rules.quiet, new Date(nowMs)),
         streams,
         lastActivityMs,
         hourStartMs,
@@ -162,31 +166,18 @@ function persist(db, action, nowIso, detail) {
                notified_at = excluded.notified_at, resolved_at = excluded.resolved_at,
                last_detail = excluded.last_detail`
         ).run(action.key, action.kind, nowIso, nowIso, action.oneShot ? nowIso : null, detail || null);
+    } else if (action.op === 'remind') {
+        db.prepare('UPDATE notification_incidents SET notified_at = ? WHERE key = ?').run(nowIso, action.key);
     } else {
         db.prepare('UPDATE notification_incidents SET resolved_at = ? WHERE key = ?').run(nowIso, action.key);
     }
 }
 
-/** One evaluation + delivery pass. Returns the number of messages sent. */
-async function runOnce(deps) {
-    const { db } = deps;
-    const cfg = readTelegramConfig(db);
-    if (!cfg.enabled || !cfg.token || !cfg.chatId) {
-        return 0;
-    }
-    const state = collectState(deps, cfg);
-    const nowIso = new Date(state.nowMs).toISOString();
-    const actions = evaluate(state);
-
-    // Silent closes need no message.
-    for (const a of actions.filter((x) => x.silent)) {
-        persist(db, a, nowIso);
-    }
-
-    // Build the messages; chatty kinds are grouped into one message per tick.
+/** Turn the actions into messages; chatty kinds are grouped into one message per tick. */
+function buildBatches(actions, nowMs) {
     const batches = [];
     const names = (op, kind) =>
-        actions.filter((a) => a.op === op && a.kind === kind && !a.silent);
+        actions.filter((a) => a.op === op && (!kind || a.kind === kind) && !a.silent);
     const downs = names('open', 'stream_down');
     if (downs.length) batches.push({ text: messages.streamsDown(downs.map((a) => a.name)), actions: downs });
     const ups = names('resolve', 'stream_down');
@@ -215,29 +206,56 @@ async function runOnce(deps) {
     for (const a of names('resolve', 'recorder_stale')) {
         batches.push({ text: messages.recorderRecovered(), actions: [a] });
     }
-
-    let sent = 0;
-    for (const batch of batches) {
-        const res = await sendTelegram({
-            token: cfg.token,
-            chatId: cfg.chatId,
-            text: batch.text,
-            httpClient: deps.httpClient,
+    const reminders = names('remind');
+    if (reminders.length) {
+        batches.push({
+            text: messages.reminder(
+                reminders.map((a) => ({ ...a, openedAt: new Date(a.openedAtMs) })),
+                new Date(nowMs)
+            ),
+            actions: reminders,
         });
-        if (!res.ok) {
-            // Not persisted, so the next tick retries.
-            log.warn(`notify: telegram send failed: ${res.error}`);
-            continue;
+    }
+    return batches;
+}
+
+/** One evaluation + delivery pass. Returns the number of messages sent. */
+async function runOnce(deps) {
+    const { db } = deps;
+    const cfg = readNotifyConfig(db);
+    const state = collectState(deps, cfg.rules);
+    const nowIso = new Date(state.nowMs).toISOString();
+    const actions = evaluate(state);
+
+    // The incident and its message are stored together, so neither gets lost.
+    db.exec('BEGIN IMMEDIATE');
+    try {
+        for (const a of actions.filter((x) => x.silent)) persist(db, a, nowIso);
+        for (const batch of buildBatches(actions, state.nowMs)) {
+            const { kind, op } = batch.actions[0];
+            enqueue(db, cfg, { kind: op === 'remind' ? 'reminder' : kind, op, text: batch.text }, state.nowMs);
+            for (const a of batch.actions) persist(db, a, nowIso, batch.text.slice(0, 200));
         }
-        sent += 1;
-        for (const a of batch.actions) persist(db, a, nowIso, batch.text.slice(0, 200));
+        // Housekeeping: drop resolved incidents and history older than 30 days.
+        db.prepare('DELETE FROM notification_incidents WHERE resolved_at IS NOT NULL AND resolved_at < ?').run(
+            new Date(state.nowMs - 30 * 24 * HOUR_MS).toISOString()
+        );
+        prune(db, state.nowMs);
+        db.exec('COMMIT');
+    } catch (err) {
+        db.exec('ROLLBACK');
+        throw err;
     }
 
-    // Housekeeping: drop resolved incidents older than 30 days.
-    db.prepare('DELETE FROM notification_incidents WHERE resolved_at IS NOT NULL AND resolved_at < ?').run(
-        new Date(state.nowMs - 30 * 24 * HOUR_MS).toISOString()
-    );
-    return sent;
+    const title = db.prepare("SELECT value FROM app_config WHERE key = 'app_title'").get();
+    return flush({
+        db,
+        cfg,
+        nowMs: state.nowMs,
+        title: title ? title.value : 'AudioStreamLogger',
+        silent: isQuiet(cfg.rules.quiet, new Date(state.nowMs)),
+        httpClient: deps.httpClient,
+    });
 }
 
 /** Start the 60 s timer. The returned timer is unref()ed; clear it on shutdown. */
@@ -258,6 +276,7 @@ function startMonitor({ db, httpClient = defaultHttpClient, intervalMs = TICK_MS
         busy = true;
         try {
             await runOnce(deps);
+            await pingIfDue(deps);
         } catch (err) {
             log.error('notify: monitor tick failed:', err && err.message);
         } finally {

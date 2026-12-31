@@ -1100,70 +1100,120 @@ function buildOpenApiDocument() {
         },
     });
 
-    // ---- telegram notifications (routes/telegram.js, all authed) --------
-    const TelegramConfig = z
+    // ---- notification center (routes/notifications.js, all authed) ------
+    const NotificationField = z.object({
+        set: z.boolean(),
+        hint: z.string().optional().describe('secrets only: last 4 characters, never the value'),
+        value: z.string().optional().describe('only for a field that is not secret'),
+    });
+    const NotificationRules = z
         .object({
-            enabled: z.boolean(),
-            chat_id: z.string(),
-            token_set: z.boolean(),
-            token_hint: z.string().describe('last 4 characters of the token, never the token'),
             events: z.record(z.string(), z.boolean()),
+            quiet: z.object({ enabled: z.boolean(), start: z.string(), end: z.string() }),
+            reminders: z.boolean(),
         })
-        .openapi('TelegramConfig');
-    const TelegramUpdate = z
+        .openapi('NotificationRules');
+    const NotificationSettings = z
         .object({
-            enabled: z.boolean().optional(),
-            token: z
-                .string()
-                .optional()
-                .describe('write-only; omitted keeps the stored token, empty string clears it'),
-            chat_id: z.string().optional(),
-            events: z.record(z.string(), z.boolean()).optional(),
+            channels: z.record(
+                z.string(),
+                z.object({
+                    enabled: z.boolean(),
+                    configured: z.boolean(),
+                    fields: z.record(z.string(), NotificationField),
+                    last_ping: z
+                        .object({ at: z.string(), ok: z.boolean(), error: z.string().optional() })
+                        .nullable()
+                        .optional()
+                        .describe('healthchecks only'),
+                })
+            ),
+            rules: NotificationRules,
         })
-        .openapi('TelegramUpdate');
+        .openapi('NotificationSettings');
+    const NotificationCenter = NotificationSettings.extend({
+        open: z.array(
+            z.object({ key: z.string(), kind: z.string(), opened_at: z.string(), text: z.string().nullable() })
+        ),
+        recent: z.array(
+            z.object({
+                id: z.number().int(),
+                created_at: z.string(),
+                kind: z.string(),
+                op: z.enum(['open', 'resolve', 'remind']),
+                text: z.string(),
+                deliveries: z.array(
+                    z.object({
+                        channel: z.string(),
+                        status: z.enum(['pending', 'sent', 'failed']),
+                        error: z.string().nullable(),
+                        sent_at: z.string().nullable(),
+                    })
+                ),
+            })
+        ),
+    }).openapi('NotificationCenter');
+    const channelParam = z.object({ id: z.enum(['pushover', 'telegram', 'healthchecks']) });
+    const channelFields = z
+        .record(z.string(), z.string())
+        .optional()
+        .describe('write-only; a field left out keeps its value, an empty string clears it');
     registry.registerPath({
         method: 'get',
-        path: '/api/telegram',
-        tags: ['telegram'],
-        summary: 'Read Telegram notification settings (token is never returned)',
+        path: '/api/notifications',
+        tags: ['notifications'],
+        summary: 'Notification settings (without secrets), open problems and recent messages',
         security: authed,
         responses: {
-            200: { description: 'settings', content: json(TelegramConfig) },
+            200: { description: 'notification center', content: json(NotificationCenter) },
             ...authErr,
             ...serverErr,
         },
     });
     registry.registerPath({
         method: 'put',
-        path: '/api/telegram',
-        tags: ['telegram'],
-        summary: 'Update Telegram notification settings',
+        path: '/api/notifications/rules',
+        tags: ['notifications'],
+        summary: 'Choose the events, the quiet hours and the daily reminder',
         security: authed,
-        request: { body: { content: json(TelegramUpdate) } },
+        request: { body: { content: json(NotificationRules.partial()) } },
         responses: {
-            200: { description: 'updated settings', content: json(TelegramConfig) },
+            200: { description: 'updated settings', content: json(NotificationSettings) },
             400: { description: 'validation error', content: json(ErrorResponse) },
             ...authErr,
             ...serverErr,
         },
     });
     registry.registerPath({
-        method: 'post',
-        path: '/api/telegram/test',
-        tags: ['telegram'],
-        summary: 'Send a test message through the Telegram Bot API (sendMessage only)',
+        method: 'put',
+        path: '/api/notifications/channels/{id}',
+        tags: ['notifications'],
+        summary: 'Set up a channel or switch it on or off',
         security: authed,
         request: {
-            body: {
-                content: json(
-                    z.object({ token: z.string().optional(), chat_id: z.string().optional() })
-                ),
-            },
+            params: channelParam,
+            body: { content: json(z.object({ enabled: z.boolean().optional(), fields: channelFields })) },
         },
         responses: {
+            200: { description: 'updated settings', content: json(NotificationSettings) },
+            400: { description: 'validation error', content: json(ErrorResponse) },
+            404: { description: 'unknown channel', content: json(ErrorResponse) },
+            ...authErr,
+            ...serverErr,
+        },
+    });
+    registry.registerPath({
+        method: 'post',
+        path: '/api/notifications/channels/{id}/test',
+        tags: ['notifications'],
+        summary: 'Send one test message, or one ping to Healthchecks',
+        security: authed,
+        request: { params: channelParam, body: { content: json(z.object({ fields: channelFields })) } },
+        responses: {
             200: { description: 'sent', content: json(z.object({ ok: z.boolean() })) },
-            400: { description: 'missing or invalid token/chat id', content: json(ErrorResponse) },
-            502: { description: 'Telegram rejected the message', content: json(ErrorResponse) },
+            400: { description: 'missing or invalid field', content: json(ErrorResponse) },
+            404: { description: 'unknown channel', content: json(ErrorResponse) },
+            502: { description: 'the service refused it or could not be reached', content: json(ErrorResponse) },
             ...authErr,
         },
     });

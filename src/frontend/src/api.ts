@@ -1181,11 +1181,11 @@ export async function getStorageEstimate(): Promise<StorageEstimateResponse> {
   return (await res.json()) as StorageEstimateResponse;
 }
 
-// --- Telegram notifications (/api/telegram, requireAuth) -------------------
-// The bot token is write-only: the server only reports `token_set` and the last
-// four characters (`token_hint`). It is never prefilled into a form.
+// --- Notification center (/api/notifications, requireAuth) ----------------
+// Secrets are write-only: the server only reports `set` and the last four
+// characters (`hint`). They are never prefilled into a form.
 
-export const TELEGRAM_EVENT_KEYS = [
+export const NOTIFICATION_EVENT_KEYS = [
   "stream_down",
   "source_failing",
   "hour_missing",
@@ -1193,81 +1193,94 @@ export const TELEGRAM_EVENT_KEYS = [
   "job_failed",
   "recorder_stale",
 ] as const;
-export type TelegramEventKey = (typeof TELEGRAM_EVENT_KEYS)[number];
+export type NotificationEventKey = (typeof NOTIFICATION_EVENT_KEYS)[number];
+export type NotificationChannelId = "pushover" | "telegram" | "healthchecks";
 
-export interface TelegramSettings {
+export interface NotificationChannel {
   enabled: boolean;
-  chat_id: string;
-  token_set: boolean;
-  token_hint: string;
-  events: Record<TelegramEventKey, boolean>;
+  configured: boolean;
+  /** `hint` for a secret, `value` for a field that is not secret. */
+  fields: Record<string, { set: boolean; hint?: string; value?: string }>;
+  /** Healthchecks only. */
+  last_ping?: { at: string; ok: boolean; error?: string } | null;
 }
 
-/** Writable fields; `token` omitted keeps the stored one, "" clears it. */
-export interface TelegramUpdate {
-  enabled?: boolean;
-  token?: string;
-  chat_id?: string;
-  events?: Partial<Record<TelegramEventKey, boolean>>;
+export interface NotificationRules {
+  events: Record<NotificationEventKey, boolean>;
+  quiet: { enabled: boolean; start: string; end: string };
+  reminders: boolean;
 }
 
-function normalizeTelegram(raw: Partial<TelegramSettings>): TelegramSettings {
-  const events = Object.fromEntries(
-    TELEGRAM_EVENT_KEYS.map((k) => [k, raw.events?.[k] !== false]),
-  ) as Record<TelegramEventKey, boolean>;
-  return {
-    enabled: raw.enabled === true,
-    chat_id: raw.chat_id ?? "",
-    token_set: raw.token_set === true,
-    token_hint: raw.token_hint ?? "",
-    events,
-  };
+export interface NotificationSettings {
+  channels: Record<NotificationChannelId, NotificationChannel>;
+  rules: NotificationRules;
 }
 
-/** GET /api/telegram -> current notification settings (never the token). */
-export async function getTelegramSettings(): Promise<TelegramSettings> {
-  const res = await fetch(`${window.location.origin}/api/telegram`, {
+export interface NotificationMessage {
+  id: number;
+  created_at: string;
+  kind: string;
+  op: "open" | "resolve" | "remind";
+  text: string;
+  deliveries: {
+    channel: NotificationChannelId;
+    status: "pending" | "sent" | "failed";
+    error: string | null;
+    sent_at: string | null;
+  }[];
+}
+
+export interface NotificationCenter extends NotificationSettings {
+  open: { key: string; kind: string; opened_at: string; text: string | null }[];
+  recent: NotificationMessage[];
+}
+
+async function notificationsRequest<T>(
+  path: string,
+  method = "GET",
+  body?: unknown,
+): Promise<T> {
+  const res = await fetch(`${window.location.origin}/api/notifications${path}`, {
+    method,
     credentials: "same-origin",
+    ...(body === undefined
+      ? {}
+      : {
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify(body),
+        }),
   });
   if (!res.ok) {
     throw await toApiError(res);
   }
-  return normalizeTelegram((await res.json()) as Partial<TelegramSettings>);
+  return (await res.json()) as T;
 }
 
-/** PUT /api/telegram -> save settings, returns the stored (token-free) view. */
-export async function saveTelegramSettings(
-  input: TelegramUpdate,
-): Promise<TelegramSettings> {
-  const res = await fetch(`${window.location.origin}/api/telegram`, {
-    method: "PUT",
-    credentials: "same-origin",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify(input),
-  });
-  if (!res.ok) {
-    throw await toApiError(res);
-  }
-  return normalizeTelegram((await res.json()) as Partial<TelegramSettings>);
+/** Settings (never the secrets), open problems and the newest messages. */
+export function getNotifications(): Promise<NotificationCenter> {
+  return notificationsRequest("");
 }
 
-/**
- * POST /api/telegram/test -> send one test message. Typed (unsaved) values win
- * over the stored ones so the admin can test before saving.
- */
-export async function sendTelegramTest(input: {
-  token?: string;
-  chat_id?: string;
-}): Promise<void> {
-  const res = await fetch(`${window.location.origin}/api/telegram/test`, {
-    method: "POST",
-    credentials: "same-origin",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify(input),
-  });
-  if (!res.ok) {
-    throw await toApiError(res);
-  }
+export function saveNotificationRules(
+  rules: NotificationRules,
+): Promise<NotificationSettings> {
+  return notificationsRequest("/rules", "PUT", rules);
+}
+
+/** A field left out keeps its stored value, "" clears it. */
+export function saveNotificationChannel(
+  id: NotificationChannelId,
+  input: { enabled?: boolean; fields?: Record<string, string> },
+): Promise<NotificationSettings> {
+  return notificationsRequest(`/channels/${id}`, "PUT", input);
+}
+
+/** Send one test message (or ping). Typed, unsaved values win over the stored ones. */
+export async function testNotificationChannel(
+  id: NotificationChannelId,
+  fields: Record<string, string>,
+): Promise<void> {
+  await notificationsRequest(`/channels/${id}/test`, "POST", { fields });
 }
 
 // --- Frontend-user login admin client (/api/admin/auth) ------------------

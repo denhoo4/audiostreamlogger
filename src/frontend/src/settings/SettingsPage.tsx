@@ -11,26 +11,27 @@ import BrandingSettings from "./BrandingSettings";
 import WorkerStatus from "./WorkerStatus";
 import RecordingsHealth from "./RecordingsHealth";
 import BackupSettings from "./BackupSettings";
-import TelegramSettings from "./TelegramSettings";
+import NotificationSettings from "./NotificationSettings";
 import UsersLoginSettings from "./UsersLoginSettings";
 import { useAppTitle } from "../useAppTitle";
 
 /** The admin tabs. 'streams' is the default landing tab. */
-type TabId = "streams" | "recordings" | "jobs" | "users" | "system";
+type TabId = "streams" | "recordings" | "jobs" | "users" | "notifications" | "system";
 
 const TABS: { id: TabId; label: string }[] = [
   { id: "streams", label: "Streams" },
   { id: "recordings", label: "Recordings & health" },
   { id: "jobs", label: "Jobs" },
   { id: "users", label: "Users & login" },
+  { id: "notifications", label: "Notifications" },
   { id: "system", label: "System" },
 ];
 
 /**
  * Admin /settings view. On mount it checks GET /auth/me: logged out -> login
  * form; logged in -> the management UI, which groups the existing panels into
- * five tabs (Streams, Recordings & health, Jobs, Users & login, System) plus a
- * logout button. The login settings are loaded here too, because the page-wide
+ * six tabs (Streams, Recordings & health, Jobs, Users & login, Notifications,
+ * System) plus a logout button. The login settings are loaded here too, because the page-wide
  * "Login is off" banner and the pending badge on the tab need them.
  * The anonymous player route is served by <App/> instead (see main.tsx).
  *
@@ -219,10 +220,12 @@ export default function SettingsPage() {
             onRefresh={() => void loadAuthSettings()}
           />
         </Tabs.Panel>
+        <Tabs.Panel value="notifications">
+          <NotificationSettings />
+        </Tabs.Panel>
         <Tabs.Panel value="system">
           <BrandingSettings />
           <BackupSettings />
-          <TelegramSettings />
           <ChangePasswordForm />
         </Tabs.Panel>
       </Tabs>

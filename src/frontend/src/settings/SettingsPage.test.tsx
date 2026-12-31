@@ -183,14 +183,14 @@ describe("SettingsPage auth gate", () => {
     expect(screen.queryByRole("tab")).not.toBeInTheDocument();
   });
 
-  it("renders the five tabs with Streams active by default", async () => {
+  it("renders the six tabs with Streams active by default", async () => {
     stubFetch({ authenticated: true, username: "admin" });
     renderWithMantine(<SettingsPage />);
 
     await screen.findByText("Signed in as admin");
 
     expect(screen.getByRole("tablist")).toBeInTheDocument();
-    for (const label of ["Streams", "Recordings & health", "Jobs", "Users & login", "System"]) {
+    for (const label of ["Streams", "Recordings & health", "Jobs", "Users & login", "Notifications", "System"]) {
       expect(screen.getByRole("tab", { name: label })).toBeInTheDocument();
     }
     // Streams is selected and its panel (StreamTable <h2>Streams</h2>) is shown.
