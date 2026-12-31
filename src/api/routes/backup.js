@@ -20,6 +20,7 @@ const { DatabaseSync } = require('node:sqlite');
 const express = require('express');
 const router = express.Router();
 const { requireAuth } = require('../auth/middleware');
+const { SECRET_KEYS } = require('../notify/config');
 const {
     buildBackup,
     pickSafeConfig,
@@ -89,8 +90,8 @@ router.get('/export', requireAuth, (req, res) => {
  * zeroed instead of lingering in free pages, and a final VACUUM rebuilds the
  * file so no free pages remain. The admin `users` hashes are deliberately KEPT
  * (a restore needs them to log in; they are already in today's download);
- * frontend-user hashes, sessions, OIDC flows, provider secrets and the Telegram
- * token are removed.
+ * frontend-user hashes, sessions, OIDC flows, provider secrets and the
+ * secrets of the notification channels are removed.
  */
 function buildScrubbedCopy(db) {
     const dir = fs.mkdtempSync(path.join(deps.tmpDir, 'bk-'));
@@ -114,8 +115,12 @@ function buildScrubbedCopy(db) {
                 copy.exec('UPDATE app_users SET password_hash = NULL');
             }
             copy.exec(
-                "DELETE FROM app_config WHERE key LIKE 'auth\\_%' ESCAPE '\\' OR key = 'telegram_bot_token'"
+                "DELETE FROM app_config WHERE key LIKE 'auth\\_%' ESCAPE '\\'"
             );
+            const drop = copy.prepare('DELETE FROM app_config WHERE key = ?');
+            for (const key of SECRET_KEYS) {
+                drop.run(key);
+            }
             copy.exec('VACUUM');
         } finally {
             copy.close();

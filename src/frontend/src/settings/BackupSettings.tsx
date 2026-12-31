@@ -133,8 +133,8 @@ export default function BackupSettings() {
           </Group>
           <Text size="xs" c="dimmed">
             The database download leaves out secrets: sign-in provider secrets,
-            frontend user passwords and sessions, and the Telegram token. After
-            restoring it, enter those again.
+            frontend user passwords and sessions, and the keys of the notification
+            channels. After restoring it, enter those again.
           </Text>
         </Stack>
       </Panel>

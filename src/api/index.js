@@ -67,8 +67,8 @@ function startServer() {
     const { startScheduler } = require('./scheduler');
     const schedulerTimer = startScheduler(db);
 
-    // (8b) Telegram notification monitor (send-only; never polls Telegram).
-    // Idle until enabled + configured in Settings; failures only log.
+    // (8b) Notification monitor: Pushover, Telegram (send-only, never polls) and the
+    // Healthchecks ping. Failures only log.
     const { startMonitor } = require('./notify/monitor');
     const monitorTimer = startMonitor({ db });
     // (9) Start the server.

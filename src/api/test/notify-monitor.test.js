@@ -60,7 +60,7 @@ after(() => {
     fs.rmSync(tmpDir, { recursive: true, force: true });
 });
 beforeEach(() => {
-    for (const t of ['streams', 'app_config', 'jobs', 'recordings', 'notification_incidents']) {
+    for (const t of ['streams', 'app_config', 'jobs', 'recordings', 'notification_incidents', 'notifications', 'notification_deliveries']) {
         db.exec(`DELETE FROM ${t}`);
     }
     sent = [];
@@ -114,12 +114,96 @@ test('many streams down are grouped into one message', async () => {
     assert.match(sent[0].text, /^🔴 5 streams liggen al 10\+ minuten uit:/);
 });
 
-test('failed send is retried on the next tick, not recorded', async () => {
+test('a send that fails for now is tried again, a refused one is not', async () => {
     files.alpha[1].mtimeMs = T0;
-    const failing = { async post() { return { ok: false, status: 500, body: { description: 'oops' } }; } };
-    assert.strictEqual(await runOnce(deps(T0 + 20 * MIN, failing)), 0);
-    assert.strictEqual(db.prepare('SELECT COUNT(*) AS n FROM notification_incidents').get().n, 0);
+    const answer = (status) => ({ async post() { return { ok: false, status, body: { description: 'oops' } }; } });
+    const delivery = () => ({ ...db.prepare('SELECT status, attempts, error FROM notification_deliveries').get() });
+    assert.strictEqual(await runOnce(deps(T0 + 20 * MIN, answer(500))), 0);
+    assert.deepStrictEqual(delivery(), { status: 'pending', attempts: 1, error: 'Telegram: oops' });
     assert.strictEqual(await runOnce(deps(T0 + 21 * MIN)), 1);
+    assert.strictEqual(delivery().status, 'sent');
+    assert.strictEqual(await runOnce(deps(T0 + 22 * MIN)), 0);
+
+    disk = { blocks: 1000, bavail: 100 };
+    assert.strictEqual(await runOnce(deps(T0 + 23 * MIN, answer(403))), 0);
+    assert.strictEqual(await runOnce(deps(T0 + 24 * MIN)), 0);
+    assert.strictEqual(db.prepare("SELECT status FROM notification_deliveries ORDER BY notification_id DESC").get().status, 'failed');
+});
+
+test('a late message keeps its order and says when it was true', async () => {
+    files.alpha[1].mtimeMs = T0;
+    const offline = { async post() { throw new Error('offline'); } };
+    await runOnce(deps(T0 + 20 * MIN, offline));
+    files.alpha[1].mtimeMs = T0 + 29 * MIN;
+    await runOnce(deps(T0 + 29 * MIN, offline));
+    files.alpha[1].mtimeMs = T0 + 39 * MIN;
+    assert.strictEqual(await runOnce(deps(T0 + 40 * MIN)), 2);
+    // T0 + 20 min is 14:20 in Amsterdam
+    assert.strictEqual(sent[0].text, '🔴 Stream Alpha ligt al 10+ minuten uit\n(melding van 14:20)');
+    assert.match(sent[1].text, /^🟢 Stream Alpha neemt weer op/);
+});
+
+test('Pushover and Telegram both get the message; a failure of one does not repeat the other', async () => {
+    const key = 'u'.repeat(30);
+    const apiToken = 'a'.repeat(30);
+    setConfig('pushover_enabled', '1');
+    setConfig('pushover_user_key', key);
+    setConfig('pushover_api_token', apiToken);
+    setConfig('app_title', 'Testlogger');
+    files.alpha[1].mtimeMs = T0;
+    const posts = [];
+    let pushoverUp = false;
+    const both = {
+        async post(url, body) {
+            posts.push({ url, body });
+            const ok = pushoverUp || !url.includes('pushover');
+            return { ok, status: ok ? 200 : 503, body: null };
+        },
+    };
+    assert.strictEqual(await runOnce(deps(T0 + 20 * MIN, both)), 1);
+    pushoverUp = true;
+    assert.strictEqual(await runOnce(deps(T0 + 21 * MIN, both)), 1);
+    assert.deepStrictEqual(posts.map((p) => p.url.includes('pushover')).sort(), [false, true, true]);
+    assert.deepStrictEqual(posts.at(-1).body, {
+        token: apiToken, user: key, title: 'Testlogger', message: '🔴 Stream Alpha ligt al 10+ minuten uit',
+    });
+});
+
+test('without a channel the problem is still in the history', async () => {
+    setConfig('telegram_enabled', '0');
+    files.alpha[1].mtimeMs = T0;
+    assert.strictEqual(await runOnce(deps(T0 + 20 * MIN)), 0);
+    assert.match(db.prepare('SELECT text FROM notifications').get().text, /Alpha/);
+    assert.strictEqual(db.prepare('SELECT COUNT(*) n FROM notification_deliveries').get().n, 0);
+});
+
+test('open problems: one reminder a day, after the quiet hours', async () => {
+    const quiet = { enabled: true, start: '00:00', end: '00:00' };
+    setConfig('notify_rules', JSON.stringify({ quiet: { ...quiet, enabled: false } }));
+    disk = { blocks: 1000, bavail: 100 };
+    const at = (ms) => { files.alpha = [{ name: 'x', mtimeMs: 0 }]; db.exec('DELETE FROM streams'); return deps(ms); };
+    assert.strictEqual(await runOnce(at(T0)), 1);
+    assert.strictEqual(await runOnce(at(T0 + 23 * HOUR)), 0);
+    // Due, but quiet: wait.
+    const local = new Date(T0 + 24 * HOUR).getHours();
+    const hh = (h) => `${String((h + 24) % 24).padStart(2, '0')}:00`;
+    setConfig('notify_rules', JSON.stringify({ quiet: { enabled: true, start: hh(local), end: hh(local + 1) } }));
+    assert.strictEqual(await runOnce(at(T0 + 24 * HOUR)), 0);
+    assert.strictEqual(await runOnce(at(T0 + 25 * HOUR)), 1);
+    assert.strictEqual(sent.at(-1).text, '⏰ Nog niet opgelost:\n• Schijf is voor 90% vol (sinds 23-10 14:00)');
+    assert.strictEqual(await runOnce(at(T0 + 26 * HOUR)), 0);
+    setConfig('notify_rules', JSON.stringify({ reminders: false }));
+    assert.strictEqual(await runOnce(at(T0 + 60 * HOUR)), 0);
+});
+
+test('quiet hours: the message comes without sound', async () => {
+    const local = new Date(T0 + 20 * MIN).getHours();
+    const hh = (h) => `${String((h + 24) % 24).padStart(2, '0')}:00`;
+    setConfig('notify_rules', JSON.stringify({ quiet: { enabled: true, start: hh(local), end: hh(local + 1) } }));
+    files.alpha[1].mtimeMs = T0;
+    let body;
+    await runOnce(deps(T0 + 20 * MIN, { async post(_url, b) { body = b; return { ok: true, status: 200 }; } }));
+    assert.strictEqual(body.disable_notification, true);
 });
 
 test('disk, failed job and stale recorder heartbeat each alert once', async () => {

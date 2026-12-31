@@ -60,7 +60,7 @@ Records every configured stream with ffmpeg. The model is deliberately simple:
   SIGTERM/SIGINT (`SHUTDOWN_GRACE_MS` 8 s, below compose's
   `stop_grace_period: 15s`).
 - Health: the loop touches `/tmp/heartbeat` every 60 s and writes
-  `app_config.recorder_last_heartbeat` for the Telegram monitor. The compose
+  `app_config.recorder_last_heartbeat` for the notification monitor. The compose
   healthcheck marks the container healthy while the heartbeat is younger than
   300 s.
 - **Handover to a new version** (`handover.js`). `scripts/update.sh` starts the new
@@ -226,10 +226,18 @@ The Express service and **owner of the database**. It:
 - runs the **notifier** (`src/api/notify/`): a 60 s timer that evaluates stream
   down (no recording for more than 10 minutes, recovery within 2), missing hour
   (checked from :15), disk usage (alert at 85 %, clears below 80 %), failed jobs
-  and the recorder heartbeat (stale after 5 minutes), and sends Telegram
-  `sendMessage` alerts (Dutch texts). Incident state lives in `notification_incidents`
-  so a restart never re-sends; many simultaneous failures are grouped into one
-  message. It never polls Telegram (`getUpdates`/webhook), see HANDOVER;
+  and the recorder heartbeat (stale after 5 minutes). Incident state lives in
+  `notification_incidents` so a restart never re-sends; many simultaneous failures are
+  grouped into one message, one problem gives one alert (a failing source is not also
+  reported as down or as a missing hour), and what is still open after 24 hours gets a
+  daily reminder outside the quiet hours. The Dutch messages go to an outbox
+  (`outbox.js`, tables `notifications` and `notification_deliveries`) and from there to
+  Pushover and Telegram, each on its own: a temporary failure is tried again after 1, 2,
+  5, 15 and then every 30 minutes, for at most 24 hours; a refusal (HTTP 4xx) is not. In the quiet
+  hours they are sent without sound (`priority: -1`, `disable_notification`). It never
+  polls Telegram (`getUpdates`/webhook), see HANDOVER. After every good pass
+  `healthchecks.js` pings the Healthchecks URL when the last ping is 5 minutes old, so a
+  dead api, database or monitor makes Healthchecks raise the alarm;
 - runs a one-time startup backfill that reconciles existing audio files into
   `recordings` rows.
 
@@ -256,9 +264,9 @@ The player is wrapped in `UserAuthProvider` + `AuthGate`
 the visitor is not signed in, and an explicit error screen with Retry when the
 auth bootstrap fails (never the player).
 
-The admin screen has five tabs: Streams, Recordings & health, Jobs (schedules,
-job feed, retention, worker status), Users & login, and System (branding,
-backup, Telegram notifications, admin password). Recordings & health lists the
+The admin screen has six tabs: Streams, Recordings & health, Jobs (schedules,
+job feed, retention, worker status), Users & login, Notifications, and System
+(branding, backup, admin password). Recordings & health lists the
 streams in the same order as the Streams tab (manual `sort_order` within the
 manual country order); the station up/down arrows clamp inside their country.
 The player plays the live hour from the growing primary file (its length derived
@@ -545,9 +553,12 @@ in the SQLite database at `./data/app.db`:
   `country_order` (a JSON array of ISO alpha-2 codes the player and admin Streams
   table honour), and the worker's informational heartbeat/status rows (the
   recorder also writes `recorder_last_heartbeat`, and `recorder_handover` while a new
-  version takes over), and the Telegram settings (`telegram_enabled`,
-  `telegram_bot_token` (secret, write-only, not in either backup download),
-  `telegram_chat_id`, `telegram_events`), and the frontend-login settings:
+  version takes over), and the notification settings: per channel an
+  `_enabled` key and its fields (`pushover_user_key`, `pushover_api_token`,
+  `telegram_bot_token`, `telegram_chat_id`, `healthchecks_ping_url`; all but the chat id
+  are secret, write-only and not in either backup download), `notify_rules` (JSON: events,
+  quiet hours, reminders; `telegram_events` of older installs is read when it is absent)
+  and `healthchecks_last_ping`, and the frontend-login settings:
 
   | Key | Meaning |
   |---|---|
@@ -561,9 +572,10 @@ in the SQLite database at `./data/app.db`:
 - `app_users`, `app_user_identities`, `app_user_sessions`, `app_oidc_flows` —
   frontend users, their linked Google/Microsoft identities, their sessions
   (token hashes) and in-flight OIDC flows (single use, 10 minutes).
-- `notification_incidents` — persisted de-duplication state for the Telegram
-  monitor (`src/api/notify/`, runs in the api every 60 s). It is send-only
-  (`sendMessage`) and never polls Telegram.
+- `notification_incidents` — persisted de-duplication state for the notification
+  monitor (`src/api/notify/`, runs in the api every 60 s).
+- `notifications`, `notification_deliveries` — the messages of the last 30 days and, per
+  channel, whether they were sent.
 
 The database is created and seeded automatically on first start (a single admin
 user `admin` / `admin`, and the default schedules/config). The `./data` directory
@@ -603,10 +615,10 @@ back. Import upserts streams by `folder` and applies only allowlisted config key
 
 The DB download is a **scrubbed copy**: `VACUUM INTO` a private temp dir, then
 with `PRAGMA secure_delete = ON` delete frontend sessions, OIDC flows, admin
-sessions, frontend-user password hashes, every `auth_*` key and the Telegram
-token, then `VACUUM`, then stream and delete it. The admin `users` hash is kept
+sessions, frontend-user password hashes, every `auth_*` key and the keys of
+the notification channels, then `VACUUM`, then stream and delete it. The admin `users` hash is kept
 so a restore can log in. After a restore, re-enter provider secrets, user
-passwords and the Telegram token. `backup-auth.test.js` byte-scans the download
+passwords and the notification keys. `backup-auth.test.js` byte-scans the download
 for sentinel secrets.
 
 ## How to run

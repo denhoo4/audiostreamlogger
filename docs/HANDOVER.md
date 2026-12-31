@@ -9,7 +9,7 @@ system design lives in [ARCHITECTURE.md](ARCHITECTURE.md).
 ## Current state
 
 The modernization roadmap, the frontend UI/UX overhaul, the simple recorder with
-part merge, per-stream retention, the Telegram monitor, the frontend login wall
+part merge, per-stream retention, the notification monitor, the frontend login wall
 (local accounts, Google, Microsoft) and the video logger (MP4, kind conversion, URL
 resolver) are all merged to `origin/main` and run in production
 (https://logger.dennisflix.nl, behind Nginx Proxy Manager). The login master switch is
@@ -135,13 +135,15 @@ Why this matters:
 itself does not read these two variables). Convention: send a short message at
 **workflow START and COMPLETION only** — not a running commentary.
 
-**Telegram setup for the app itself.** In Settings -> System -> Notifications enter
-the bot token (write-only, shown masked), the chat id, switch it on and use the
-test button. Create the bot with @BotFather and get the chat id by messaging the bot
+**Notifications of the app itself.** Settings -> Notifications has Pushover, Telegram
+and Healthchecks, each with its setup steps and a test button; see README. For Telegram, create the bot with
+@BotFather and get the chat id by messaging the bot
 once. Events: stream down >10 min (+ recovery), missing hour, disk >85%, failed
 worker job, stale recorder heartbeat, source failing (3 failed starts in a row, +
 recovery). The monitor runs in the api and keeps its
-incident state in `notification_incidents`.
+incident state in `notification_incidents`. To add a channel: an entry in `CHANNELS`
+(`src/api/notify/config.js`), a sender in `outbox.js` and an entry in
+`NotificationChannelPanel.tsx`.
 
 **Never call `getUpdates` (or set a webhook) with this token.** The app is
 send-only (`sendMessage`), because the same token is shared with another bot
@@ -177,7 +179,7 @@ wall"). Things to know when touching it:
   Proxy Manager -> frontend nginx -> api), otherwise all visitors share one IP
   for rate limiting and the `Secure` flag can be wrong without a base URL. The
   production `.env` already has it set.
-- **Secrets**: provider client secrets and the Telegram token live in
+- **Secrets**: provider client secrets and the notification keys live in
   `app_config`, are write-only in the API and left out of the JSON export and the
   scrubbed `/api/backup/db` download; re-enter them after restoring a backup.
 - **nginx notes** (`src/frontend/nginx.conf`): `/audio/` and `/video/` use `auth_request

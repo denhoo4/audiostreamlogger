@@ -10,27 +10,9 @@
  * The HTTP client is injectable (`httpClient.post(url, body) -> {ok,status,body}`)
  * so tests never touch the network. The token is redacted from every error.
  */
-const API_BASE = 'https://api.telegram.org';
-const TIMEOUT_MS = 10000;
+const { defaultHttpClient, isTemporary } = require('./http');
 
-/** Default client: global fetch over HTTPS with a hard timeout. */
-const defaultHttpClient = {
-    async post(url, body) {
-        const res = await fetch(url, {
-            method: 'POST',
-            headers: { 'content-type': 'application/json' },
-            body: JSON.stringify(body),
-            signal: AbortSignal.timeout(TIMEOUT_MS),
-        });
-        let parsed = null;
-        try {
-            parsed = await res.json();
-        } catch {
-            // non-JSON body
-        }
-        return { ok: res.ok, status: res.status, body: parsed };
-    },
-};
+const API_BASE = 'https://api.telegram.org';
 
 /** Strip the token (and any /bot<token>/ path) from a message. */
 function redact(text, token) {
@@ -42,16 +24,20 @@ function redact(text, token) {
 }
 
 /**
- * Send one text message. Returns {ok:true} or {ok:false, error} (error is
+ * Send one text message. Returns {ok:true} or {ok:false, error, temporary} (error is
  * redacted and safe to log or show to the admin). Never throws.
  */
-async function sendTelegram({ token, chatId, text, httpClient = defaultHttpClient }) {
+async function sendTelegram({ token, chatId, text, silent = false, httpClient = defaultHttpClient }) {
     if (!token || !chatId) {
         return { ok: false, error: 'bot token and chat id are required' };
     }
     const url = `${API_BASE}/bot${token}/sendMessage`;
     try {
-        const res = await httpClient.post(url, { chat_id: chatId, text });
+        const res = await httpClient.post(url, {
+            chat_id: chatId,
+            text,
+            ...(silent ? { disable_notification: true } : {}),
+        });
         if (res && res.ok) {
             return { ok: true };
         }
@@ -59,13 +45,18 @@ async function sendTelegram({ token, chatId, text, httpClient = defaultHttpClien
             res && res.body && typeof res.body.description === 'string'
                 ? res.body.description
                 : `HTTP ${res ? res.status : '?'}`;
-        return { ok: false, error: redact(`Telegram: ${detail}`, token) };
+        return {
+            ok: false,
+            error: redact(`Telegram: ${detail}`, token),
+            temporary: isTemporary(res ? res.status : 0),
+        };
     } catch (err) {
         return {
             ok: false,
             error: redact(`Telegram request failed: ${err && err.message}`, token),
+            temporary: true,
         };
     }
 }
 
-module.exports = { sendTelegram, redact, defaultHttpClient, API_BASE };
+module.exports = { sendTelegram, redact, API_BASE };

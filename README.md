@@ -18,7 +18,7 @@ the tests see [docs/TESTING.md](docs/TESTING.md).
 | --- | --- |
 | `recorder` | Records every stream with ffmpeg. At the hourly tick (minute `recorder_minute`, default `:00`) it starts one ffmpeg per stream that records until the end of the hour into `<folder>-<YYYY-MM-DD-HH>.<ext>`. A 60 s supervision loop starts any stream that is not running; a stream deleted in Settings has its running ffmpeg stopped within about 5 s; when the hour's primary file already exists the restart goes into `<folder>-<stamp>.part2.<ext>`, `.part3`, ... which the worker merges back into one hour file. An attempt that captures no audio leaves no file. |
 | `worker` | Runs one job at a time: **cleaner** (prune old recordings), **peakfilegenerator** (merges the parts of past hours, trims them to 60 minutes, then generates waveforms), **videofinalize** (merges and trims video hours), **reconcile** (sync disk ↔ DB). |
-| `api` | Express backend; owns the SQLite database, admin and player auth, the admin screen's endpoints, the job scheduler, the Telegram monitor, and OpenAPI docs. Internal only (not published). |
+| `api` | Express backend; owns the SQLite database, admin and player auth, the admin screen's endpoints, the job scheduler, the notification monitor, and OpenAPI docs. Internal only (not published). |
 | `frontend` | React + Vite SPA served by nginx, which also serves `/audio` and `/video` (behind an `auth_request` check) and proxies the api (same-origin, no CORS). |
 
 All configuration lives in a SQLite database at `./data/app.db`. There is no
@@ -187,8 +187,8 @@ URLs that already end in `.m3u8` or an audio extension skip the page fetch and g
 
 A source that fails to start is retried with a backoff of 1, 2, 5 and 10 minutes
 (reset after a run of at least a minute), for audio and video. After 3 failed
-attempts in a row the Telegram notifier sends one `source_failing` alert, and one
-message when the stream recovers (the event can be switched off in Settings).
+attempts in a row you get one `source_failing` notification, and one message when the
+stream recovers (the event can be switched off in Settings).
 
 Tips:
 
@@ -218,14 +218,35 @@ redirect URIs, rollout order): [docs/AUTH-SETUP.md](docs/AUTH-SETUP.md).
 
 ## What you can do from `/settings`
 
-Five tabs: **Streams** (add/edit/remove streams with per-stream codec and
+Six tabs: **Streams** (add/edit/remove streams with per-stream codec and
 retention, manual stream and country ordering, a default stream), **Recordings &
 health** (per-stream analysis, stream health, storage estimate), **Jobs**
 (schedules, run now, live job feed, retention, worker status), **Users & login** (who may open
-the player), and **System** (title and favicon, JSON/DB backup and import,
-Telegram notifications for stream down, missing hour, full disk, failed job and
-unhealthy recorder, admin password). Full detail lives in
+the player), **Notifications** (see below), and **System** (title and favicon, JSON/DB
+backup and import, admin password). Full detail lives in
 [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md).
+
+## Notifications
+
+`/settings` -> **Notifications** shows what is wrong now and the messages of the last 30
+days. It can also send them to you. Each service has its own switch, a test button and
+the steps to set it up:
+
+- **Pushover**: your user key and the API token of an application you make there.
+- **Telegram**: the token of your own bot and your chat id.
+- **Healthchecks.io** (or your own Healthchecks server): the logger calls a ping URL every
+  5 minutes, and Healthchecks warns you when that stops. That covers what the logger
+  cannot report itself: the server is down or has no internet. Use Period 5 minutes and
+  Grace Time 10 minutes.
+
+You choose the events: a stream that stopped recording, a failing source, a missing
+hour, a disk that is more than 85% full, a failed job and a recorder that does not
+respond. There is one message per problem, one when it is solved, and at most one
+reminder a day while it lasts. Messages make a sound day and night; switch on the quiet
+hours to get them without sound at night. The message texts are in Dutch.
+
+The keys are stored in the database, never shown again, and left out of both backup
+downloads.
 
 ## Video streams
 
