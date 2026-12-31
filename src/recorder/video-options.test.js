@@ -17,7 +17,7 @@ test('videoOutputOptions: mp3 audio has no aac bitstream filter, no audio is fin
 });
 test('videoOutputOptions: mkv fallback options are exactly the old ones', () => {
     for (const d of [{ videoCodec: 'mpeg2video', audioCodec: 'mp2' }, { videoCodec: 'h264', audioCodec: 'ac3' }]) {
-        assert.deepStrictEqual(videoOutputOptions(d), ['-c', 'copy', '-map_metadata', '0', '-fflags', '+bitexact']);
+        assert.deepStrictEqual(videoOutputOptions(d), ['-c', 'copy', '-map_metadata', '0', '-fflags', '+bitexact', '-flush_packets', '1']);
     }
 });
 test('chooseContainer: mp4 for h264/hevc + aac/mp3/none, mkv otherwise', () => {

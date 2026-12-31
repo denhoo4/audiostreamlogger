@@ -20,6 +20,7 @@ const { resolveStreamUrl } = require('./resolvers');
 const { createAttemptTracker, redact: redactUrls } = require('./start-attempt');
 const { createHandover } = require('./handover');
 const { selfCheck } = require('./self-check');
+const { createStallWatch, watch, runLength, CHECK_INTERVAL_MS } = require('./stall-watch');
 
 // Last-resort process-level safety net: a single stray async rejection must never
 // kill the recorder (a dead recorder records nothing for every stream). These
@@ -147,6 +148,9 @@ function spawnFfmpeg(item, outPath, durationSeconds, detected) {
     }
     return command
         .outputOptions(copy ? copyOutputOptions(enc) : outputOptionsFor(enc))
+        // Write every packet at once. Otherwise ffmpeg holds back up to 256 kB, which is
+        // minutes of a silent source, and stall-watch.js would take that for a stall.
+        .outputOptions('-flush_packets', '1')
         .output(outPath);
 }
 
@@ -250,6 +254,9 @@ function reapRemovedTick() {
 function restartFolder(folder, captured) {
     const fresh = freshItem(readStreamsResult(), folder, captured);
     return fresh ? startIfIdle(fresh) : undefined;
+}
+function restartNow(folder, captured) {
+    Promise.resolve(restartFolder(folder, captured)).catch((err) => log.error(`recorder: restart for ${folder} failed:`, err));
 }
 // folder -> stamp already logged by the hour guard (one info line per hour).
 const guardLogged = new Map();
@@ -370,12 +377,14 @@ async function startIfIdle(item) {
         const startedAt = Date.now();
         const command = spawnFfmpeg({ ...item, url }, outPath, secondsLeft + OVERLAP_SECONDS, detected);
         entry.command = command;
+        watch(entry, command, [outPath], startedAt);
         let settled = false;
         const onExit = async (reason, clean) => {
             if (settled) {
                 return;
             }
             settled = true;
+            entry.exited = true;
             try {
                 const res = await cleanupEmptyAttempt(outPath);
                 if (!res.kept) {
@@ -398,7 +407,12 @@ async function startIfIdle(item) {
                 log.info(`recorder: ffmpeg for ${item.name} (folder ${folder}) stopped (${reason}).`);
                 return;
             }
-            const runMs = Date.now() - startedAt;
+            const runMs = runLength(entry);
+            if (entry.stalled) {
+                attempts.failed(item, runMs, 'recording stopped writing');
+                restartNow(folder, item);
+                return;
+            }
             if (!clean) {
                 attempts.failed(item, runMs, 'recording ended with an error');
                 log.error(`recorder: ffmpeg for ${item.name} (folder ${folder}) failed (${redactUrls(reason)}); the 60s loop will retry.`);
@@ -406,7 +420,7 @@ async function startIfIdle(item) {
             }
             attempts.clean(item, runMs);
             if (runMs >= IMMEDIATE_RESTART_MIN_RUN_MS) {
-                Promise.resolve(restartFolder(folder, item)).catch((err) => log.error(`recorder: restart for ${folder} failed:`, err));
+                restartNow(folder, item);
             }
         };
         command
@@ -450,6 +464,13 @@ function reapTails() {
         }
     }
 }
+
+const checkStalls = createStallWatch({
+    running,
+    currentStamp: () => currentHourStamp(new Date()),
+    stop: killStale,
+    log,
+});
 
 // Every REAP_INTERVAL_MS and at each hour change: is this still the recorder that has
 // to record? The previous hour always runs on to its normal end.
@@ -550,6 +571,7 @@ scheduleReread(RESCHEDULE_FIRST_RETRIES_MS);
 const SHUTDOWN_GRACE_MS = 8000;
 let superviseTimer = null;
 let reapTimer = null;
+let stallTimer = null;
 function shutdown(signal) {
     if (shuttingDown) {
         return;
@@ -573,6 +595,10 @@ function shutdown(signal) {
     if (reapTimer) {
         clearInterval(reapTimer);
         reapTimer = null;
+    }
+    if (stallTimer) {
+        clearInterval(stallTimer);
+        stallTimer = null;
     }
     handover.leave();
     for (const [folder, entry] of running) {
@@ -642,4 +668,5 @@ reapTimer = setInterval(() => {
     handoverTick();
     reapRemovedTick();
 }, REAP_INTERVAL_MS);
+stallTimer = setInterval(checkStalls, CHECK_INTERVAL_MS);
 superviseTick();

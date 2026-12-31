@@ -18,6 +18,7 @@ const { createAttemptTracker, redact, RESOLVE_TRIES, RESOLVE_RETRY_MS } = requir
 const { videoOutputOptions, audioCompanionOptions, chooseContainerAndExt } = require('./video-options');
 const { secondsUntilNextHour, currentHourStamp } = require('./time-helpers');
 const { isTailExpired } = require('./record-window');
+const { watch, runLength } = require('./stall-watch');
 
 const INPUT_STALL_TIMEOUT_US = 20 * 1000 * 1000;
 // Same threshold as the audio branch: a clean end after this long restarts at once.
@@ -247,13 +248,17 @@ function createVideoRecorder({
                 command.output(audioPath).outputOptions(audioOpts).duration(duration);
             }
             entry.command = command;
-            const startedAt = Date.now();
+            watch(entry, command, audioPath ? [videoPath, audioPath] : [videoPath], Date.now());
             let settled = false;
+            const restartNow = () => {
+                Promise.resolve(restart(folder, item)).catch((err) => log.error(`recorder: restart for ${folder} failed:`, err));
+            };
             const onExit = async (reason, clean) => {
                 if (settled) {
                     return;
                 }
                 settled = true;
+                entry.exited = true;
                 try {
                     // A video without audio must not be dropped for lacking an audio stream.
                     const videoCheck = detected.audioCodec ? {} : { runFfprobe: probeVideoStream };
@@ -282,9 +287,14 @@ function createVideoRecorder({
                 if (tails.get(folder) === entry) {
                     tails.delete(folder);
                 }
-                const runMs = Date.now() - startedAt;
+                const runMs = runLength(entry);
                 if (entry.intentionalStop || isShuttingDown()) {
                     log.info(`recorder: ffmpeg for ${item.name} (folder ${folder}) stopped (${redact(reason)}).`);
+                    return;
+                }
+                if (entry.stalled) {
+                    attempts.failed(item, runMs, 'recording stopped writing');
+                    restartNow();
                     return;
                 }
                 if (clean) {
@@ -298,7 +308,7 @@ function createVideoRecorder({
                 }
                 // VIDEO_TEST_SECS runs once: no immediate restart.
                 if (!testSecs && runMs >= IMMEDIATE_RESTART_MIN_RUN_MS) {
-                    Promise.resolve(restart(folder, item)).catch((err) => log.error(`recorder: restart for ${folder} failed:`, err));
+                    restartNow();
                 }
             };
             command

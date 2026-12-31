@@ -350,7 +350,7 @@ test('mkv fallback: mpeg2video/ac3 source still writes .mkv with the old options
     await t.rec.startIfIdle(ITEM);
     const calls = t.cmds[0].calls;
     assert.ok(calls.some((c) => c[0] === 'output' && c[1].endsWith('3fm-2026-10-23-14.mkv')));
-    assert.deepStrictEqual(calls.find((c) => c[0] === 'outputOptions')[1], ['-c', 'copy', '-map_metadata', '0', '-fflags', '+bitexact']);
+    assert.deepStrictEqual(calls.find((c) => c[0] === 'outputOptions')[1], ['-c', 'copy', '-map_metadata', '0', '-fflags', '+bitexact', '-flush_packets', '1']);
     assert.deepStrictEqual(t.db.find((r) => r[0] === 'start'), ['start', '3fm', '2026-10-23-14', 'mkv']);
 });
 
@@ -374,4 +374,31 @@ test('the recorder that is finishing leaves the previous hour running', async ()
     assert.strictEqual(t.tails.get('3fm'), entry);
     assert.strictEqual(command.killed, null);
     assert.strictEqual(t.cmds.length, 0);
+});
+
+test('a stalled recording gets a new part at once and keeps the earlier part', async () => {
+    const restarted = [];
+    const t = setup({ restart: (folder) => { restarted.push(folder); return t.rec.startIfIdle(ITEM); } });
+    await t.rec.startIfIdle(ITEM);
+    const entry = t.running.get('3fm');
+    fs.writeFileSync(entry.watch.outputs[0], 'video');
+    fs.writeFileSync(entry.watch.outputs[1], 'audio');
+    entry.watch.grewAt += 26 * 60 * 1000;
+    entry.stalled = true;
+    t.cmds[0].emit('error', new Error('ffmpeg exited with code 255'));
+    for (let i = 0; i < 5; i++) await tick();
+    assert.deepStrictEqual(restarted, ['3fm']);
+    assert.strictEqual(t.cmds.length, 2);
+    assert.ok(t.running.get('3fm').watch.outputs.every((p) => p.includes('.part2.')));
+    assert.ok(fs.existsSync(entry.watch.outputs[0]));
+});
+
+test('a source that stalls right after the start gets the normal backoff', async () => {
+    const t = setup({ restart: () => t.rec.startIfIdle(ITEM) });
+    await t.rec.startIfIdle(ITEM);
+    t.running.get('3fm').stalled = true;
+    t.cmds[0].emit('error', new Error('ffmpeg was killed with signal SIGKILL'));
+    for (let i = 0; i < 5; i++) await tick();
+    assert.strictEqual(t.rec.backoff.get('3fm').failures, 1);
+    assert.strictEqual(t.cmds.length, 1);
 });

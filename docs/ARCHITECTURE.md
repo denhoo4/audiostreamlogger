@@ -47,6 +47,16 @@ Records every configured stream with ffmpeg. The model is deliberately simple:
   loop restarts it. A previous-hour ffmpeg that is still alive after its overlap
   window (hung source, or an HLS source whose `-t` counts media time, such as
   StuBru) is logged at INFO, SIGTERMed (SIGKILL after 5 s) and replaced.
+- **Stalled recordings** (`stall-watch.js`). An ffmpeg can also run on without writing,
+  while its source still delivers data, for example a live HLS playlist that keeps
+  loading without new segments. Every 15 s the recorder looks at the size of the files
+  of each running recording of the current hour. After 8 checks in a row without growth
+  (2 minutes) it stops that ffmpeg and starts the next `.partN` right away; the earlier
+  part is kept. For video, growth of either the video or the audio file is enough. All
+  outputs use `-flush_packets 1`: without it ffmpeg holds back up to 256 kB, so a silent
+  FLAC or Opus recording can go minutes without a write while nothing is wrong. A source
+  that writes less than a minute before it stalls counts as a failed attempt, with the
+  normal backoff.
 - **Removed streams.** The api and recorder share only the SQLite file, so the
   `streams` row is the stop signal. A reaper (`reap-removed.js`, every 5 s and before
   each supervision pass) compares `running`/`tails` with the streams table and stops
