@@ -85,6 +85,9 @@ jobs:
       # in a new image.
       - name: Check that the images have all security updates
         run: bash scripts/security-check.sh built
+      - name: TEMPORARY what is missing in published images
+        if: matrix.name == 'images'
+        run: bash scripts/security-check.sh edge || echo "exit $?"
       # 30 worker tests need ffmpeg/audiowaveform and skip themselves in the plain
       # Node job above. The worker image has both, so nothing may be skipped here.
       - name: Run all worker tests in the worker image
