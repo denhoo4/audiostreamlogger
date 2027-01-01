@@ -173,7 +173,7 @@ tests instead.
 
 ## How to run
 
-The host has no Node installed; backend tests run inside the `node:26-bookworm`
+The host has no Node installed; backend tests run inside the `node:26-trixie`
 image that the services already use. The frontend tests run the same way. The
 commands below mirror exactly what CI runs.
 
@@ -194,9 +194,9 @@ cd src/frontend && npm ci && npm run build && npm run test -- --run
 On the host (no Node), run the same thing inside a container, for example:
 
 ```bash
-docker run --rm -v "$PWD/src/api":/app -w /app node:26-bookworm \
+docker run --rm -v "$PWD/src/api":/app -w /app node:26-trixie \
   bash -lc "npm ci && node --test"
-docker run --rm -v "$PWD/src/frontend":/app -w /app node:26-bookworm \
+docker run --rm -v "$PWD/src/frontend":/app -w /app node:26-trixie \
   bash -lc "npm ci && npx tsc -b && npx vite build && npx vitest run"
 ```
 
@@ -206,7 +206,7 @@ are gitignored. The worker tests that need ffmpeg/audiowaveform run for real
 inside the built worker image (`docker build -f Dockerfile.worker -t tmp-worker .`
 then `docker run --rm tmp-worker node --test`).
 
-(The `node:26-bookworm` image already carries `python3 make g++`, which the
+(The `node:26-trixie` image already carries `python3 make g++`, which the
 `argon2` native addon needs during `npm ci`; `Dockerfile.api` installs them
 explicitly.)
 

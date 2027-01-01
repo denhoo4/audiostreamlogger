@@ -16,7 +16,7 @@ PROJECT=asl-update-test
 SERVICES="api worker frontend recorder"
 
 # The images that `docker compose build` made, whatever the directory is called.
-built() { docker compose config --format json | docker run --rm -i node:26-bookworm node -e "
+built() { docker compose config --format json | docker run --rm -i node:26-trixie node -e "
     const c = JSON.parse(require('fs').readFileSync(0));
     console.log(c.services['$1'].image || c.name + '-$1')"; }
 
@@ -30,7 +30,7 @@ cleanup() {
     docker ps -aq --filter "label=com.docker.compose.project=$PROJECT" | xargs -r docker rm -f >/dev/null || true
     docker network ls -q --filter "label=com.docker.compose.project=$PROJECT" | xargs -r docker network rm >/dev/null || true
     docker rm -f asl-update-registry >/dev/null 2>&1 || true
-    docker run --rm -v "$ROOT:/r" node:26-bookworm sh -c 'rm -rf /r/*' || true
+    docker run --rm -v "$ROOT:/r" node:26-trixie sh -c 'rm -rf /r/*' || true
     exit "$status"
 }
 trap cleanup EXIT

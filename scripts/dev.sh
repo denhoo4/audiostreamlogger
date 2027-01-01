@@ -17,7 +17,7 @@ cd "$(dirname "${BASH_SOURCE[0]}")/.."
 PROJECT="${DEV_PROJECT:-asl-dev}"
 export PORT="${DEV_PORT:-9713}"
 BASE="http://127.0.0.1:$PORT"
-NODE_IMAGE=node:26-bookworm
+NODE_IMAGE=node:26-trixie
 
 mkdir -p .dev/audio .dev/video .dev/data
 # An own env file, so a real .env in this directory is never read.

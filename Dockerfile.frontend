@@ -1,5 +1,5 @@
 # ---- Stage 1: build the React (Vite) SPA ----
-FROM node:26-bookworm AS build
+FROM node:26-trixie AS build
 
 WORKDIR /usr/src/app
 
