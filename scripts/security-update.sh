@@ -4,18 +4,24 @@
 #
 #   1. Merges the security updates of npm packages that Dependabot offers, when all
 #      checks are green. Only minor and patch versions (see .github/dependabot.yml).
-#   2. Builds the images on main (`edge`) again when there is a newer base image, or when
-#      security updates of Debian are missing in them.
-#      publish.yml first runs all checks on it.
-#   3. Starts a stable version when the newest one misses any of that, at most once
-#      every RELEASE_DAYS days. It waits for approval, like every stable version.
+#   2. Starts a stable version when what is on main only has newer security updates than the
+#      newest stable version (scripts/security-only.sh) and ran on `edge` for TEST_DAYS
+#      days. It needs no approval. With other new code in it, it waits for approval like
+#      every stable version. At most once every RELEASE_DAYS days.
+#   3. Builds the images on main (`edge`) again when there is a newer base image, or when
+#      security updates of Debian are missing in them. publish.yml first runs all checks.
+#      Not within TEST_DAYS days of the last build, or that would never have been tested.
+#
+# An open issue with the label `release-hold` stops step 2, for example when an install on
+# `edge` has a problem.
 #
 # What needs a person goes to the file ATTENTION, one line each.
 set -euo pipefail
 cd "$(dirname "${BASH_SOURCE[0]}")/.."
 
 ATTENTION=${ATTENTION:?set ATTENTION to a file}
-RELEASE_DAYS=${RELEASE_DAYS:-30}
+RELEASE_DAYS=${RELEASE_DAYS:-7}
+TEST_DAYS=${TEST_DAYS:-3}
 SERVICES="api worker recorder frontend"
 : > "$ATTENTION"
 attention() { echo "attention: $*"; echo "- $*" >> "$ATTENTION"; }
@@ -61,7 +67,7 @@ for s in $SERVICES; do
     fi
 done
 
-# --- 2. images on main
+# --- the base images and the last build
 # A base image that nobody builds any more never gets updates, and nothing else shows that.
 for base in $(sed -n 's/^FROM \([^ ]*:[^ ]*\).*/\1/p' Dockerfile.* | sort -u); do
     docker pull -q "$base" >/dev/null
@@ -73,37 +79,50 @@ last=$(gh run list --workflow publish.yml --branch main --limit 1 --json status,
 read -r status conclusion url <<<"$last"
 if [ "$status" = completed ] && [ "$conclusion" != success ]; then attention "The last [Publish images]($url) did not succeed."; fi
 
+if [ "$status" != completed ]; then echo "Publish images is running, look again tomorrow"; exit 0; fi
+publish() {
+    gh workflow run publish.yml --ref main -f rebuild="$1"
+    echo "started Publish images, rebuild: ${1:-nothing}"
+}
+# A merge with the token of a workflow does not start publish.yml by itself.
+if [ "$merged" = 1 ]; then publish ''; exit 0; fi
+
 check edge
 rebuild=$(sed -n 's/:.*//p' <<<"$found" | xargs)
-if [ "$status" != completed ]; then
-    echo "Publish images is running, look again tomorrow"
-    rebuild='' merged=0
-fi
-# A merge with the token of a workflow does not start publish.yml by itself.
-if [ -n "$rebuild" ] || [ "$merged" = 1 ]; then
-    gh workflow run publish.yml --ref main -f rebuild="$rebuild"
-    echo "started Publish images, rebuild: ${rebuild:-nothing}"
-    exit 0
-fi
+images() { for s in $SERVICES; do docker image inspect -f "$2" "ghcr.io/${GITHUB_REPOSITORY,,}-$s:$1"; done; }
+built=$(days_since "$(images edge '{{.Created}}' | sort | tail -n 1)")
+committed=$(days_since "$(git log -1 --format=%cI)")
 
-# --- 3. a stable version
-git fetch -q --tags origin
-newest=$(git -c versionsort.suffix=-beta tag -l 'v[0-9]*' --sort=-v:refname | head -n 1)
-case "$newest" in
-    '' | *-*) echo "no stable version, or a beta is out: nothing to start"; exit 0 ;;
-esac
-check "${newest#v}"
-if [ -z "$found" ]; then exit 0; fi
-age=$(days_since "$(gh release view "$newest" --json publishedAt --jq .publishedAt)")
-if [ "$age" -lt "$RELEASE_DAYS" ]; then echo "$newest is $age days old, wait until $RELEASE_DAYS"; exit 0; fi
-# Test installs on `edge` must have had the time to run exactly this.
-built=$(for s in $SERVICES; do docker inspect -f '{{.Created}}' "ghcr.io/${GITHUB_REPOSITORY,,}-$s:edge"; done | sort | tail -n 1)
-if [ "$(days_since "$built")" -lt 1 ] || [ "$(days_since "$(git log -1 --format=%cI)")" -lt 3 ]; then
-    echo "main is too new for a stable version"; exit 0
-fi
-waiting=$(for st in waiting queued in_progress; do gh run list --workflow release.yml --status "$st" --json databaseId --jq '.[].databaseId'; done)
-if [ -n "$waiting" ]; then echo "a release is already waiting"; exit 0; fi
-version=${newest#v}
-next="${version%.*}.$((${version##*.} + 1))"
-gh workflow run release.yml --ref main -f version="$next"
-echo "started $next, it waits for approval"
+# --- 2. a stable version
+# Returns 1 when there is none to start.
+stable() {
+    local newest age version
+    git fetch -q --tags origin
+    newest=$(git -c versionsort.suffix=-beta tag -l 'v[0-9]*' --sort=-v:refname | head -n 1)
+    case "$newest" in '' | *-*) echo "no stable version, or a beta is out"; return 1 ;; esac
+    if [ "$built" -lt "$TEST_DAYS" ] || [ "$committed" -lt "$TEST_DAYS" ]; then echo "main is too new for a stable version"; return 1; fi
+    age=$(days_since "$(gh release view "$newest" --json publishedAt --jq .publishedAt)")
+    if [ "$age" -lt "$RELEASE_DAYS" ]; then echo "$newest is $age days old, wait until $RELEASE_DAYS"; return 1; fi
+    check "${newest#v}"
+    if [ "$(images edge '{{.Id}}')" = "$(images "${newest#v}" '{{.Id}}')" ]; then echo "$newest already has these images"; return 1; fi
+    if [ -n "$(gh issue list --state open --label release-hold --json number --jq '.[].number')" ]; then echo "an issue with release-hold is open"; return 1; fi
+    if [ -n "$(for st in waiting queued in_progress; do gh run list --workflow release.yml --status "$st" --json databaseId --jq '.[].databaseId'; done)" ]; then echo "a release is already waiting"; return 1; fi
+    version=${newest#v}
+    version="${version%.*}.$((${version##*.} + 1))"
+    if bash scripts/security-only.sh; then
+        gh workflow run release.yml --ref main -f version="$version" -f security=true
+        echo "started $version"
+    elif [ -n "$found" ]; then
+        gh workflow run release.yml --ref main -f version="$version"
+        echo "started $version, it waits for approval"
+    else
+        return 1
+    fi
+}
+# The release takes the images as they are now, so do not build in the same run.
+if stable; then exit 0; fi
+
+# --- 3. images on main
+if [ -z "$rebuild" ]; then exit 0; fi
+if [ "$built" -lt "$TEST_DAYS" ]; then echo "the images are $built days old, build again after $TEST_DAYS"; exit 0; fi
+publish "$rebuild"

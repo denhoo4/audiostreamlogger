@@ -673,12 +673,15 @@ the images install deps with `npm ci` against the committed lockfiles.
 - `.github/workflows/security.yml` runs every day (`scripts/security-update.sh`). It merges
   npm security updates of Dependabot when all checks are green (minor and patch only), and
   builds the images of `main` again when there is a newer base image or when Debian has
-  security updates for what is in them (`scripts/security-check.sh`). Version numbers do not
-  change for that: installs on `edge` see the new images of the same commit within an hour,
-  installs on stable versions never do. When the newest stable version misses updates and is
-  30 days old, the next one is started; it waits for approval like any other. It is the
-  code of `main`, so that must be ready for a release, and it does nothing while a beta is
-  out. Only when a person is needed it opens the issue "Security updates need attention":
+  security updates for what is in them (`scripts/security-check.sh`), but not within 3 days
+  of the last build. The commit stays the same: installs on `edge` see the new images within
+  an hour, installs on stable versions never do. After 3 days on `edge`, and at most once a
+  week, it starts the next stable version. When that has only security updates
+  (`scripts/security-only.sh`, checked again in `release.yml`) it needs no approval;
+  with other new code it waits for approval. Nothing is started while a beta is out or
+  while an issue with the label `release-hold` is open. Nobody checks the `edge` installs
+  automatically, so use that label when one has a problem. Only when a person is needed it
+  opens the issue "Security updates need attention":
   a failed check or build, a serious npm problem without an automatic fix, or a base image
   that is no longer updated. GitHub switches a daily workflow off after 60 days without
   activity in the repository, and says so by mail.
