@@ -6,6 +6,8 @@ const path = require('node:path');
 const { EventEmitter } = require('node:events');
 const { createVideoRecorder, parseVideoTestSecs, redact } = require('./video-recorder');
 const { currentHourStamp } = require('./time-helpers');
+const { createStallWatch } = require('./stall-watch');
+const { createAttemptTracker } = require('./start-attempt');
 
 const SECRET = 'https://cdn.example.test/live/master.m3u8?token=SECRET123';
 const DETECTED = { videoCodec: 'h264', width: 1920, height: 1080, audioCodec: 'aac', audioExt: 'aac' };
@@ -401,4 +403,52 @@ test('a source that stalls right after the start gets the normal backoff', async
     for (let i = 0; i < 5; i++) await tick();
     assert.strictEqual(t.rec.backoff.get('3fm').failures, 1);
     assert.strictEqual(t.cmds.length, 1);
+});
+
+// Lets a recording grow for just over a minute under the real stall watch.
+function growForAMinute(t, entry) {
+    let nowMs = entry.watch.startedAt;
+    const check = createStallWatch({ running: t.running, currentStamp: () => entry.stamp, stop() {}, log: { error() {} }, now: () => nowMs });
+    for (let i = 0; i < 5; i++) {
+        fs.appendFileSync(entry.watch.outputs[0], 'x');
+        nowMs += 15000;
+        check();
+    }
+}
+
+test('a healthy hour resets the failure counter, also when it is stopped past its window', async () => {
+    let clock = new Date(2026, 9, 23, 14, 10, 0);
+    const saved = [];
+    const attempts = createAttemptTracker({
+        resolveStreamUrl: async () => ({ url: SECRET }),
+        saveState: (_f, s) => saved.push(s.failures),
+        log: { info() {}, warn() {}, error() {} },
+    });
+    const t = setup({ now: () => clock, attempts, restart() {} });
+    for (const failures of [1, 2]) {
+        await t.rec.startIfIdle(ITEM);
+        t.cmds.at(-1).emit('error', new Error('ffmpeg exited with code 1'));
+        for (let i = 0; i < 5; i++) await tick();
+        assert.strictEqual(t.rec.backoff.get('3fm').failures, failures);
+        t.rec.backoff.get('3fm').notBefore = 0;
+    }
+    await t.rec.startIfIdle(ITEM);
+    const hour = t.running.get('3fm');
+    growForAMinute(t, hour);
+    assert.strictEqual(t.rec.backoff.has('3fm'), false);
+    assert.strictEqual(saved.at(-1), 0);
+
+    // The next hour fails while this one is still running: that is failure 1, not 3.
+    t.running.delete('3fm');
+    t.tails.set('3fm', hour);
+    clock = new Date(2026, 9, 23, 15, 0, 5);
+    await t.rec.startIfIdle(ITEM);
+    t.cmds.at(-1).emit('error', new Error('ffmpeg exited with code 1'));
+    for (let i = 0; i < 5; i++) await tick();
+    assert.strictEqual(t.rec.backoff.get('3fm').failures, 1);
+
+    // The end of the earlier hour does not clear that newer failure.
+    t.cmds[2].emit('end');
+    for (let i = 0; i < 5; i++) await tick();
+    assert.strictEqual(t.rec.backoff.get('3fm').failures, 1);
 });

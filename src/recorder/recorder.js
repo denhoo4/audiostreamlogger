@@ -377,7 +377,7 @@ async function startIfIdle(item) {
         const startedAt = Date.now();
         const command = spawnFfmpeg({ ...item, url }, outPath, secondsLeft + OVERLAP_SECONDS, detected);
         entry.command = command;
-        watch(entry, command, [outPath], startedAt);
+        watch(entry, command, [outPath], startedAt, (ranMs) => attempts.clean(item, ranMs));
         let settled = false;
         const onExit = async (reason, clean) => {
             if (settled) {
@@ -418,7 +418,10 @@ async function startIfIdle(item) {
                 log.error(`recorder: ffmpeg for ${item.name} (folder ${folder}) failed (${redactUrls(reason)}); the 60s loop will retry.`);
                 return;
             }
-            attempts.clean(item, runMs);
+            // Already counted while it ran: do not clear newer failures.
+            if (!entry.healthy) {
+                attempts.clean(item, runMs);
+            }
             if (runMs >= IMMEDIATE_RESTART_MIN_RUN_MS) {
                 restartNow(folder, item);
             }

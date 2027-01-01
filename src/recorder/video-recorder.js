@@ -248,7 +248,8 @@ function createVideoRecorder({
                 command.output(audioPath).outputOptions(audioOpts).duration(duration);
             }
             entry.command = command;
-            watch(entry, command, audioPath ? [videoPath, audioPath] : [videoPath], Date.now());
+            watch(entry, command, audioPath ? [videoPath, audioPath] : [videoPath], Date.now(),
+                (ranMs) => attempts.clean(item, ranMs));
             let settled = false;
             const restartNow = () => {
                 Promise.resolve(restart(folder, item)).catch((err) => log.error(`recorder: restart for ${folder} failed:`, err));
@@ -298,7 +299,10 @@ function createVideoRecorder({
                     return;
                 }
                 if (clean) {
-                    attempts.clean(item, runMs);
+                    // Already counted while it ran: do not clear newer failures.
+                    if (!entry.healthy) {
+                        attempts.clean(item, runMs);
+                    }
                 } else {
                     attempts.failed(item, runMs, 'recording ended with an error');
                 }
