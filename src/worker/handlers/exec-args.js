@@ -190,10 +190,13 @@ function ffmpegAudioExtractArgs(src, tmp, ext) {
  * argv to join several parts (concat demuxer list file) and optionally cut the
  * result in the same pass. Stream copy, all streams, source metadata kept.
  * Fragmented MP4 parts (same codecs) concat fine; 'mp4' adds +faststart.
+ * A part that ends halfway a frame (power cut, reboot) makes ffmpeg stop there
+ * without an error and skip the parts after it; +discardcorrupt drops only that
+ * half frame.
  */
 function ffmpegConcatArgs(listPath, tmp, { keepSeconds = null, container = 'mkv', moovSize = null } = {}) {
     return [
-        '-y', '-v', 'error', '-f', 'concat', '-safe', '0', '-i', listPath,
+        '-y', '-v', 'error', '-fflags', '+discardcorrupt', '-f', 'concat', '-safe', '0', '-i', listPath,
         '-map', '0', '-c', 'copy', '-map_metadata', '0', '-fflags', '+bitexact',
         ...(keepSeconds ? ['-t', String(keepSeconds)] : []),
         ...(container === 'mp4' ? mp4LayoutArgs(moovSize) : []),
