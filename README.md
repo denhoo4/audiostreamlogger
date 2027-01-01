@@ -30,7 +30,7 @@ All configuration lives in a SQLite database at `./data/app.db`. There is no
 - Docker Compose v2 (the `docker compose` subcommand)
 
 That's the whole list. No Node, no ffmpeg, no audiowaveform on the host — the
-images bring their own (Node 26 on Debian trixie; the frontend is served by
+images bring their own (Node 26 on Debian bookworm; the frontend is served by
 nginx, stable line).
 
 ## Install and run

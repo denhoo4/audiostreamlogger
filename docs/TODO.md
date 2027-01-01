@@ -329,7 +329,7 @@ Operational notes that still bite in practice:
   the recorder at boot in production. Verify with a real `docker build`, not just
   `node --test`.
 - **The host has no Node**: all node/npm/build/test runs happen inside the
-  `node:26-trixie` image and the service images (for ffmpeg/audiowaveform).
+  `node:26-bookworm` image and the service images (for ffmpeg/audiowaveform).
 - **The user's local test stack runs on host port 9703** (production is a separate
   server that uses the same port): never bind 9703 and never touch repo-root `./audio` or `./data`. Smoke
   tests use a throwaway temp dir, an alternate port, and `-p <project>`, and tear down

@@ -22,7 +22,7 @@ cleanup() {
         docker compose logs --no-color --tail=100 || true
     fi
     docker compose down --remove-orphans >/dev/null 2>&1 || true
-    docker run --rm -v "$ROOT:/r" node:26-trixie sh -c 'rm -rf /r/*' || true
+    docker run --rm -v "$ROOT:/r" node:26-bookworm sh -c 'rm -rf /r/*' || true
     exit "$status"
 }
 
