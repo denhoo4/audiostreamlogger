@@ -247,6 +247,29 @@ test('a SIGKILLed fragmented part plus .part2.mp4 are joined into one faststart 
     assert.strictEqual(decodeErrors(path.join(audioDir, 'tv-audio', `tv-audio-${stamp}.aac`)), '');
 });
 
+test('parts after one that stops inside a video frame are joined too', { skip }, async () => {
+    const dir = path.join(videoDir, 'tv');
+    const stamp = '2026-10-22-12';
+    fs.writeFileSync(path.join(dir, 'tv-2026-10-22-13.mkv'), 'next hour exists');
+    const s = path.join(tmp, 'half.ts');
+    genTs(s, 10);
+    const part = (n) => path.join(dir, `tv-${stamp}${n === 1 ? '' : `.part${n}`}.mp4`);
+    for (const n of [1, 2, 3]) {
+        recordFrag(s, part(n));
+    }
+    // A power cut or reboot: part 2 ends halfway the key frame of its last fragment.
+    const whole = fs.readFileSync(part(2));
+    const mdat = whole.indexOf('mdat', whole.lastIndexOf('moof'));
+    fs.writeFileSync(part(2), whole.subarray(0, mdat + 504));
+    const expected = duration(part(1)) + duration(part(2)) + duration(part(3));
+    const out = await run();
+    assert.ok(!fs.existsSync(part(2)) && !fs.existsSync(part(3)), out);
+    assert.ok(Math.abs(duration(part(1)) - expected) < 1.5, `joined ${duration(part(1))} vs ${expected}`);
+    assertRegularMp4(part(1), 'half frame');
+    assertMonotonic(part(1), 'half frame');
+    assertSync(part(1), 'half frame');
+});
+
 test('an hour that mixes an .mkv part with a .part2.mp4 becomes one .mkv', { skip }, async () => {
     const dir = path.join(videoDir, 'tv');
     const stamp = '2026-10-23-05';
