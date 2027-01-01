@@ -26,12 +26,14 @@ const { DatabaseSync } = require('node:sqlite');
 const db = new DatabaseSync(path.join(tmp, 'app.db'));
 const { runCleaner } = require('/usr/src/app/handlers/cleaner');
 
-const before = db.prepare('SELECT COUNT(*) AS n FROM recordings').get().n;
-const out = runCleaner(db);
-const after = db.prepare('SELECT COUNT(*) AS n FROM recordings').get().n;
-let bytes = 0;
-for (const p of removed) bytes += realStat(p).size;
-console.log(out.replaceAll('Deleting:', 'WOULD DELETE:'));
-console.log(`DRY RUN: ${removed.size} file(s), ${(bytes / 1e6).toFixed(1)} MB would be freed; recordings rows ${before} -> ${after} (on a copy). Nothing was deleted.`);
-db.close();
-fs.rmSync(tmp, { recursive: true, force: true });
+(async () => {
+    const before = db.prepare('SELECT COUNT(*) AS n FROM recordings').get().n;
+    const out = await runCleaner(db, { sleep: async () => {} });
+    const after = db.prepare('SELECT COUNT(*) AS n FROM recordings').get().n;
+    let bytes = 0;
+    for (const p of removed) bytes += realStat(p).size;
+    console.log(out.replaceAll('Deleting:', 'WOULD DELETE:'));
+    console.log(`DRY RUN: ${removed.size} file(s), ${(bytes / 1e6).toFixed(1)} MB would be freed; recordings rows ${before} -> ${after} (on a copy). Nothing was deleted.`);
+    db.close();
+    fs.rmSync(tmp, { recursive: true, force: true });
+})();
