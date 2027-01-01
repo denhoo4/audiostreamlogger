@@ -444,7 +444,9 @@ one product: same containers, same SQLite database, same UI.
 - **Failure handling.** `src/recorder/start-attempt.js` (resolve with 3 tries 10 s
   apart, failure bookkeeping) and `backoff-helpers.js` (`createStartBackoff`: 1, 2, 5,
   10 minutes, reset after a run of at least 60 s) serve the audio and video branches.
-  The failure counter lives in `resolver_state`. The notifier event `source_failing`
+  The reset happens while the recording runs (`stall-watch.js`: it still grows a minute
+  after its start), because a previous-hour recording that is stopped past its window
+  never ends cleanly. The failure counter lives in `resolver_state`. The notifier event `source_failing`
   opens once at 3 consecutive failures for the stream's current URL and sends one
   recovery message when the counter is 0 again.
 - **Test.** `probe-stream-url.js` runs the chain and returns `resolution`: strategy,

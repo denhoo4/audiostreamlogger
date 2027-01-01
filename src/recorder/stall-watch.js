@@ -9,6 +9,7 @@
  * clock: after a pause of the machine a recording gets the full period again.
  */
 const fs = require('fs');
+const { VIDEO_HEALTHY_RUN_MS } = require('./backoff-helpers');
 
 const CHECK_INTERVAL_MS = 15 * 1000;
 // Checks in a row without growth before a recording is stopped (2 minutes).
@@ -30,8 +31,10 @@ function sizeOf(paths) {
     return total;
 }
 
-// Called at the start of ffmpeg. `entry` is the one in the running map.
-function watch(entry, command, outputs, startedAt) {
+// Called at the start of ffmpeg. `entry` is the one in the running map. `onHealthy`
+// is called once with the run length, when the recording still grows a minute after its start.
+function watch(entry, command, outputs, startedAt, onHealthy = () => {}) {
+    entry.onHealthy = onHealthy;
     entry.watch = { outputs, startedAt, size: 0, still: 0, grewAt: startedAt, mediaTime: null };
     command.on('stderr', (line) => {
         const m = /\btime=(\d+:\d+:\d+)/.exec(line);
@@ -64,6 +67,13 @@ function createStallWatch({ running, currentStamp, stop, log, now = Date.now, ma
                 w.size = size;
                 w.still = 0;
                 w.grewAt = now();
+                // Not left to the end of the run: a previous-hour recording that is
+                // stopped past its window never reports a clean end.
+                const ranMs = runLength(entry, w.grewAt);
+                if (!entry.healthy && ranMs >= VIDEO_HEALTHY_RUN_MS) {
+                    entry.healthy = true;
+                    entry.onHealthy(ranMs);
+                }
                 continue;
             }
             w.still += 1;

@@ -114,3 +114,23 @@ test('the run length of a stalled recording ends at its last growth', () => {
     assert.strictEqual(runLength(entry, t.nowMs), 75000);
     assert.strictEqual(runLength({ watch: { startedAt: start } }, start + 5), 5);
 });
+
+test('a recording that still grows a minute after its start is reported healthy, once', () => {
+    const t = setup();
+    const { entry, files } = t.add('a', ['a.mp4']);
+    let healthy = 0;
+    entry.onHealthy = () => { healthy += 1; };
+    for (let i = 1; i <= 10; i++) {
+        fs.appendFileSync(files[0], 'x');
+        t.checks(1);
+        assert.strictEqual(healthy, i < 4 ? 0 : 1, `after ${i * 15} s`);
+    }
+});
+
+test('a recording that writes nothing is never reported healthy', () => {
+    const t = setup();
+    const { entry } = t.add('a', ['a.mp4']);
+    entry.onHealthy = () => assert.fail('not healthy');
+    t.checks(MAX_STILL_CHECKS);
+    assert.strictEqual(entry.stalled, true);
+});
