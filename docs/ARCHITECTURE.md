@@ -681,8 +681,9 @@ the images install deps with `npm ci` against the committed lockfiles.
   week, it starts the next stable version. When that has only security updates
   (`scripts/security-only.sh`, checked again in `release.yml`) it needs no approval;
   with other new code it waits for approval. Nothing is started while a beta is out or
-  while an issue with the label `release-hold` is open. Nobody checks the `edge` installs
-  automatically, so use that label when one has a problem. Only when a person is needed it
+  while an issue with the label `release-hold` is open. GitHub does not
+  know how the `edge` installs do: when `update.sh` puts a version back, it says so in the
+  notification center of that install, and then someone has to open such an issue. Only when a person is needed it
   opens the issue "Security updates need attention":
   a failed check or build, a serious npm problem without an automatic fix, or a base image
   that is no longer updated. GitHub switches a daily workflow off after 60 days without
