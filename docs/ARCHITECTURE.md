@@ -676,6 +676,9 @@ the images install deps with `npm ci` against the committed lockfiles.
   commit of its last beta. Small fixes may skip the beta. While a beta is out, no version
   below it can be released, because `main` already holds the newer code. The rules are in
   `scripts/release-plan.sh`.
+  Choose the lowest number that fits. Fixes and small improvements raise the last number
+  (`1.2.0` → `1.2.1`), also when there are several. Raise the middle number only for a
+  large new feature, and the first only when an install needs work by hand to upgrade.
 - `scripts/update.sh` keeps an install up to date: stable versions by default,
   betas with `UPDATE_CHANNEL=beta`, every commit on `main` with `UPDATE_CHANNEL=edge`.
   It also writes the exact images to `docker-compose.override.yml`, so a plain
