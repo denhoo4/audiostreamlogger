@@ -131,6 +131,12 @@ if update; then fail "a broken version was reported as fine"; fi
 curl -fsS --retry 10 --retry-all-errors --retry-delay 2 -o /dev/null http://127.0.0.1:19773/api/app-config/public || fail "the api does not answer after the rollback"
 [ "$(git -C "$ROOT/install" rev-parse HEAD | cut -c1-12)" = "$good" ] || fail "the checkout is not back on the good version"
 [ "$(id recorder)" = "$recorder" ] || fail "the rollback touched the recorder"
+docker exec "$(id api)" node -e "
+    const db = new (require('node:sqlite').DatabaseSync)('/usr/src/app/data/app.db');
+    const rows = db.prepare(\"SELECT text FROM notifications WHERE kind = 'update'\").all();
+    console.log(rows);
+    process.exit(rows.length === 1 && rows[0].text.includes('ging fout (api)') ? 0 : 1)" 2>/dev/null \
+    || fail "the rollback is not in the notification center"
 api=$(id api)
 update
 [ "$(id api)" = "$api" ] || fail "the broken version was tried again"

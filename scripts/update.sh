@@ -27,7 +27,8 @@
 #                         "edge": every commit on main ("main" means the same)
 #   RECORDER_UPDATE_HOUR  hour (0-23, time of this machine) at which the recorder may
 #                         be replaced, or "any". Default 4.
-#   TELEGRAM_BOT_TOKEN, TELEGRAM_CHAT_ID   send a message after an update or a failure
+#   TELEGRAM_BOT_TOKEN, TELEGRAM_CHAT_ID   send a message after an update or a failure.
+#                         A failure is also in the notification center of the admin screen.
 #   ASL_PLATFORM          for example linux/amd64, to run other images than this
 #                         machine would pick
 # Extra Compose settings for this machine go in docker-compose.local.yml.
@@ -66,6 +67,20 @@ notify() {
         | curl -fsS -m 20 -o /dev/null -K - --data-urlencode "chat_id=$chat" \
             --data-urlencode "text=Audiostreamlogger op $(hostname -s): $1" \
         || log "could not send the Telegram message"
+}
+
+# alarm <text>: something went wrong. Also through the notification center, which has the
+# channels of the admin screen, such as Pushover.
+alarm() {
+    notify "$1"
+    compose "$STATE/target" exec -T api node -e "
+        const { DatabaseSync } = require('node:sqlite');
+        const { enqueue } = require('/usr/src/app/notify/outbox');
+        const { readNotifyConfig } = require('/usr/src/app/notify/config');
+        const db = new DatabaseSync('/usr/src/app/data/app.db');
+        db.exec('PRAGMA busy_timeout = 10000');
+        enqueue(db, readNotifyConfig(db), { kind: 'update', op: 'open', text: process.argv[1] }, Date.now());
+    " "⚠️ Update op $(hostname -s): $1" >/dev/null 2>&1 || log "could not put this in the notification center"
 }
 
 # compose <pins file> <args...>
@@ -390,7 +405,7 @@ roll_back() {
     cp "$STATE/target" "$STATE/failed"
     bad=$(name_in "$STATE/failed")
     if [ ! -f "$STATE/good" ]; then
-        notify "versie $bad start niet goed ($failed). Er is geen vorige versie om terug te zetten."
+        alarm "versie $bad start niet goed ($failed). Er is geen vorige versie om terug te zetten."
         return 1
     fi
     back=$(commit_of "$STATE/good")
@@ -399,14 +414,14 @@ roll_back() {
     write_override "$STATE/target"
     for s in $SERVICES; do
         if changed "$STATE/target" "$s" && ! start "$STATE/target" "$s"; then
-            notify "versie $bad ging fout ($failed) en terugzetten lukte niet voor $s. Kijk hier zelf naar."
+            alarm "versie $bad ging fout ($failed) en terugzetten lukte niet voor $s. Kijk hier zelf naar."
             return 1
         fi
     done
     if [ "$back" = "$(commit_of "$STATE/failed")" ]; then
-        notify "de vernieuwde onderdelen van versie $bad gingen fout ($failed). De vorige draaien weer."
+        alarm "de vernieuwde onderdelen van versie $bad gingen fout ($failed). De vorige draaien weer."
     else
-        notify "versie $bad ging fout ($failed). De vorige versie $(name_in "$STATE/good") draait weer."
+        alarm "versie $bad ging fout ($failed). De vorige versie $(name_in "$STATE/good") draait weer."
     fi
     return 1
 }
@@ -482,7 +497,7 @@ main() {
                 if [ "$s" = worker ] && ! worker_idle "$STATE/target"; then waiting="$waiting $s"; continue; fi
             fi
             if [ -z "$done_now" ]; then
-                backup=$(backup_db "$STATE/target") || { notify "geen update: de kopie van de database mislukte."; exit 1; }
+                backup=$(backup_db "$STATE/target") || { alarm "geen update: de kopie van de database mislukte."; exit 1; }
                 if [ -n "$backup" ]; then log "database copied to data/backups/$backup"; fi
             fi
             log "updating $s"
