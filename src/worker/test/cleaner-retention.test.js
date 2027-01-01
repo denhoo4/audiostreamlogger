@@ -41,14 +41,14 @@ after(() => {
     fs.rmSync(tmpDir, { recursive: true, force: true });
     delete process.env.AUDIO_DIR;
 });
-test('shorter override deletes more, longer keeps more, NULL/unknown use global', () => {
+test('shorter override deletes more, longer keeps more, NULL/unknown use global', async () => {
     const shortOld = touch('short', 'a.mp3', 5); // > 2h, < 10h global
     const longOld = touch('long', 'b.mp3', 50); // < 100h, > 10h global
     const plainOld = touch('plain', 'c.mp3', 50); // NULL -> global 10h
     const plainFresh = touch('plain', 'd.mp3', 5);
     const unknownOld = touch('unknown', 'e.mp3', 50); // not a stream -> global
     const unknownFresh = touch('unknown', 'f.mp3', 5);
-    const out = cleaner.runCleaner(db);
+    const out = await cleaner.runCleaner(db);
     assert.ok(!fs.existsSync(shortOld), 'override shorter than global deletes');
     assert.ok(fs.existsSync(longOld), 'override longer than global keeps');
     assert.ok(!fs.existsSync(plainOld), 'NULL override uses global');
@@ -57,13 +57,13 @@ test('shorter override deletes more, longer keeps more, NULL/unknown use global'
     assert.ok(fs.existsSync(unknownFresh));
     assert.match(out, /Retention override: short keeps 2 hour/);
 });
-test('an older schema without the column falls back to global everywhere', () => {
+test('an older schema without the column falls back to global everywhere', async () => {
     const old = new DatabaseSync(path.join(tmpDir, 'old.db'));
     old.exec('CREATE TABLE app_config (key TEXT PRIMARY KEY, value TEXT NOT NULL)');
     old.exec('CREATE TABLE streams (id INTEGER PRIMARY KEY, folder TEXT UNIQUE)');
     old.prepare("INSERT INTO app_config VALUES ('log_retention', '10')").run();
     const f = touch('legacy', 'g.mp3', 50);
-    cleaner.runCleaner(old);
+    await cleaner.runCleaner(old);
     assert.ok(!fs.existsSync(f));
     old.close();
 });

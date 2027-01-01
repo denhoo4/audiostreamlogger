@@ -48,7 +48,7 @@ test('ffmpegAudioExtractArgs: adts only for aac', () => {
 
 test('ffmpegConcatArgs: concat demuxer, copy, optional cut in the same pass', () => {
     const args = ffmpegConcatArgs('/t/list.txt', '/t/o.mkv', { keepSeconds: 60, container: 'mkv' });
-    assert.deepStrictEqual(args.slice(0, 9), ['-y', '-v', 'error', '-f', 'concat', '-safe', '0', '-i', '/t/list.txt']);
+    assert.deepStrictEqual(args.slice(0, 11), ['-y', '-v', 'error', '-fflags', '+discardcorrupt', '-f', 'concat', '-safe', '0', '-i', '/t/list.txt']);
     assert.ok(args.includes('-t'));
     assert.strictEqual(args[args.length - 1], '/t/o.mkv');
     assert.ok(!ffmpegConcatArgs('l', 'o', { keepSeconds: null }).includes('-t'));

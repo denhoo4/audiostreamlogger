@@ -125,6 +125,8 @@ across all types:
   matching `recordings` row. Retention is in hours (1 to 8760) and **per stream**:
   `streams.retention_hours` (set in the stream editor) wins; when empty the global
   `app_config.log_retention` applies (default 2 hours).
+  It deletes with pauses, about 20 MB per second and at most 25 minutes per run: deleting
+  everything at once kept a hard disk so busy that recordings lost minutes.
 - **peakfilegenerator** — phase 1 **merges** the `.partN` files of every past hour
   (all parts at least 2 minutes old, never the current hour) into the single
   primary file: when all parts have the same codec, sample rate, channels and

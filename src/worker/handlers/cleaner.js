@@ -5,8 +5,8 @@
  * with validateRetentionHours (1..8760), and THROWS on out-of-bounds so the job
  * becomes `failed` (no process.exit — the worker survives multiple jobs). The
  * threshold is recomputed relative to "now" each run. Files older than the
- * threshold under AUDIO_DIR are deleted with SYNCHRONOUS fs so the handler can
- * return a complete summary and a definite success/failure. A per-file delete
+ * threshold are collected first and then deleted one by one, with pauses (see
+ * deletePaced), so the disk keeps time for the running recordings. A per-file delete
  * error is logged into the output buffer but does not fail the job; a top-level
  * unreadable-dir error throws -> failed.
  *
@@ -23,6 +23,17 @@ const { deleteRecordingByFile } = require('../recordings-db');
 const { AUDIO_DIR, VIDEO_DIR } = require('./paths');
 
 const DEFAULT_RETENTION_HOURS = 2;
+
+// Deleting a big file keeps a disk busy after the call returns (freeing the blocks, and
+// a discard to the disk or the host below it). Deleting two hours of video at once kept
+// a hard disk busy for 20 minutes, and recordings lost minutes. So: this many bytes per
+// second, but never more than MAX_PAUSE_MS of pauses in a run, because the worker does
+// one job at a time. Everything that is too old is always deleted in the same run.
+const BYTES_PER_SECOND = 20 * 1000 * 1000;
+const MAX_PAUSE_MS = 25 * 60 * 1000;
+// Small files are deleted without a pause until this much is due.
+const MIN_PAUSE_MS = 1000;
+const sleepMs = (ms) => new Promise((resolve) => { setTimeout(resolve, ms); });
 
 /**
  * Read log_retention from app_config, falling back to 2 if unset. Validates the
@@ -71,11 +82,11 @@ function resolveStreamOverrides(db) {
     return overrides;
 }
 /**
- * Delete old files under AUDIO_DIR. Each top-level folder (= stream folder) uses
+ * Collect old files under AUDIO_DIR in `found`. Each top-level folder (= stream folder) uses
  * its own override threshold when one exists, otherwise the global one. Files
  * directly in AUDIO_DIR use the global threshold.
  */
-function deleteOldFilesPerStream(db, rootDir, globalThreshold, overrideThresholds, log, counters) {
+function findOldFilesPerStream(rootDir, globalThreshold, overrideThresholds, found, log, counters) {
     const entries = fs.readdirSync(rootDir, { withFileTypes: true });
     for (const entry of entries) {
         if (isIgnoredEntry(entry.name)) {
@@ -85,23 +96,23 @@ function deleteOldFilesPerStream(db, rootDir, globalThreshold, overrideThreshold
         const threshold = overrideThresholds.get(entry.name) ?? globalThreshold;
         if (entry.isDirectory()) {
             try {
-                deleteOldFiles(db, entryPath, threshold, log, counters);
+                findOldFiles(entryPath, threshold, found, log, counters);
             } catch (err) {
                 log.push(`Error reading directory ${entryPath}: ${err.message}`);
             }
         } else {
-            deleteIfOld(db, rootDir, entry.name, threshold, log, counters);
+            addIfOld(rootDir, entry.name, threshold, found, log, counters);
         }
     }
 }
 /**
- * Recursively delete files older than `thresholdTime` under `dir` using
+ * Recursively collect files older than `thresholdTime` under `dir` using
  * synchronous fs. Per-file errors are pushed into `log`; a readdir failure on a
  * subdirectory is pushed and that subtree is skipped. A failure to read the
  * top-level dir is surfaced to the caller (throws -> failed) by the caller
  * invoking this on AUDIO_DIR without a guard.
  */
-function deleteOldFiles(db, dir, thresholdTime, log, counters) {
+function findOldFiles(dir, thresholdTime, found, log, counters) {
     const entries = fs.readdirSync(dir, { withFileTypes: true });
     for (const entry of entries) {
         // Never descend into or stat a dotfile entry (e.g. the worker's
@@ -112,20 +123,33 @@ function deleteOldFiles(db, dir, thresholdTime, log, counters) {
         const filePath = path.join(dir, entry.name);
         if (entry.isDirectory()) {
             try {
-                deleteOldFiles(db, filePath, thresholdTime, log, counters);
+                findOldFiles(filePath, thresholdTime, found, log, counters);
             } catch (err) {
                 log.push(`Error reading directory ${filePath}: ${err.message}`);
             }
         } else {
-            deleteIfOld(db, dir, entry.name, thresholdTime, log, counters);
+            addIfOld(dir, entry.name, thresholdTime, found, log, counters);
         }
     }
 }
-function deleteIfOld(db, dir, name, thresholdTime, log, counters) {
+function addIfOld(dir, name, thresholdTime, found, log, counters) {
     const filePath = path.join(dir, name);
     try {
         const stats = fs.statSync(filePath);
         if (stats.mtime < thresholdTime) {
+            found.push({ dir, name, thresholdTime, size: stats.size });
+        }
+    } catch (err) {
+        log.push(`Error processing file ${filePath}: ${err.message}`);
+        counters.errors += 1;
+    }
+}
+
+function deleteIfOld(db, { dir, name, thresholdTime }, log, counters) {
+    const filePath = path.join(dir, name);
+    try {
+        // Looked at again: it may have been written to since it was found.
+        if (fs.statSync(filePath).mtime < thresholdTime) {
             fs.unlinkSync(filePath);
             log.push(`Deleting: ${filePath}`);
             counters.deleted += 1;
@@ -134,6 +158,18 @@ function deleteIfOld(db, dir, name, thresholdTime, log, counters) {
     } catch (err) {
         log.push(`Error processing file ${filePath}: ${err.message}`);
         counters.errors += 1;
+    }
+}
+
+/** Delete `files` in order. `pace` ({ msPerByte, due, sleep }) is shared by all roots. */
+async function deletePaced(db, files, pace, log, counters) {
+    for (const file of files) {
+        if (pace.due >= MIN_PAUSE_MS) {
+            await pace.sleep(pace.due);
+            pace.due = 0;
+        }
+        deleteIfOld(db, file, log, counters);
+        pace.due += file.size * pace.msPerByte;
     }
 }
 
@@ -173,15 +209,15 @@ function removeRecordingRow(db, dir, fileName, log, counters) {
     }
 }
 
-function rootSummary(label, now, start) {
-    return `${label}: ${now.deleted - start.deleted} file(s) deleted, ${now.errors - start.errors} error(s), ${now.rowsRemoved - start.rowsRemoved} row(s) removed.`;
+function rootSummary(label, c) {
+    return `${label}: ${c.deleted} file(s) deleted, ${c.errors} error(s), ${c.rowsRemoved} row(s) removed.`;
 }
 
 /**
- * Run the cleaner once. Returns a summary string on success; throws on an
+ * Run the cleaner once. Resolves to a summary string; rejects on an
  * out-of-bounds retention value or a top-level unreadable audio dir (-> failed).
  */
-function runCleaner(db) {
+async function runCleaner(db, { sleep = sleepMs } = {}) {
     const log = [];
     const hours = resolveRetentionHours(db);
     const now = Date.now();
@@ -196,39 +232,31 @@ function runCleaner(db) {
         overrideThresholds.set(folder, new Date(now - h * 60 * 60 * 1000));
         log.push(`Retention override: ${folder} keeps ${h} hour(s).`);
     }
-    const counters = {
-        deleted: 0,
-        errors: 0,
-        rowsRemoved: 0,
-        rowErrors: 0,
-    };
+    const newCounters = () => ({ deleted: 0, errors: 0, rowsRemoved: 0, rowErrors: 0 });
+    const audio = { found: [], counters: newCounters() };
+    const video = { found: [], counters: newCounters() };
     // A top-level unreadable audio dir throws -> the job fails.
-    const audioStart = { ...counters };
-    deleteOldFilesPerStream(
-        db,
-        AUDIO_DIR,
-        thresholdTime,
-        overrideThresholds,
-        log,
-        counters
-    );
-
-    log.push(rootSummary('audio', counters, audioStart));
-    const videoStart = { ...counters };
+    findOldFilesPerStream(AUDIO_DIR, thresholdTime, overrideThresholds, audio.found, log, audio.counters);
     // Video root: same per-stream thresholds. The folder may not exist (no video
     // stream yet); any other read error is logged and never fails the job.
     try {
-        deleteOldFilesPerStream(db, VIDEO_DIR, thresholdTime, overrideThresholds, log, counters);
+        findOldFilesPerStream(VIDEO_DIR, thresholdTime, overrideThresholds, video.found, log, video.counters);
     } catch (err) {
         if (err.code !== 'ENOENT') {
             log.push(`Error reading video directory ${VIDEO_DIR}: ${err.message}`);
-            counters.errors += 1;
+            video.counters.errors += 1;
         }
     }
 
-    log.push(rootSummary('video', counters, videoStart));
+    const bytes = [...audio.found, ...video.found].reduce((sum, f) => sum + f.size, 0);
+    const pace = { msPerByte: Math.min(1000 / BYTES_PER_SECOND, MAX_PAUSE_MS / Math.max(bytes, 1)), due: 0, sleep };
+    for (const [label, root] of [['audio', audio], ['video', video]]) {
+        await deletePaced(db, root.found, pace, log, root.counters);
+        log.push(rootSummary(label, root.counters));
+    }
+    const total = (key) => audio.counters[key] + video.counters[key];
     log.push(
-        `Cleaner done: ${counters.deleted} file(s) deleted, ${counters.errors} per-file error(s); ${counters.rowsRemoved} recordings row(s) removed, ${counters.rowErrors} row error(s).`
+        `Cleaner done: ${total('deleted')} file(s) deleted, ${total('errors')} per-file error(s); ${total('rowsRemoved')} recordings row(s) removed, ${total('rowErrors')} row error(s).`
     );
     return log.join('\n');
 }
