@@ -1,0 +1,48 @@
+name: Security updates
+
+# Every day: take the newest base images (Node, nginx) and security updates of Debian (with
+# ffmpeg) and npm packages into the images. scripts/security-update.sh has the steps. Nobody hears anything when
+# it works; when a person is needed there is an issue, which closes by itself.
+on:
+  schedule:
+    - cron: '17 3 * * *'
+  workflow_dispatch:
+
+concurrency:
+  group: security
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+jobs:
+  update:
+    name: update
+    if: github.ref == 'refs/heads/main' && !github.event.repository.fork
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    permissions:
+      contents: write
+      pull-requests: write
+      actions: write
+      checks: read
+      statuses: read
+      issues: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+      ATTENTION: /tmp/attention
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 26
+      - name: Look for security updates and take them in
+        run: bash scripts/security-update.sh
+      - name: Report what needs a person
+        if: always()
+        env:
+          FAILED: ${{ job.status != 'success' }}
+          RUN: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: bash scripts/security-report.sh

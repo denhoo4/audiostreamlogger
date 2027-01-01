@@ -9,7 +9,8 @@
 #   scripts/update.sh --check    only say what would change
 #
 # What it does:
-#   1. Looks for a new version in the channel of this install.
+#   1. Looks for a new version in the channel of this install. On "edge" also, once an
+#      hour, for images of the same commit that were built again with security updates.
 #   2. Copies the database to data/backups (the last five are kept).
 #   3. Replaces only the services that changed: api, worker, frontend, recorder.
 #      The worker waits for a moment between two jobs. The recorder waits for the start of
@@ -311,27 +312,36 @@ remove_old_images() {
 
 image_repo() { echo "$(setting ASL_REGISTRY ghcr.io/denhoo4/audiostreamlogger)-$1"; }
 upper() { echo "$1" | tr '[:lower:]' '[:upper:]'; }
-# The name people know a version by: its release, else the short commit.
+# The name people know a commit by: its release, else the short commit.
 name_of() {
     local tag
     tag=$(git -c versionsort.suffix=-beta tag --points-at "$1" --sort=-v:refname 2>/dev/null | sed -n 1p)
     echo "${tag:-$(echo "$1" | cut -c1-7)}"
 }
 
+# The same for what is in <pins>. Two releases can have the same commit, when the second
+# one only has newer system packages in its images.
+name_in() {
+    local from
+    from=$(from_of "$1")
+    case "$from" in '' | sha-*) name_of "$(commit_of "$1")" ;; *) echo "v$from" ;; esac
+}
+
 # Newest first. A stable version comes before its betas.
 versions() { git -c versionsort.suffix=-beta tag -l 'v[0-9]*' --sort=-v:refname; }
 
-# The commit to run. Prints nothing when there is no release yet.
+# The commit to run and the tag of its images. Prints nothing when there is no release
+# yet. The images of a release never change; those of a commit can be built again.
 newest() {
     local tag
     git fetch -q --tags origin main
     case "$(setting UPDATE_CHANNEL release)" in
-        edge | main) git rev-parse origin/main; return ;;
+        edge | main) git rev-parse origin/main | sed 's/^\(.\{12\}\).*/& sha-\1/'; return ;;
         beta) tag=$(versions | sed -n 1p) ;;
         release) tag=$(versions | sed -n '/-/!p' | sed -n 1p) ;;
         *) log "UPDATE_CHANNEL must be release, beta or edge" >&2; return 1 ;;
     esac
-    if [ -n "$tag" ]; then git rev-parse "$tag^{commit}"; fi
+    if [ -n "$tag" ]; then echo "$(git rev-parse "$tag^{commit}") ${tag#v}"; fi
 }
 
 # The commit that runs now, or nothing on a machine without containers.
@@ -341,18 +351,23 @@ current() {
 }
 
 commit_of() { sed -n 's/^# commit //p' "$1"; }
+from_of() { sed -n 's/^# from //p' "$1"; }
 
-# Writes the exact images of <commit> to <file>. Fails when they are not published.
+# is_for <pins> <commit> <image tag>
+is_for() { [ -f "$1" ] && [ "$(commit_of "$1") $(from_of "$1")" = "$2 $3" ]; }
+
+# Writes the exact images of <commit>, found by <image tag>, to <file>. Fails when they
+# are not published.
 write_pins() {
     local s digest
-    echo "# commit $1" > "$2.new"
+    printf '# commit %s\n# from %s\n' "$1" "$2" > "$3.new"
     for s in $SERVICES; do
         # Not `docker buildx imagetools`: not every Docker has buildx.
-        digest=$(docker pull "$(image_repo "$s"):sha-$(echo "$1" | cut -c1-12)" 2>/dev/null | sed -n 's/^Digest: //p')
+        digest=$(docker pull "$(image_repo "$s"):$2" 2>/dev/null | sed -n 's/^Digest: //p')
         if [ -z "$digest" ]; then return 1; fi
-        echo "ASL_IMAGE_$(upper "$s")=$(image_repo "$s")@$digest" >> "$2.new"
+        echo "ASL_IMAGE_$(upper "$s")=$(image_repo "$s")@$digest" >> "$3.new"
     done
-    mv "$2.new" "$2"
+    mv "$3.new" "$3"
 }
 
 # Makes plain `docker compose` commands use the images of <pins> too.
@@ -371,10 +386,11 @@ write_override() {
 }
 
 roll_back() {
-    local bad=$1 failed=$2 s back
-    echo "$bad" > "$STATE/failed"
+    local failed=$1 bad s back
+    cp "$STATE/target" "$STATE/failed"
+    bad=$(name_in "$STATE/failed")
     if [ ! -f "$STATE/good" ]; then
-        notify "versie $(name_of "$bad") start niet goed ($failed). Er is geen vorige versie om terug te zetten."
+        notify "versie $bad start niet goed ($failed). Er is geen vorige versie om terug te zetten."
         return 1
     fi
     back=$(commit_of "$STATE/good")
@@ -383,16 +399,20 @@ roll_back() {
     write_override "$STATE/target"
     for s in $SERVICES; do
         if changed "$STATE/target" "$s" && ! start "$STATE/target" "$s"; then
-            notify "versie $(name_of "$bad") ging fout ($failed) en terugzetten lukte niet voor $s. Kijk hier zelf naar."
+            notify "versie $bad ging fout ($failed) en terugzetten lukte niet voor $s. Kijk hier zelf naar."
             return 1
         fi
     done
-    notify "versie $(name_of "$bad") ging fout ($failed). De vorige versie $(name_of "$back") draait weer."
+    if [ "$back" = "$(commit_of "$STATE/failed")" ]; then
+        notify "de vernieuwde onderdelen van versie $bad gingen fout ($failed). De vorige draaien weer."
+    else
+        notify "versie $bad ging fout ($failed). De vorige versie $(name_in "$STATE/good") draait weer."
+    fi
     return 1
 }
 
 main() {
-    local mode=${1:-} target s todo='' waiting='' done_now='' backup output now how result
+    local mode=${1:-} target tag looked say=notify s todo='' waiting='' done_now='' backup output now how result
     case "$mode" in '' | --now | --check) ;; *) sed -n '2,10p' "$0" | sed 's/^# \{0,1\}//'; exit 2 ;; esac
     # cron has a short PATH; Docker Desktop and Homebrew live here.
     export PATH="$PATH:/usr/local/bin:/opt/homebrew/bin"
@@ -409,6 +429,8 @@ main() {
     if [ "$mode" != --check ] && [ -f "$STATE/target" ]; then settle_recorders "$STATE/target" || exit 1; fi
 
     target=$(newest)
+    tag=${target#* }
+    target=${target% *}
     if [ -z "$target" ]; then log "there is no release yet"; exit 0; fi
     # An older version may not understand the database of a newer one.
     now=$(current)
@@ -416,22 +438,28 @@ main() {
         if [ "$mode" = --check ]; then log "running: $(name_of "$now"), newer than the newest release $(name_of "$target")"; fi
         exit 0
     fi
-    if [ "$(cat "$STATE/failed" 2>/dev/null)" = "$target" ]; then exit 0; fi
-
     if [ "$mode" = --check ]; then
         log "running: $([ -z "$now" ] || name_of "$now"), newest: $(name_of "$target")"
         exit 0
     fi
 
-    if [ ! -f "$STATE/target" ] || [ "$(commit_of "$STATE/target")" != "$target" ]; then
+    # Only the images of a commit can be built again, and once an hour is enough for that.
+    looked=1
+    case "$tag" in sha-*) looked=$(find "$STATE/looked" -mmin -60 2>/dev/null || true) ;; esac
+    if [ -z "$looked" ] || ! is_for "$STATE/target" "$target" "$tag"; then
+        if [ -n "$looked" ] && is_for "$STATE/failed" "$target" "$tag"; then exit 0; fi
         if [ -n "$(git status --porcelain --untracked-files=no)" ]; then
             log "this checkout has local changes, not updating"; exit 1
         fi
-        write_pins "$target" "$STATE/target.next" || { log "images of $(name_of "$target") are not published (yet)"; exit 0; }
+        write_pins "$target" "$tag" "$STATE/target.next" || { log "images of $(name_of "$target") are not published (yet)"; exit 0; }
+        touch "$STATE/looked"
+        if cmp -s "$STATE/target.next" "$STATE/failed"; then rm "$STATE/target.next"; exit 0; fi
         git checkout -q --detach "$target"
         mv "$STATE/target.next" "$STATE/target"
     fi
     write_override "$STATE/target"
+    # The same version with newer system packages is not worth a message.
+    if is_for "$STATE/good" "$target" "$tag"; then say=log; fi
 
     for s in $SERVICES; do
         if changed "$STATE/target" "$s"; then todo="$todo $s"; fi
@@ -461,20 +489,21 @@ main() {
             result=0
             "$how" "$STATE/target" "$s" || result=$?
             if [ "$result" = 2 ]; then waiting="$waiting $s"; continue; fi
-            if [ "$result" != 0 ]; then roll_back "$target" "$s"; exit 1; fi
+            if [ "$result" != 0 ]; then roll_back "$s"; exit 1; fi
             done_now="$done_now $s"
         done
     fi
 
     if [ -n "$waiting" ]; then
-        if [ -n "$done_now" ]; then notify "versie $(name_of "$target"):$done_now bijgewerkt. Wacht op een goed moment:$waiting."; fi
+        if [ -n "$done_now" ]; then "$say" "versie $(name_in "$STATE/target"):$done_now bijgewerkt. Wacht op een goed moment:$waiting."; fi
         exit 0
     fi
-    if [ "$(commit_of "$STATE/good" 2>/dev/null)" != "$target" ]; then
+    if ! cmp -s "$STATE/target" "$STATE/good"; then
+        if [ -z "$done_now" ] && [ -f "$STATE/good" ] && [ "$(commit_of "$STATE/good")" = "$target" ]; then say=log; fi
         cp "$STATE/target" "$STATE/good"
         rm -f "$STATE/failed"
         remove_old_images
-        notify "versie $(name_of "$target") draait. Bijgewerkt:${done_now:- niets, alleen de versie}."
+        "$say" "versie $(name_in "$STATE/target") draait. Bijgewerkt:${done_now:- niets, alleen de versie}."
     fi
 }
 

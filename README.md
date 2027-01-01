@@ -31,7 +31,7 @@ All configuration lives in a SQLite database at `./data/app.db`. There is no
 
 That's the whole list. No Node, no ffmpeg, no audiowaveform on the host — the
 images bring their own (Node 26 on Debian bookworm; the frontend is served by
-nginx 1.29).
+nginx, stable line).
 
 ## Install and run
 

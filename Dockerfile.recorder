@@ -1,8 +1,9 @@
 # Use the official Node.js image
 FROM node:26-bookworm AS base
 
-# Install ffmpeg
-RUN apt-get update && apt-get install -y ffmpeg && rm -rf /var/lib/apt/lists/*
+# Install ffmpeg, and the security updates that the base image does not have yet.
+RUN apt-get update && DEBIAN_FRONTEND=noninteractive apt-get upgrade -y --with-new-pkgs \
+    && apt-get install -y ffmpeg && rm -rf /var/lib/apt/lists/*
 
 # Create and change to the app directory
 WORKDIR /usr/src/app

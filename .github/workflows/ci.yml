@@ -81,6 +81,10 @@ jobs:
         run: docker compose config --quiet
       - name: Build all four service images
         run: docker compose build
+      # security.yml builds images again until this finds nothing, so it must find nothing
+      # in a new image.
+      - name: Check that the images have all security updates
+        run: bash scripts/security-check.sh built
       # 30 worker tests need ffmpeg/audiowaveform and skip themselves in the plain
       # Node job above. The worker image has both, so nothing may be skipped here.
       - name: Run all worker tests in the worker image
