@@ -85,73 +85,73 @@ function rowExists(hour) {
     );
 }
 
-test('cleaner deletes the recordings row when it unlinks a recording mp3', () => {
+test('cleaner deletes the recordings row when it unlinks a recording mp3', async () => {
     const p = writeOldFile(`radio1-${OLD_STAMP}.mp3`);
     db.prepare(
         `INSERT INTO recordings (stream_folder, date, hour, file_path, status)
          VALUES ('radio1', '2020-01-01', '00', 'radio1/radio1-2020-01-01-00.mp3', 'complete')`
     ).run();
 
-    const summary = cleaner.runCleaner(db);
+    const summary = await cleaner.runCleaner(db);
 
     assert.strictEqual(fs.existsSync(p), false, 'file unlinked');
     assert.strictEqual(rowExists('00'), false, 'recordings row removed');
     assert.match(summary, /1 recordings row\(s\) removed/);
 });
 
-test('a .partN file maps to and removes the same hour row', () => {
+test('a .partN file maps to and removes the same hour row', async () => {
     const p = writeOldFile(`radio1-${OLD_STAMP}.part2.mp3`);
     db.prepare(
         `INSERT INTO recordings (stream_folder, date, hour, file_path, status, segment_count)
          VALUES ('radio1', '2020-01-01', '00', 'radio1/radio1-2020-01-01-00.mp3', 'partial', 2)`
     ).run();
 
-    cleaner.runCleaner(db);
+    await cleaner.runCleaner(db);
 
     assert.strictEqual(fs.existsSync(p), false);
     assert.strictEqual(rowExists('00'), false, 'partN unlink removed the hour row');
 });
 
-test('cleaner removes the row for an expired .opus recording', () => {
+test('cleaner removes the row for an expired .opus recording', async () => {
     const p = writeOldFile(`radio1-${OLD_STAMP}.opus`);
     db.prepare(
         `INSERT INTO recordings (stream_folder, date, hour, file_path, status)
          VALUES ('radio1', '2020-01-01', '00', 'radio1/radio1-2020-01-01-00.opus', 'complete')`
     ).run();
 
-    const summary = cleaner.runCleaner(db);
+    const summary = await cleaner.runCleaner(db);
 
     assert.strictEqual(fs.existsSync(p), false, 'opus file unlinked');
     assert.strictEqual(rowExists('00'), false, 'opus recordings row removed');
     assert.match(summary, /1 recordings row\(s\) removed/);
 });
 
-test('cleaner removes the row for an expired .flac recording', () => {
+test('cleaner removes the row for an expired .flac recording', async () => {
     const p = writeOldFile(`radio1-${OLD_STAMP}.flac`);
     db.prepare(
         `INSERT INTO recordings (stream_folder, date, hour, file_path, status)
          VALUES ('radio1', '2020-01-01', '00', 'radio1/radio1-2020-01-01-00.flac', 'complete')`
     ).run();
 
-    cleaner.runCleaner(db);
+    await cleaner.runCleaner(db);
 
     assert.strictEqual(fs.existsSync(p), false, 'flac file unlinked');
     assert.strictEqual(rowExists('00'), false, 'flac recordings row removed');
 });
 
-test('a non-recording filename is unlinked without touching recordings', () => {
+test('a non-recording filename is unlinked without touching recordings', async () => {
     const p = writeOldFile('notes.txt');
 
     // Not a recording name -> no row to remove, no error.
-    const summary = cleaner.runCleaner(db);
+    const summary = await cleaner.runCleaner(db);
 
     assert.strictEqual(fs.existsSync(p), false);
     assert.match(summary, /0 recordings row\(s\) removed/);
 });
-test('cleaner does not throw when a stream folder vanished or a file disappears', () => {
+test('cleaner does not throw when a stream folder vanished or a file disappears', async () => {
     fs.rmSync(path.join(audioDir, 'radio1'), { recursive: true, force: true });
     try {
-        assert.doesNotThrow(() => cleaner.runCleaner(db));
+        await assert.doesNotReject(cleaner.runCleaner(db));
     } finally {
         fs.mkdirSync(path.join(audioDir, 'radio1'), { recursive: true });
     }
