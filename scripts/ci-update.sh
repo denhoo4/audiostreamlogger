@@ -56,6 +56,25 @@ publish() {
     git -C "$ROOT/work" push -q origin HEAD:main
 }
 
+# release <version> [commit]: like release.yml does.
+release() {
+    local s
+    for s in $SERVICES; do
+        docker tag "$ASL_REGISTRY-$s:next" "$ASL_REGISTRY-$s:$1"
+        docker push -q "$ASL_REGISTRY-$s:$1" >/dev/null
+    done
+    git -C "$ROOT/work" tag "v$1" "${2:-HEAD}"
+    git -C "$ROOT/work" push -q origin "v$1"
+}
+
+# rebuild <service> <dockerfile-line>: other images for the same commit, like the
+# security updates of security.yml.
+rebuild() {
+    printf 'FROM %s/%s-base\n%s\n' "$ROOT_TAG" "$1" "$2" | docker build -q -t "$ASL_REGISTRY-$1:next" - >/dev/null
+    docker tag "$ASL_REGISTRY-$1:next" "$ASL_REGISTRY-$1:sha-$(short)"
+    docker push -q "$ASL_REGISTRY-$1:sha-$(short)" >/dev/null
+}
+
 docker run -d --name asl-update-registry -p "127.0.0.1:$REGISTRY_PORT:5000" registry:2 >/dev/null
 ROOT_TAG=asl-update-test
 for s in $SERVICES; do
@@ -116,6 +135,30 @@ api=$(id api)
 update
 [ "$(id api)" = "$api" ] || fail "the broken version was tried again"
 ok "a broken version was rolled back and is not tried again"
+
+api=$(id api)
+publish api 'LABEL test=security'
+update
+[ "$(id api)" != "$api" ] || fail "the api was not updated after a fix"
+api=$(id api)
+rebuild api 'LABEL test=security-two'
+update
+[ "$(id api)" = "$api" ] || fail "looked for rebuilt images within the hour"
+rm "$ROOT/install/.update/looked"
+update
+[ "$(id api)" != "$api" ] || fail "rebuilt images of the same commit were not installed"
+[ "$(id recorder)" = "$recorder" ] || fail "rebuilding the api touched the recorder"
+ok "rebuilt images of the same commit are installed"
+rebuild api 'CMD ["node", "-e", "process.exit(1)"]'
+rm "$ROOT/install/.update/looked"
+if update; then fail "broken rebuilt images were reported as fine"; fi
+curl -fsS --retry 10 --retry-all-errors --retry-delay 2 -o /dev/null http://127.0.0.1:19773/api/app-config/public || fail "the api does not answer after the rollback"
+api=$(id api)
+update
+rm "$ROOT/install/.update/looked"
+update
+[ "$(id api)" = "$api" ] || fail "the broken rebuilt images were tried again"
+ok "broken rebuilt images were rolled back and are not tried again"
 
 publish api 'LABEL test=three'
 publish recorder 'LABEL test=four'
@@ -179,13 +222,11 @@ sed -i 's/^UPDATE_CHANNEL=.*/UPDATE_CHANNEL=release/' "$ROOT/install/.env"
 before=$(all)
 update
 [ "$(all)" = "$before" ] || fail "something was replaced while there is no release"
-git -C "$ROOT/work" tag v1.9.0 HEAD~1
-git -C "$ROOT/work" push -q origin v1.9.0
+release 1.9.0 HEAD~1
 update
 [ "$(all)" = "$before" ] || fail "a release that is older than the running version was installed"
 publish api 'LABEL test=five'
-git -C "$ROOT/work" tag v1.10.0-beta.1
-git -C "$ROOT/work" push -q origin v1.10.0-beta.1
+release 1.10.0-beta.1
 update
 [ "$(all)" = "$before" ] || fail "a beta was installed on the stable channel"
 sed -i 's/^UPDATE_CHANNEL=.*/UPDATE_CHANNEL=beta/' "$ROOT/install/.env"
@@ -196,9 +237,18 @@ ok "only the beta channel gets a beta"
 before=$(all)
 sed -i 's/^UPDATE_CHANNEL=.*/UPDATE_CHANNEL=release/' "$ROOT/install/.env"
 publish api 'LABEL test=six'
-git -C "$ROOT/work" tag v1.10.0
-git -C "$ROOT/work" push -q origin v1.10.0
+release 1.10.0
 update
 [ "$(git -C "$ROOT/install" describe --tags)" = v1.10.0 ] || fail "the new release was not installed"
 [ "$(all)" != "$before" ] || fail "the api of the new release does not run"
 ok "follows releases, and never goes back to an older one"
+
+api=$(id api)
+rebuild api 'LABEL test=seven'
+rm "$ROOT/install/.update/looked"
+update
+[ "$(id api)" = "$api" ] || fail "rebuilt images were installed before they were released"
+release 1.10.1
+update
+[ "$(id api)" != "$api" ] || fail "a release of the same commit with rebuilt images was not installed"
+ok "a stable install gets rebuilt images only with a new version"

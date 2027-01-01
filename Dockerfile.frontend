@@ -12,10 +12,14 @@ COPY src/frontend/ .
 RUN npm run build
 
 # ---- Stage 2: serve the SPA with nginx + reverse-proxy to the api service ----
-FROM nginx:1.29-bookworm
+# The stable line by name, not by number: a numbered tag stops getting updates when the
+# next line comes out.
+FROM nginx:stable-trixie
 
-# curl is not in the base nginx image but is needed by the compose healthcheck.
-RUN apt-get update && apt-get install -y curl && rm -rf /var/lib/apt/lists/*
+# curl is needed by the compose healthcheck. The upgrade takes the security updates that
+# the base image does not have yet.
+RUN apt-get update && DEBIAN_FRONTEND=noninteractive apt-get upgrade -y --with-new-pkgs \
+    && apt-get install -y curl && rm -rf /var/lib/apt/lists/*
 
 # Custom server config: SPA fallback, /audio from the mounted volume, and
 # /api + /util reverse-proxied to the api service.

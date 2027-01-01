@@ -55,15 +55,6 @@ Needs the login wall (done) and its own design pass; do not start without one.
 ### 8. Dependency updates (checked 2026-12-28, to do in the test environment)
 Checked with `npm outdated`, `npm audit` (0 vulnerabilities in all four services),
 Docker Hub and the open PRs. Most important first:
-- [ ] **nginx base image is stale.** `nginx:1.29-bookworm` in `Dockerfile.frontend` was
-      last updated 2025-09-30 (nginx 1.29.1, about 55 outdated OS packages, many of
-      them security updates). Dependabot has no PR open for it. Move to the
-      stable line, `nginx:1.30-trixie` (1.30.9 on 2026-12-28; Debian 12 -> 13), and
-      update the tag in `docs/ARCHITECTURE.md` (2x) and the `.github/dependabot.yml`
-      comment. Test: SPA fallback, `auth_request` and Range requests on `/audio/`,
-      video playback, `/api` and `/util` proxying, the compose healthcheck.
-- [ ] **Rebuild api, worker and recorder** with `docker compose build --pull --no-cache`:
-      each image has about 15 outdated OS packages. Check afterwards what is left.
 - [ ] Recorder: `node-cron` 4.6.0 -> 4.7.0.
 - [ ] Frontend: `@mantine/core`, `@mantine/dates` and `@mantine/hooks` 9.9.1 -> 9.9.2
       (together), `vite` 8.4.5 -> 8.4.6, `wavesurfer.js` 8.1.5 -> 8.1.7,

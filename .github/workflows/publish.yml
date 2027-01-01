@@ -8,17 +8,16 @@ name: Publish images
 # the same image as before, so `docker compose up -d` leaves that service running.
 # That matters most for the recorder: recreating it cuts the current hour.
 #
-# "Run workflow" with `rebuild` builds everything again, to pick up security
-# updates of the base images.
+# "Run workflow" with `rebuild` builds images again from the same files, to pick up
+# security updates of the system packages. security.yml does that when there are any.
 on:
   push:
     branches: [main]
   workflow_dispatch:
     inputs:
       rebuild:
-        description: Build all images again, also when nothing changed
-        type: boolean
-        default: false
+        description: Services to build again although nothing changed, such as "api worker", or "all"
+        default: ''
 
 # One at a time, in order, so an older commit never overwrites a newer `edge`.
 concurrency:

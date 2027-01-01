@@ -10,7 +10,7 @@ for the testing approach see [TESTING.md](TESTING.md).
 ## Services
 
 All source lives under `src/`. Every service runs on `node:26-bookworm` (the
-frontend builds on it and serves through `nginx:1.29-bookworm`). Main
+frontend builds on it and serves through `nginx:stable-trixie`). Main
 dependencies: api = Express 5, `node:sqlite`, argon2, `jose`, zod; recorder =
 `fluent-ffmpeg` + `node-cron` (the recorder needs ffmpeg, the worker ffmpeg and
 audiowaveform 1.10.2); frontend = React 19, Vite 8, Vitest 5, TypeScript 7,
@@ -669,7 +669,22 @@ the images install deps with `npm ci` against the committed lockfiles.
   platforms, after all checks passed. Each image also has a tag made from the files
   that go into it (`scripts/image-lib.sh`). When those files did not change, `edge`
   stays the same image, so an update leaves that service, above all the recorder,
-  running. Run the workflow by hand with `rebuild` to pick up base image updates.
+  running. With `rebuild` it builds the named images again from the same files.
+- `.github/workflows/security.yml` runs every day (`scripts/security-update.sh`). It merges
+  npm security updates of Dependabot when all checks are green (minor and patch only), and
+  builds the images of `main` again when there is a newer base image or when Debian has
+  security updates for what is in them (`scripts/security-check.sh`), but not within 3 days
+  of the last build. The commit stays the same: installs on `edge` see the new images within
+  an hour, installs on stable versions never do. After 3 days on `edge`, and at most once a
+  week, it starts the next stable version. When that has only security updates
+  (`scripts/security-only.sh`, checked again in `release.yml`) it needs no approval;
+  with other new code it waits for approval. Nothing is started while a beta is out or
+  while an issue with the label `release-hold` is open. Nobody checks the `edge` installs
+  automatically, so use that label when one has a problem. Only when a person is needed it
+  opens the issue "Security updates need attention":
+  a failed check or build, a serious npm problem without an automatic fix, or a base image
+  that is no longer updated. GitHub switches a daily workflow off after 60 days without
+  activity in the repository, and says so by mail.
 - `.github/workflows/release.yml` (run by hand with a version) tests an install in an
   empty directory and an upgrade of the previous versions (`scripts/ci-install.sh`),
   and then only tags the images of that commit. It builds nothing. `1.2.0-beta.1` gets
@@ -686,11 +701,10 @@ the images install deps with `npm ci` against the committed lockfiles.
   It also writes the exact images to `docker-compose.override.yml`, so a plain
   `docker compose up -d` at boot starts the same version.
 - `.github/dependabot.yml` opens weekly update PRs for the npm dependencies in
-  each service, the Docker base images, and the GitHub Actions. **Base-image
-  updates arrive as PRs**: `node:26-bookworm` and `nginx:1.29-bookworm` get
-  digest/minor bumps, and a major jump (for example `node:26` → `node:27`) also
-  surfaces as a PR to review rather than being applied silently. A tag that upstream
-  stops publishing goes stale without a PR (`nginx:1.29-bookworm`, see TODO 8), and the
+  each service and the GitHub Actions, and daily ones for a new major version of the Docker
+  base images (for example `node:26` → `node:27`), to review. Newer images behind the same
+  tag come in through `security.yml`. nginx follows the tag `stable-trixie`, because a
+  numbered tag silently stops getting updates when the next line comes out. The
   `audiowaveform` download in `Dockerfile.worker` is not tracked at all.
 - Workflow for dependency PRs: apply the bumps locally (pinned versions), verify
   with the Docker test/build commands from [TESTING.md](TESTING.md), then push to

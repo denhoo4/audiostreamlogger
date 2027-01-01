@@ -7,7 +7,9 @@ WORKDIR /usr/src/app
 # Install ffmpeg (fluent-ffmpeg in routes/util.js shells out to it) plus the
 # build toolchain (python3 make g++) needed to compile the argon2 native addon
 # during `npm ci` (the api uses the built-in node:sqlite, not better-sqlite3).
-RUN apt-get update && apt-get install -y ffmpeg python3 make g++ \
+# The upgrade takes the security updates that the base image does not have yet.
+RUN apt-get update && DEBIAN_FRONTEND=noninteractive apt-get upgrade -y --with-new-pkgs \
+    && apt-get install -y ffmpeg python3 make g++ \
     && rm -rf /var/lib/apt/lists/*
 
 # Copy package.json + lockfile and install the exact locked dependencies
