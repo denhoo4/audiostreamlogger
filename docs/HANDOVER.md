@@ -55,11 +55,11 @@ recorder and worker run as root, so that works.
 ## Environment
 
 - **The host has no Node.** All node/npm/build/test runs happen inside the
-  `node:26-bookworm` image and the service images (which carry ffmpeg and
+  `node:26-trixie` image and the service images (which carry ffmpeg and
   audiowaveform). Example:
 
   ```sh
-  docker run --rm -v "$PWD/src/api":/app -w /app node:26-bookworm sh -c "npm ci && npm test"
+  docker run --rm -v "$PWD/src/api":/app -w /app node:26-trixie sh -c "npm ci && npm test"
   ```
 
 - **There are two checkouts with a stack on host port 9703**: the user's local test

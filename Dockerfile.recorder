@@ -1,5 +1,5 @@
 # Use the official Node.js image
-FROM node:26-bookworm AS base
+FROM node:26-trixie AS base
 
 # Install ffmpeg, and the security updates that the base image does not have yet.
 RUN apt-get update && DEBIAN_FRONTEND=noninteractive apt-get upgrade -y --with-new-pkgs \
