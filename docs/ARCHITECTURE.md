@@ -693,7 +693,11 @@ the images install deps with `npm ci` against the committed lockfiles.
   and then only tags the images of that commit. It builds nothing. `1.2.0-beta.1` gets
   the tag `beta` and appears as pre-release without approval. `1.2.0` waits for approval
   in the environment `release` and gets `1.2.0`, `1.2`, `latest` and `beta`; it is the
-  commit of its last beta. Small fixes may skip the beta. While a beta is out, no version
+  commit of its last beta. Small fixes may skip the beta. With `fixes` a stable version
+  needs no approval, but only when the last number goes up by one and every commit since
+  the last stable version that changes an install is marked `fix:` (or `test:`, `docs:`,
+  `ci:`, `style:`) or is a security update (`scripts/fixes-only.sh`). So mark a new
+  function as `feat:`, never as `fix:`. While a beta is out, no version
   below it can be released, because `main` already holds the newer code. The rules are in
   `scripts/release-plan.sh`.
   Choose the lowest number that fits. Fixes and small improvements raise the last number

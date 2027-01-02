@@ -10,7 +10,8 @@ name: Release
 #      versions to it, on Intel/AMD and ARM.
 #   3. A stable version waits for approval in the environment `release`. A beta does not,
 #      and neither does a version that only has security updates (`security`, started by
-#      security.yml); scripts/security-only.sh checks that here.
+#      security.yml); scripts/security-only.sh checks that here. Nor does a version that
+#      only has bug fixes and security updates (`fixes`); scripts/fixes-only.sh checks it.
 #   4. The images get their tags, and the version appears on GitHub: a beta as
 #      pre-release, with the image tag `beta`; a stable one with `latest`.
 on:
@@ -21,6 +22,10 @@ on:
         required: true
       security:
         description: Only security updates since the last stable version, so no approval
+        type: boolean
+        default: false
+      fixes:
+        description: Only bug fixes and security updates since the last stable version, so no approval
         type: boolean
         default: false
 
@@ -69,6 +74,8 @@ jobs:
         id: environment
         env:
           SECURITY: ${{ inputs.security }}
+          FIXES: ${{ inputs.fixes }}
+          VERSION: ${{ inputs.version }}
           CHANNEL: ${{ steps.plan.outputs.channel }}
           GH_TOKEN: ${{ github.token }}
         run: |
@@ -78,6 +85,10 @@ jobs:
             [ "$CHANNEL" = release ] || { echo "::error::only for a stable version"; exit 1; }
             bash scripts/security-only.sh
             name=security
+          elif [ "$FIXES" = true ]; then
+            [ "$CHANNEL" = release ] || { echo "::error::only for a stable version"; exit 1; }
+            bash scripts/fixes-only.sh "$VERSION"
+            name=fixes
           fi
           echo "name=$name" >> "$GITHUB_OUTPUT"
 
