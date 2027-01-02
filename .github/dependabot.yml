@@ -76,7 +76,7 @@ updates:
   # --- docker: base-image updates for the four root Dockerfiles ---
   # The Dockerfiles live at the repo root (Dockerfile.api/.worker/.recorder/
   # .frontend), so directory is "/". Dependabot tracks the FROM tags
-  # (node:26-bookworm, nginx:stable-trixie) and opens a PR for a newer tag. A major bump
+  # (node:26-trixie, nginx:stable-trixie) and opens a PR for a newer tag. A major bump
   # (node:26 -> node:27) also surfaces as a PR to review. Newer images and packages
   # behind the same tag come in through security.yml.
   - package-ecosystem: docker

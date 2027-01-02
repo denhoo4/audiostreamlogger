@@ -9,7 +9,7 @@ for the testing approach see [TESTING.md](TESTING.md).
 
 ## Services
 
-All source lives under `src/`. Every service runs on `node:26-bookworm` (the
+All source lives under `src/`. Every service runs on `node:26-trixie` (the
 frontend builds on it and serves through `nginx:stable-trixie`). Main
 dependencies: api = Express 5, `node:sqlite`, argon2, `jose`, zod; recorder =
 `fluent-ffmpeg` + `node-cron` (the recorder needs ffmpeg, the worker ffmpeg and

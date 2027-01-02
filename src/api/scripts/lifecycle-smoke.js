@@ -8,7 +8,7 @@
  *   2) rename  -> files under the new folder, old gone, rows re-pointed with
  *                 intact YYYY-MM-DD-HH stamps (numeric folder 100nl -> z100)
  *
- * Not part of `node --test`; run manually inside node:26-bookworm:
+ * Not part of `node --test`; run manually inside node:26-trixie:
  *   node scripts/lifecycle-smoke.js
  * Exits non-zero on any assertion failure.
  */
